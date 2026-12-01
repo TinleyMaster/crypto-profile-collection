@@ -123,3 +123,48 @@ def test_legacy_h2_rule_would_fail():
     assert legacy_open is True, "旧规则确实会把这次部分平仓当开空/开仓"
     fixed = classify(r, net_qty=1)
     assert fixed.signed_delta < 0, "新规则必须判为减仓"
+
+
+# ── 2026-12-01 P0：平多被误判为开空（真实邮件事故）──────────────────
+def test_missing_mirror_reduce_must_not_become_open_short():
+    """截图 14:11：1000PEPEUSDT SELL+LONG+pnl=-3.26，镜像无仓 → 绝不 OPEN_SHORT。"""
+    sm = PositionStateMachine()
+    sig = sm.process({
+        "symbol": "1000PEPEUSDT", "side": "SELL", "positionSide": "LONG",
+        "executedQty": 106609.1, "price": 0.0036831, "totalPnl": -3.2626986,
+        "orderTime": 1764562267000,
+    }, "k")
+    assert sig.action == "HOLD", f"平多信号必须挂起，实际 {sig.action}"
+    assert sig.status is SignalStatus.HOLD
+    assert sig.rule == "p2_missing_mirror_reduce"
+    assert "镜像净持仓=0" in sig.reason
+    # 镜像未被污染：不能凭一条平仓单凭空建出空头
+    assert sm.get_mirror("1000PEPEUSDT", "LONG").is_flat
+
+
+def test_missing_mirror_reduce_short_side():
+    """对称：BUY+SHORT 但镜像无仓 → 挂起，绝不开多。"""
+    sm = PositionStateMachine()
+    sig = sm.process({
+        "symbol": "BTCUSDT", "side": "BUY", "positionSide": "SHORT",
+        "executedQty": 1, "price": 100, "totalPnl": 2.5,
+        "orderTime": 1700000000000,
+    }, "k")
+    assert sig.action == "HOLD" and sig.rule == "p2_missing_mirror_reduce"
+
+
+def test_normal_open_not_affected_by_guard():
+    """守住：镜像无仓 + 与 pos_side 同向的成交仍是正常开仓。"""
+    sm = PositionStateMachine()
+    assert sm.process(row("BUY", "LONG", 1, 100), "k1").action == "OPEN_LONG"
+    sm2 = PositionStateMachine()
+    assert sm2.process(row("SELL", "SHORT", 1, 100), "k2").action == "OPEN_SHORT"
+
+
+def test_close_with_mirror_still_works():
+    """守住：镜像有仓时平仓照常 CLOSE/REDUCE，不被闸门误伤。"""
+    sm = PositionStateMachine()
+    sm.process(row("BUY", "LONG", 2, 100), "k1")
+    sig = sm.process(row("SELL", "LONG", 2, 110, totalPnl=20), "k2")
+    assert sig.action == "CLOSE_LONG" and sig.status is SignalStatus.READY
+    assert sm.get_mirror("BTCUSDT", "LONG").is_flat

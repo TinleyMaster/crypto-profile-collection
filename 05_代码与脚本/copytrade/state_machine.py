@@ -85,6 +85,9 @@ class FollowSignal:
     reason: str
     rule: str
     dedup_key: str
+    # 交易员该笔已实现盈亏（真实字段 totalPnl）。用于邮件/审计对照页面：
+    # 平仓单 pnl≠0 是「关闭仓位」的强旁证，不该被当成开仓提醒。
+    realized_pnl: float | None = None
 
 
 def _as_bool(v: Any) -> bool | None:
@@ -236,6 +239,7 @@ class PositionStateMachine:
         price = _as_float(row.get("price")) or 0.0
         order_time = int(row.get("orderTime") or 0)
         qty_abs = abs(cls.signed_delta)
+        realized_pnl = _as_float(row.get("totalPnl"))
 
         if cls.confidence is Confidence.LOW or qty_abs == 0:
             return FollowSignal(
@@ -243,7 +247,30 @@ class PositionStateMachine:
                 direction=(1 if cls.signed_delta > 0 else -1), price=price,
                 order_time=order_time, confidence=cls.confidence, status=SignalStatus.HOLD,
                 reason=cls.reason, rule=cls.rule, dedup_key=dedup_key,
+                realized_pnl=realized_pnl,
             )
+
+        # P2 权威方向闸门（2026-12-01 P0 修复）：
+        # 双向持仓模式下 positionSide 是仓位方向的权威字段。signed 与它反向
+        # 意味着「减仓/平仓」；若镜像净持仓=0（冷启动历史不全 / 该仓位建仓单
+        # 早于回填窗口），绝不能让 action_name 退回用 signed 猜方向，把交易员的
+        # 「平多」误判成「开空」——live 下会真下反向单。
+        # 真实事故：1000PEPEUSDT SELL+LONG+pnl=-3.26（截图=关闭做多）→ 邮件报 OPEN_SHORT。
+        # 处理：挂起等下一轮对账/补历史，绝不开反向仓；我方无仓 daemon 本就会跳过。
+        if pos_side in {"LONG", "SHORT"}:
+            _pos_dir = 1 if pos_side == "LONG" else -1
+            if cls.signed_delta * _pos_dir < 0 and abs(old_net) < 1e-8:
+                return FollowSignal(
+                    symbol=symbol, position_side=pos_side, action="HOLD",
+                    qty=qty_abs, direction=_pos_dir, price=price,
+                    order_time=order_time, confidence=Confidence.LOW,
+                    status=SignalStatus.HOLD,
+                    reason=(f"双向持仓 {pos_side} 收到反向成交"
+                            f"（{str(row.get('side', '')).upper()}）但镜像净持仓=0；"
+                            "历史成交不全，挂起避免把平仓误判为反向开仓"),
+                    rule="p2_missing_mirror_reduce", dedup_key=dedup_key,
+                    realized_pnl=realized_pnl,
+                )
 
         # FIFO 应用：同向累加新 lot；反向按先进先出消耗
         new_net = self._apply_fifo(mirror, cls.signed_delta, price, order_time)
@@ -253,6 +280,7 @@ class PositionStateMachine:
             direction=(1 if cls.signed_delta > 0 else -1), price=price,
             order_time=order_time, confidence=cls.confidence, status=SignalStatus.READY,
             reason=cls.reason or "三级判据通过", rule=cls.rule, dedup_key=dedup_key,
+            realized_pnl=realized_pnl,
         )
 
     @staticmethod

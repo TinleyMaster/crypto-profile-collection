@@ -99,6 +99,27 @@ def test_html_escapes_external_fields():
     assert "&lt;script&gt;" in h and "<script>" not in h
 
 
+def test_html_shows_beijing_time_and_contract_multiplier():
+    """截图对照：106609 张 = 106,609,000 PEPE；UTC 07:11 → 北京 15:11。"""
+    sig = _sig(symbol="1000PEPEUSDT", dedup="pepe")
+    sig.qty = 106609.0
+    sig.order_time = 1796109067000  # 邮件真实时间 2026-12-01 07:11:07 UTC
+    sig.realized_pnl = -3.2626986
+    sig.rule = "p2_long_buy"
+    h = build_open_signal_html(sig, [], "paper")
+    assert "106,609,000" in h and "张" in h
+    assert "北京时间 (UTC+8)" in h and "15:11:07" in h
+    assert "-3.262699 USDT" in h
+    assert "p2_long_buy" in h
+
+
+def test_contract_multiplier_only_known_numeric_prefix():
+    from notifier import _contract_multiplier
+    assert _contract_multiplier("1000PEPEUSDT") == 1000
+    assert _contract_multiplier("BTCUSDT") == 1
+    assert _contract_multiplier("1000SHIBUSDT") == 1000
+
+
 def test_html_hold_no_outcomes_shows_hint():
     sig = _sig(status=SignalStatus.HOLD)
     h = build_open_signal_html(sig, [], "paper", note="必须对账")

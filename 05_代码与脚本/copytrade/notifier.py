@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import html
 import os
+import re
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -70,6 +71,16 @@ class OpenSignalEvent:
     outcomes: list[AccountOutcome] = field(default_factory=list)
 
 
+def _contract_multiplier(symbol: str) -> int:
+    """币安 U 本位币种前缀乘数：1000PEPEUSDT → 1000，BTCUSDT → 1。
+
+    用于把「张数」换算成页面显示的基础币数量（截图 106609 张 = 106,609,100 PEPE）。
+    只认已知前缀，其余按 1 处理，避免误标。
+    """
+    m = re.match(r"^(\d{2,4})[A-Z]+USDT$", symbol.upper())
+    return int(m.group(1)) if m else 1
+
+
 def build_open_signal_html(sig: Any, outcomes: list[AccountOutcome],
                            mode: str, note: str = "") -> str:
     """构建开仓信号提醒 HTML（所有外部字段转义，防注入/破版）。"""
@@ -82,13 +93,25 @@ def build_open_signal_html(sig: Any, outcomes: list[AccountOutcome],
     symbol = e(str(getattr(sig, "symbol", "")))
     conf = e(str(getattr(getattr(sig, "confidence", None), "value",
                          getattr(sig, "confidence", ""))))
+    rule = e(str(getattr(sig, "rule", "")))
+    reason = e(str(getattr(sig, "reason", "")))
+    pnl = getattr(sig, "realized_pnl", None)
+    pnl_text = (f"{float(pnl):+.6f} USDT" if pnl is not None else "0（开仓单）")
+    # 张数 → 基础币换算（对齐币安页面口径）
+    mult = _contract_multiplier(str(getattr(sig, "symbol", "")))
+    coins = qty * mult
+    qty_text = (f"{qty:.0f} 张 ≈ {coins:,.0f} {re.sub('USDT$', '', str(getattr(sig, 'symbol', '')))}"
+                if mult > 1 else f"{qty:.6f} 张")
+    # 时间：固定北京时间（UTC+8），与币安 App 页面一致；同时给 UTC 备查
+    from datetime import datetime, timedelta, timezone
     ts = getattr(sig, "order_time", 0)
-    from datetime import datetime, timezone
     try:
-        when = datetime.fromtimestamp(float(ts) / 1000, tz=timezone.utc).astimezone().strftime(
-            "%Y-%m-%d %H:%M:%S %z")
+        utc_dt = datetime.fromtimestamp(float(ts) / 1000, tz=timezone.utc)
+        bj = utc_dt.astimezone(timezone(timedelta(hours=8)))
+        when = bj.strftime("%Y-%m-%d %H:%M:%S") + " 北京时间 (UTC+8)"
+        when_utc = utc_dt.strftime("%Y-%m-%d %H:%M:%S UTC")
     except (ValueError, TypeError, OSError):
-        when = str(ts)
+        when, when_utc = str(ts), ""
 
     rows = []
     for o in outcomes:
@@ -120,12 +143,16 @@ def build_open_signal_html(sig: Any, outcomes: list[AccountOutcome],
         <tr><td style="padding:6px;border:1px solid #eee">交易员成交价</td>
             <td style="padding:6px;border:1px solid #eee">{price:.8g}</td></tr>
         <tr><td style="padding:6px;border:1px solid #eee">交易员成交量</td>
-            <td style="padding:6px;border:1px solid #eee">{qty:.6f}</td></tr>
-        <tr><td style="padding:6px;border:1px solid #eee">置信度</td>
-            <td style="padding:6px;border:1px solid #eee">{conf}</td></tr>
+            <td style="padding:6px;border:1px solid #eee">{e(qty_text)}</td></tr>
+        <tr><td style="padding:6px;border:1px solid #eee">已实现盈亏</td>
+            <td style="padding:6px;border:1px solid #eee">{e(pnl_text)}</td></tr>
+        <tr><td style="padding:6px;border:1px solid #eee">置信度 / 判据</td>
+            <td style="padding:6px;border:1px solid #eee">{conf} / {rule}</td></tr>
         <tr><td style="padding:6px;border:1px solid #eee">成交时间</td>
             <td style="padding:6px;border:1px solid #eee">{e(when)}</td></tr>
       </table>
+      <p style="color:#666;font-size:12px;margin:6px 0">
+        判据说明：{reason or '—'}{f' · {e(when_utc)}' if when_utc else ''}</p>
       <h3 style="margin-top:18px">各账户处理</h3>
       <table style="border-collapse:collapse;width:100%;font-size:13px">
         <tr style="background:#f5f5f5">

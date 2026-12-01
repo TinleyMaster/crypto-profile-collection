@@ -195,9 +195,15 @@ class BinanceCopySource:
         cursor: int | None = None
         pages = 0
         last_err = ""
-        total = 0
+        total_seen = 0
+        # 分页诊断（落 FetchResult.raw → meta，供服务端判断回填是否完整）
+        page_log: list[dict] = []
+        no_new_streak = 0      # 连续无新增页数
+        cursor_stall_streak = 0  # 连续游标不推进次数
+        STALL_LIMIT = 2        # 连续 2 次停滞才认定到底（单次可能是接口抖动）
 
-        while pages < (self.cfg.bootstrap_max_pages if bootstrap else 1):
+        max_pages = self.cfg.bootstrap_max_pages if bootstrap else 1
+        while pages < max_pages:
             if body is not None and cursor is not None:
                 body = {**body, "indexValue": cursor}
             got = False
@@ -225,26 +231,68 @@ class BinanceCopySource:
                 return FetchResult(source=name, ok=False, error=f"{last_err}（{max_rounds}次尝试均失败）")
 
             rows = parser(payload)
+            new_rows: list[dict] = []
             for row in rows:
-                k = _dedup_key(_normalize_row(row))
+                norm = _normalize_row(row)
+                k = _dedup_key(norm)
                 if k not in seen_keys:
                     seen_keys.add(k)
-                    all_rows.append(_normalize_row(row))
+                    new_rows.append(norm)
+            all_rows.extend(new_rows)
             data = payload.get("data") if isinstance(payload.get("data"), dict) else {}
-            total = int(data.get("total") or 0)
-            pages += 1
-            self.log(f"[{name}] page{pages} +{len(rows)} 累计唯一={len(all_rows)}/{total}")
-
-            if not bootstrap or not rows or len(all_rows) >= total:
-                break
+            page_total = int(data.get("total") or 0)
+            if page_total > total_seen:
+                total_seen = page_total  # total 口径逐页可能变化，取最大值仅作参考
             nxt = data.get("indexValue")
-            if not nxt or int(nxt) == cursor:
+            pages += 1
+            page_log.append({"page": pages, "rows": len(rows), "new": len(new_rows),
+                             "unique": len(all_rows), "total": page_total,
+                             "indexValue": str(nxt) if nxt else None})
+            self.log(f"[{name}] page{pages} +{len(new_rows)} 唯一累计={len(all_rows)} "
+                     f"(本页total={page_total}, 峰值total={total_seen})")
+
+            if not bootstrap or not rows:
                 break
-            cursor = int(nxt)
+
+            # 终止条件重构（2026-12-01）：
+            # 旧逻辑 len(all_rows)>=total 或 indexValue==cursor 单次就 break，
+            # 实测 696 条只回填 264/582 —— total 口径不明、游标偶发停滞都会提前停。
+            # 新逻辑：只认「连续 2 页无新增」或「连续 2 次游标不推进」；
+            # total 降级为参考量，绝不再做硬终止。宁可多翻几页，不可漏历史。
+            if not new_rows:
+                no_new_streak += 1
+            else:
+                no_new_streak = 0
+            if not nxt:
+                cursor_stall_streak += 1
+            elif str(nxt) == str(cursor):
+                cursor_stall_streak += 1
+            else:
+                cursor_stall_streak = 0
+            if no_new_streak >= STALL_LIMIT or cursor_stall_streak >= STALL_LIMIT:
+                self.log(f"[{name}] 分页到底：连续无新增={no_new_streak} 游标停滞={cursor_stall_streak}")
+                break
+            if nxt:
+                cursor = int(nxt)
             time.sleep(3)  # 冷启动翻页节流，避免触发 11012005 限流
 
+        reached_cap = bootstrap and pages >= max_pages and no_new_streak < STALL_LIMIT
         result = FetchResult(source=name, ok=True, rows=all_rows, raw=payload or {},
                              http_status=200, elapsed_ms=0)
+        diag = {
+            "_bootstrap_pages": pages,
+            "_bootstrap_total_seen": total_seen,
+            "_bootstrap_unique": len(all_rows),
+            "_bootstrap_page_log": page_log,
+            "_bootstrap_reached_cap": reached_cap,
+        }
+        if not isinstance(result.raw, dict):
+            result.raw = {}
+        result.raw.update(diag)
+        if reached_cap:
+            self.log(f"[{name}] ⚠ 回填触及页数上限 {pages}/{max_pages}，"
+                     f"唯一 {len(all_rows)}/峰值total {total_seen} —— 历史可能不全，"
+                     f"可调 CT_BOOTSTRAP_MAX_PAGES 后强制回填")
         if isinstance(payload, dict) and isinstance(payload.get("data"), dict):
             iv = payload["data"].get("indexValue")
             if iv:

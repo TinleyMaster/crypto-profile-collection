@@ -150,6 +150,25 @@ CT_REPLAY_MODE=true CT_REPLAY_DIR=/tmp/ct_real python daemon.py --replay
 **不需要建表**：本地 SQLite 启动即自动建 8 表（含 `notify_log`）；`sql/schema.sql` 是 Postgres 模板、绝不连 prod。
 **重叠提醒**：目标交易员即"熬鹰资本"，`kol_entry_watch.py`（手工版开仓提醒）与本系统功能重叠，长期不该并存。
 
+### 历史缺口修复（2026-12-01）
+
+线上曾出现「API 报 696 条、本地只回填 264/582」的缺口。旧分页逻辑把 `total` 当硬终止、
+`indexValue` 单次不推进就 break；已改为**连续 2 页停滞才停**，`total` 降级为参考量，
+并把分页诊断落 `meta` 表。修复流程：
+
+1. 服务端先把 `CT_BOOTSTRAP_MAX_PAGES` 调大（如 60），设 `CT_FORCE_BOOTSTRAP=1`，重启进程；
+2. 观察日志 `[bootstrap] 回填 N 条`，并查诊断：
+   `SELECT key,value FROM meta WHERE key LIKE 'bootstrap%'；`
+   `bootstrap_reached_cap=true` 说明仍触及页数上限，需继续调大；
+3. 确认 `bootstrap_unique` 接近 API `total` 后，把 `CT_FORCE_BOOTSTRAP` 改回 `0` 并重启。
+
+### 拒单口径拆分
+
+`follow_signal.status` 现为四值：`approved` / `rejected`（真风控拒单）/ `skipped_micro`
+（MIN_NOTIONAL 结构性微单，任何现实资金都救不了）/ `hold`。
+查询：`SELECT status, COUNT(*) FROM follow_signal GROUP BY status；`
+或代码里 `store.signal_status_counts()`。
+
 ## 六、仍未做（Scope 边界）
 
 - ❌ 未接 live 实盘（`LiveExecutor` 预留，需你显式授权 + 自填凭证 + testnet 验证）
@@ -162,7 +181,7 @@ CT_REPLAY_MODE=true CT_REPLAY_DIR=/tmp/ct_real python daemon.py --replay
 
 ## 七、验收快照
 
-- `python -m pytest tests/ -q` → **23 passed**
+- `python -m pytest tests/ -q` → **83 passed**（含分页完整性 5 项、拒单分类 3 项）
 - `python -m compileall` → exit 0
 - 模拟样本回放 → 4 成交 → 4 信号 → 3 执行（1 拒单），镜像净持仓归零、已实现盈亏 250 USDT
 - **真实样本回放（274 条）** → 261 approved / 8 rejected（风控闸门）/ 5 HOLD（翻转保护）→ 232 笔执行；AUM 8,083,290.86；H1/H2 闭环见第四节

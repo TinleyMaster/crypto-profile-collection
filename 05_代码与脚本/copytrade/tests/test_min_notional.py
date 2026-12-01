@@ -93,6 +93,26 @@ def test_decision_rejects_open_below_floor():
     d = DecisionEngine(_cfg(floor=5.0), leader_aum=10000)
     r = d.decide(_sig(qty=0.02, price=100), 0, 0)
     assert not r.approved and "MIN_NOTIONAL" in r.reason
+    assert r.reject_code == "MIN_NOTIONAL", "微单必须带分类码，供 daemon 拆 skipped_micro"
+
+
+def test_decision_reject_code_empty_for_real_gate():
+    """真风控拒单（熔断/敞口）不得带微单分类码，避免污染统计。"""
+    d = DecisionEngine(_cfg(floor=5.0), leader_aum=10000)
+    r = d.decide(_sig(qty=5, price=100), 0, 0, kill_switch=True)
+    assert not r.approved and "熔断" in r.reason and r.reject_code == ""
+
+
+def test_signal_status_counts_splits_micro():
+    """store 按 status 拆分统计，skipped_micro 与 rejected 分开。"""
+    import tempfile as _tf
+    st = Store(base_dir=Path(_tf.mkdtemp()))
+    for i, status in enumerate(("rejected", "rejected", "skipped_micro", "approved")):
+        st.insert_signal({"dedup_key": f"k{i}", "account": "a", "order_time": 1700000000000 + i,
+                          "symbol": "BTCUSDT", "action": "OPEN_LONG", "target_notional": 1,
+                          "confidence": "high", "status": status, "reason": "test"})
+    cnt = st.signal_status_counts()
+    assert cnt["rejected"] == 2 and cnt["skipped_micro"] == 1 and cnt["approved"] == 1
 
 
 def test_decision_allows_close_below_floor():

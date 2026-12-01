@@ -21,6 +21,9 @@ class Decision:
     notional: float = 0.0
     reason: str = ""
     signal_id: int | None = None
+    # 拒单分类码：用于把「结构性不可跟的微单」与「真拒单」分开统计。
+    # 只有明确原因才填；未填的拒单一律按 rejected 处理，保持旧口径。
+    reject_code: str = ""
 
 
 class DecisionEngine:
@@ -100,6 +103,9 @@ class DecisionEngine:
                 reason=(f"目标名义 {target_notional:.4f} USDT < MIN_NOTIONAL 保守下限 {floor:.2f} USDT"
                         f"（{reason_note or 'B2 映射'}），交易所会拒单 → 拒单；"
                         f"可调 CT_MIN_NOTIONAL_FLOOR"),
+                # 结构性不可跟：交易员原始名义太小，B2 映射后必然低于门槛，
+                # 任何现实资金都救不了。单独归类，不污染真拒单统计。
+                reject_code="MIN_NOTIONAL",
             )
 
         # 5. C3 降级杠杆：min(他杠杆, 我方上限)。这里无他杠杆字段时取 1x 保守

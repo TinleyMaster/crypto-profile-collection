@@ -372,3 +372,11 @@ class Store:
                       "exec_order", "notify_log", "sync_state", "meta"):
                 out[t] = int(c.execute(f"SELECT count(*) FROM {t}").fetchone()[0])
             return out
+
+    def signal_status_counts(self) -> dict[str, int]:
+        """按 follow_signal.status 拆分统计，便于区分 skipped_micro 与真拒单。"""
+        with self._lock, self._db() as c:
+            rows = c.execute(
+                "SELECT status, COUNT(*) n FROM follow_signal GROUP BY status"
+            ).fetchall()
+            return {str(r["status"]): int(r["n"]) for r in rows}

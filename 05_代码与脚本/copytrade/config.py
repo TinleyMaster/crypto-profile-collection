@@ -154,6 +154,9 @@ class Config:
     page_size: int = 100
     # 冷启动全量回填最大页数（防无限翻页）
     bootstrap_max_pages: int = 20
+    # 强制重新全量回填：跳过 bootstrap_done 标志，用于历史缺口修复后补数。
+    # 只补历史不下单；补完自动清除该标志（见 daemon 的 mark_bootstrap_done）。
+    force_bootstrap: bool = False
 
     # 资金映射（D4 由用户定，默认纸面 1000 USDT）
     allocated_capital: float = 1000.0
@@ -213,6 +216,7 @@ class Config:
             proxy_candidates=_env("CT_PROXY_CANDIDATES", "http://127.0.0.1:7890"),
             page_size=_int("CT_PAGE_SIZE", 100),
             bootstrap_max_pages=_int("CT_BOOTSTRAP_MAX_PAGES", 20),
+            force_bootstrap=_bool("CT_FORCE_BOOTSTRAP", False),
             allocated_capital=_float("CT_ALLOCATED_CAPITAL", 1000.0),
             mode=_env("CT_MODE", "paper").lower(),
             api_key=_env("CT_API_KEY", ""),

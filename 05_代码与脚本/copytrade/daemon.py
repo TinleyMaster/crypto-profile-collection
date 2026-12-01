@@ -71,7 +71,10 @@ class CopyTradeDaemon:
         self.last_reconcile_day = ""
         self.round_no = 0
         # 冷启动标志：meta 表 bootstrap_done。回放模式是离线验证，跳过回填阶段。
-        self.bootstrapped = cfg.replay_mode or self.store.get_meta("bootstrap_done") == "1"
+        self.bootstrapped = (cfg.replay_mode or self.store.get_meta("bootstrap_done") == "1") \
+            and not cfg.force_bootstrap
+        if cfg.force_bootstrap and not cfg.replay_mode:
+            self.log("🔄 [force-bootstrap] CT_FORCE_BOOTSTRAP=1：忽略 bootstrap_done，重新全量回填")
         # 进程重启后从 raw_order 全量重建镜像仓位（否则减仓判断全错）
         if self.bootstrapped:
             self._rebuild_state()
@@ -151,8 +154,24 @@ class CopyTradeDaemon:
                     n += 1
             self._rebuild_state()
             self.store.mark_bootstrap_done(n)
+            # 分页诊断落 meta：服务端可直接 SELECT key,value FROM meta
+            # 判断回填是否完整（pages/total_seen/reached_cap），不用翻日志。
+            raw_diag = order.raw if isinstance(order.raw, dict) else {}
+            for dk, mk in (("_bootstrap_pages", "bootstrap_pages"),
+                           ("_bootstrap_total_seen", "bootstrap_total_seen"),
+                           ("_bootstrap_unique", "bootstrap_unique"),
+                           ("_bootstrap_reached_cap", "bootstrap_reached_cap"),
+                           ("_bootstrap_page_log", "bootstrap_page_log")):
+                if dk in raw_diag:
+                    import json as _json
+                    self.store.set_meta(mk, _json.dumps(raw_diag[dk], ensure_ascii=False)
+                                        if isinstance(raw_diag[dk], (list, dict))
+                                        else str(raw_diag[dk]))
             self.bootstrapped = True
             self.log(f"[bootstrap] 回填 {n} 条历史成交，建立基线；本轮不下单，下轮起增量跟单")
+            if raw_diag.get("_bootstrap_reached_cap"):
+                self.log("⚠ [bootstrap] 触及页数上限，历史可能不全——"
+                         "调大 CT_BOOTSTRAP_MAX_PAGES + CT_FORCE_BOOTSTRAP=1 重跑")
             return {"round": self.round_no, "health": health,
                     "stats": {"bootstrap_rows": n}, "phase": "bootstrap"}
 
@@ -210,7 +229,12 @@ class CopyTradeDaemon:
                         "order_time": sig.order_time,
                         "symbol": sig.symbol, "action": sig.action,
                         "target_notional": dec.notional, "confidence": sig.confidence.value,
-                        "status": "approved" if dec.approved else "rejected",
+                        # 微单结构性不可跟（MIN_NOTIONAL）单独记 skipped_micro，
+                        # 与真拒单（熔断/敞口/集中度/无持仓）分开，避免 268 条噪音
+                        # 掩盖真正的风控拒绝。口径：approved / rejected / skipped_micro / hold。
+                        "status": ("approved" if dec.approved else
+                                   ("skipped_micro" if dec.reject_code == "MIN_NOTIONAL"
+                                    else "rejected")),
                         "reason": dec.reason,
                     })
                     # 关联 signal_id 供 _my_position 反查方向（按账户 key 精确取）

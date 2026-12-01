@@ -58,6 +58,15 @@ CREATE TABLE IF NOT EXISTS copytrade.meta (
     updated_at  TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
+-- 通知幂等：同一开仓信号只发一次邮件（进程重启/重复轮次不重发）
+CREATE TABLE IF NOT EXISTS copytrade.notify_log (
+    notify_key  TEXT PRIMARY KEY,
+    kind        TEXT,
+    status      TEXT,
+    detail      TEXT,
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
 -- 双时钟：source_* = 数据源健康；leader_* = 交易员活跃（仅提示）
 CREATE TABLE IF NOT EXISTS copytrade.sync_state (
     source                TEXT PRIMARY KEY,

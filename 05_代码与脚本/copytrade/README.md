@@ -51,7 +51,7 @@ python -m pip install requests pytest
 # 1. 离线回放（无需网络，验证状态机全流程）
 python daemon.py --replay
 
-# 2. 单测（42 项，含 8 项双账户隔离/客户端复用）
+# 2. 单测（70 项，含双账户隔离 + MIN_NOTIONAL + 邮件通知 + L2→L6 链路）
 python -m pytest tests/ -q
 
 # 3. 健康状态（watchdog 用；数据源故障退出码=1，交易员静默=0）
@@ -72,6 +72,21 @@ python daemon.py --unkill     # 解除
 
 配置：复制 `.env.example` 为 `.env`，按注释填。**默认全空即可安全跑 paper + replay。**
 代理提示：程序已禁用环境代理继承（死代理会致 502）；`CT_PROXY_CANDIDATES` 可配多个候选自动轮换。
+
+### 开仓新信号邮件通知（默认关闭）
+
+检测到交易员 **开仓新信号（OPEN_LONG / OPEN_SHORT）** 时发一封邮件，含信号详情 +
+各账户批准/拒绝/执行结果；平仓/减仓不通知，HOLD 信号也会通知（标明挂起原因）。
+
+```ini
+CT_EMAIL_NOTIFY_OPEN=true          # 默认 false，避免 paper 回放狂发邮件
+CT_EMAIL_NOTIFY_TO=you@example.com # 可选；留空回退 ADMIN_EMAIL → SMTP_TO
+```
+
+SMTP 凭证复用系统环境变量（`SMTP_HOST` / `SMTP_PORT` / `SMTP_USER` / `SMTP_PASS` /
+`SMTP_TO` / `ADMIN_EMAIL`），与解锁提醒/运维告警同一通道，本目录不另存凭证。
+幂等：`notify_log` 按 `open:<dedup_key>` 去重，进程重启/重复轮次不重发。
+失败隔离：邮件异常只记日志，**绝不打断下单主链**；通知发生在交易全部完成之后。
 
 ### 多账户跟单（CT_ACCOUNT_N_*）
 

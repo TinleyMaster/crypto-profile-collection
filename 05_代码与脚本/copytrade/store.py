@@ -73,6 +73,15 @@ CREATE TABLE IF NOT EXISTS meta (
     updated_at  TEXT NOT NULL
 );
 
+-- 通知幂等：同一信号只发一次邮件（进程重启/重复轮次不重发）
+CREATE TABLE IF NOT EXISTS notify_log (
+    notify_key  TEXT PRIMARY KEY,
+    kind        TEXT,
+    status      TEXT,
+    detail      TEXT,
+    created_at  TEXT NOT NULL
+);
+
 -- 双时钟：source_* 记录「数据源健康」，leader_* 记录「交易员活跃」，互不混淆
 CREATE TABLE IF NOT EXISTS sync_state (
     source              TEXT PRIMARY KEY,
@@ -321,6 +330,22 @@ class Store:
                 ).fetchall()
             return [dict(r) for r in rows]
 
+    # ---------- 通知幂等 ----------
+    def has_notified(self, key: str) -> bool:
+        with self._lock, self._db() as c:
+            return c.execute(
+                "SELECT 1 FROM notify_log WHERE notify_key=?", (key,)
+            ).fetchone() is not None
+
+    def mark_notified(self, key: str, kind: str, status: str, detail: str = "") -> None:
+        """记录通知结果；skipped/failed 也落一条，防止每轮重复尝试。"""
+        with self._lock, self._db() as c:
+            c.execute(
+                "INSERT OR IGNORE INTO notify_log(notify_key,kind,status,detail,created_at)"
+                " VALUES(?,?,?,?,?)",
+                (key, kind, status, detail[:500], _now_iso()),
+            )
+
     # ---------- meta ----------
     def get_meta(self, key: str) -> str | None:
         with self._lock, self._db() as c:
@@ -344,6 +369,6 @@ class Store:
         with self._lock, self._db() as c:
             out = {}
             for t in ("raw_order", "raw_position", "follow_signal", "mirror_position",
-                      "exec_order", "sync_state", "meta"):
+                      "exec_order", "notify_log", "sync_state", "meta"):
                 out[t] = int(c.execute(f"SELECT count(*) FROM {t}").fetchone()[0])
             return out

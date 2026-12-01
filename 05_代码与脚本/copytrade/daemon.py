@@ -23,6 +23,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from config import Config  # noqa: E402
 from decision import DecisionEngine  # noqa: E402
 from executor import build_account_executors, build_executor  # noqa: E402
+from notifier import AccountOutcome, OpenSignalEvent, OpenSignalNotifier  # noqa: E402
 from source import BinanceCopySource, ReplaySource  # noqa: E402
 from state_machine import PositionStateMachine, SignalStatus  # noqa: E402
 from store import Store  # noqa: E402
@@ -36,11 +37,14 @@ def make_logger(quiet: bool = False):
 
 
 class CopyTradeDaemon:
-    def __init__(self, cfg: Config, log=None, base_dir: Path | None = None):
+    def __init__(self, cfg: Config, log=None, base_dir: Path | None = None,
+                 notifier: OpenSignalNotifier | None = None):
         self.cfg = cfg
         self.log = log or make_logger()
         self.store = Store(dsn=cfg.database_url, base_dir=base_dir or Path(__file__).parent)
         self.sm = PositionStateMachine(self.log)
+        # 邮件通知：默认用真实通知器（开关关闭时是 no-op）；测试可注入 fake
+        self.notifier = notifier or OpenSignalNotifier(cfg, self.store, self.log)
         if cfg.replay_mode:
             self.source: Any = ReplaySource(cfg, self.store, self.log)
         else:
@@ -152,6 +156,9 @@ class CopyTradeDaemon:
             return {"round": self.round_no, "health": health,
                     "stats": {"bootstrap_rows": n}, "phase": "bootstrap"}
 
+        # 开仓新信号事件：dedup_key → 事件（一条信号 + 各账户结果），本轮结束统一发信
+        open_events: dict[str, OpenSignalEvent] = {}
+
         if order and order.ok and order.rows:
             from source import _dedup_key
             # L2：只处理本轮新落库的成交（幂等）
@@ -175,8 +182,14 @@ class CopyTradeDaemon:
                         "target_notional": 0, "confidence": sig.confidence.value,
                         "status": "hold", "reason": sig.reason,
                     })
+                    # 开仓信号即使 HOLD 也提醒（说明原因：等对账/低置信度）
+                    if sig.action.startswith("OPEN_"):
+                        open_events[key] = OpenSignalEvent(signal=sig)
                     continue
                 stats["ready"] += 1
+                # 收集开仓新信号：后续各账户结果回填到同一事件，一轮结束发一封
+                if sig.action.startswith("OPEN_"):
+                    open_events[key] = OpenSignalEvent(signal=sig)
                 # L3+L4：每个账户独立决策与执行（各自资金/敞口/持仓/幂等键）
                 for acct in self.account_names:
                     acct_key = f"{acct}:{key}"
@@ -186,6 +199,12 @@ class CopyTradeDaemon:
                         kill_switch=self.kill_switch,
                         reconciliation_bad=(not health["source_healthy"]),
                     )
+                    outcome = AccountOutcome(
+                        account=acct, approved=dec.approved, reason=dec.reason,
+                        qty=dec.qty, notional=dec.notional,
+                    )
+                    if key in open_events:
+                        open_events[key].outcomes.append(outcome)
                     self.store.insert_signal({
                         "dedup_key": acct_key, "account": acct,
                         "order_time": sig.order_time,
@@ -223,6 +242,11 @@ class CopyTradeDaemon:
                     stats["approved"] += 1
                     # L4：该账户自己的执行器（含自己凭证/幂等键）
                     res = self.executors[acct].execute(dec)
+                    if key in open_events:
+                        last = open_events[key].outcomes[-1]
+                        last.executed = res.ok
+                        last.exec_status = res.status
+                        last.exec_reason = res.reason or ""
                     if res.ok:
                         stats["executed"] += 1
                         self.log(f"  ✓ 执行 [{acct}] {sig.symbol} {sig.action} "
@@ -240,6 +264,14 @@ class CopyTradeDaemon:
             for sym, m in self.sm.snapshot().items():
                 s, side = sym.split("|")
                 self.store.upsert_mirror(s, side, m["net_qty"], m["avg_price"], m["realized_pnl"], "open")
+
+        # L6：开仓新信号邮件通知（交易全部完成后；通知器内部已隔离异常，
+        # 这里再兜一层，确保任何意外都不会让"通知失败"打断跟单主循环）
+        for ev in open_events.values():
+            try:
+                self.notifier.send(ev)
+            except Exception as ex:  # noqa: BLE001
+                self.log(f"✗ [邮件通知] 外层异常 {type(ex).__name__}: {str(ex)[:160]}")
 
         return {"round": self.round_no, "health": health, "stats": stats}
 

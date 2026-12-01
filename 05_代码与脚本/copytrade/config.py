@@ -168,6 +168,12 @@ class Config:
     # DB：仅用于本地/自建库；不连 prod。留空则用 SQLite 本地文件
     database_url: str = ""
 
+    # 开仓新信号邮件通知：默认关闭，避免 paper 回放把邮箱打爆。
+    # 复用系统 SMTP_* 环境变量（Settings/EmailNotifier），不另存凭证。
+    # 收件人留空则依次回退 ADMIN_EMAIL → SMTP_TO。
+    email_notify_open: bool = False
+    email_notify_to: str = ""
+
     # 纸面回放：从 fixtures/*.json 读，不发网络请求
     replay_mode: bool = False
     replay_dir: str = "fixtures"
@@ -213,6 +219,8 @@ class Config:
             api_secret=_env("CT_API_SECRET", ""),
             accounts=cls._parse_accounts(),
             database_url=_env("CT_DATABASE_URL", ""),
+            email_notify_open=_bool("CT_EMAIL_NOTIFY_OPEN", False),
+            email_notify_to=_env("CT_EMAIL_NOTIFY_TO", ""),
             replay_mode=_bool("CT_REPLAY_MODE", False),
             replay_dir=_env("CT_REPLAY_DIR", "fixtures"),
         )

@@ -135,7 +135,22 @@ CT_REPLAY_MODE=true CT_REPLAY_DIR=/tmp/ct_real python daemon.py --replay
 
 ---
 
-## 五、仍未做（Scope 边界）
+## 五、上线部署清单（2026-12-01，代码已到盘但服务未接）
+
+决策方案见 `04_架构与代码方案/方案_跟单上线决策_COPYTRADE-DEPLOY-001_2026-12-01.md`。
+三前提缺一不可（串联，任一断开则开仓邮件不发）：
+
+1. **代码进容器**：`docker-compose.yml` 的 app 服务 `volumes` 加 `./05_代码与脚本/copytrade:/app/copytrade`（rw）。
+   Dockerfile 不 COPY copytrade，只能靠挂载；`.env` 随挂载进容器但已被 `.gitignore` 忽略，不入仓。
+2. **注册 supervisor**：主 `supervisord.conf` 末尾加 `[include] files=/app/copytrade/deploy/supervisor_copytrade.conf`。
+   模板已填实路径（`/app/copytrade`），日志落 `/app/logs/copytrade*.log`（目录挂载，避开单文件轮转卡死）。
+3. **服务器凭证**：手工把 `.env` 搬到 `/opt/crypto-research/05_代码与脚本/copytrade/.env`（含明文 key，不走 git）；
+   默认 `CT_MODE=paper` + `CT_EMAIL_NOTIFY_OPEN=false`，需显式打开才会下单/发信。
+
+**不需要建表**：本地 SQLite 启动即自动建 8 表（含 `notify_log`）；`sql/schema.sql` 是 Postgres 模板、绝不连 prod。
+**重叠提醒**：目标交易员即"熬鹰资本"，`kol_entry_watch.py`（手工版开仓提醒）与本系统功能重叠，长期不该并存。
+
+## 六、仍未做（Scope 边界）
 
 - ❌ 未接 live 实盘（`LiveExecutor` 预留，需你显式授权 + 自填凭证 + testnet 验证）
 - ❌ 未做 Flask 状态面板（原方案 L5 的 UI 部分，当前用 `--health` JSON + DB 查询替代）
@@ -145,7 +160,7 @@ CT_REPLAY_MODE=true CT_REPLAY_DIR=/tmp/ct_real python daemon.py --replay
 
 ---
 
-## 六、验收快照
+## 七、验收快照
 
 - `python -m pytest tests/ -q` → **23 passed**
 - `python -m compileall` → exit 0

@@ -77,19 +77,31 @@ python daemon.py --unkill     # 解除
 配置：复制 `.env.example` 为 `.env`，按注释填。**默认全空即可安全跑 paper + replay。**
 代理提示：程序已禁用环境代理继承（死代理会致 502）；`CT_PROXY_CANDIDATES` 可配多个候选自动轮换。
 
-### 开仓新信号邮件通知（默认关闭）
+### 操作邮件通知（默认关闭）
 
-检测到交易员 **开仓新信号（OPEN_LONG / OPEN_SHORT）** 时发一封邮件，含信号详情 +
-各账户批准/拒绝/执行结果；平仓/减仓不通知，HOLD 信号也会通知（标明挂起原因）。
+两种模式：
+
+| 模式 | 配置 | 触发 | 频次 |
+|---|---|---|---|
+| 旧模式（默认） | `CT_EMAIL_NOTIFY_ALL=false` | 只 OPEN_ 新信号 | 逐笔即时，一封/笔 |
+| **全动作模式（推荐）** | `CT_EMAIL_NOTIFY_ALL=true` | OPEN/ADD/REDUCE/CLOSE/HOLD 全部 | **同品种 + 5 分钟窗口聚合成一封**，逐笔列明细 |
+
+全动作模式解决「交易员加仓/平仓也想知道，但逐笔发会刷屏」的矛盾：
+实测 PEPE 平仓潮 225 笔/小时，逐笔发 = 每 16 秒一封，会打爆邮箱并触发 QQ SMTP 限流。
+汇总后同一品种 5 分钟内无论几笔都只有一封；不同品种各发一封。进程退出前强制 flush
+未关闭窗口，避免最后几笔通知丢失。
 
 ```ini
-CT_EMAIL_NOTIFY_OPEN=true          # 默认 false，避免 paper 回放狂发邮件
-CT_EMAIL_NOTIFY_TO=you@example.com # 可选；留空回退 ADMIN_EMAIL → SMTP_TO
+CT_EMAIL_NOTIFY_OPEN=true           # 总开关，默认 false；先开它
+CT_EMAIL_NOTIFY_ALL=true            # 全动作汇总，推荐
+CT_EMAIL_DIGEST_WINDOW_SEC=300      # 窗口秒数，最小 30
+CT_EMAIL_NOTIFY_TO=you@example.com  # 可选；留空回退 ADMIN_EMAIL → SMTP_TO
 ```
 
 SMTP 凭证复用系统环境变量（`SMTP_HOST` / `SMTP_PORT` / `SMTP_USER` / `SMTP_PASS` /
 `SMTP_TO` / `ADMIN_EMAIL`），与解锁提醒/运维告警同一通道，本目录不另存凭证。
-幂等：`notify_log` 按 `open:<dedup_key>` 去重，进程重启/重复轮次不重发。
+幂等：旧模式 `open:<dedup_key>`；全动作模式 `digest:<symbol>:<窗口起点Unix秒>`，
+均写 `notify_log` 唯一键，进程重启/重复轮次不重发。
 失败隔离：邮件异常只记日志，**绝不打断下单主链**；通知发生在交易全部完成之后。
 
 ### 多账户跟单（CT_ACCOUNT_N_*）
@@ -149,7 +161,8 @@ CT_REPLAY_MODE=true CT_REPLAY_DIR=/tmp/ct_real python daemon.py --replay
 2. **注册 supervisor**：主 `supervisord.conf` 末尾加 `[include] files=/app/copytrade/deploy/supervisor_copytrade.conf`。
    模板已填实路径（`/app/copytrade`），日志落 `/app/logs/copytrade*.log`（目录挂载，避开单文件轮转卡死）。
 3. **服务器凭证**：手工把 `.env` 搬到 `/opt/crypto-research/05_代码与脚本/copytrade/.env`（含明文 key，不走 git）；
-   默认 `CT_MODE=paper` + `CT_EMAIL_NOTIFY_OPEN=false`，需显式打开才会下单/发信。
+   默认 `CT_MODE=paper` + `CT_EMAIL_NOTIFY_OPEN=false`，需显式打开才会下单/发信；
+   全动作汇总另需 `CT_EMAIL_NOTIFY_ALL=true`（`.env.example` 已给推荐值）。
 
 **不需要建表**：本地 SQLite 启动即自动建 8 表（含 `notify_log`）；`sql/schema.sql` 是 Postgres 模板、绝不连 prod。
 **重叠提醒**：目标交易员即"熬鹰资本"，`kol_entry_watch.py`（手工版开仓提醒）与本系统功能重叠，长期不该并存。

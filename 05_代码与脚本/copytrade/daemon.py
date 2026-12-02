@@ -84,6 +84,10 @@ class CopyTradeDaemon:
             self._rebuild_state()
         # 启动增量补采只做一次（首轮 run_round 内触发），不因轮询重复翻页
         self._catchup_done = False
+        # 全动作通知的汇总缓冲：key=(symbol, 窗口起点Unix秒) → 事件列表。
+        # 窗口按 CT_EMAIL_DIGEST_WINDOW_SEC（默认300s）切片；跨轮累积到窗口关闭
+        # 或下次轮次发现过期窗口时发出，确保"交易员停手后"残留事件也能落地。
+        self._digest_buf: dict[tuple[str, int], list[OpenSignalEvent]] = {}
 
     def _startup_catchup(self) -> None:
         """进程启动后补回停机期间漏采的成交（停机漏采修复，事件驱动非持续）。
@@ -266,8 +270,11 @@ class CopyTradeDaemon:
             return {"round": self.round_no, "health": health,
                     "stats": {"bootstrap_rows": n}, "phase": "bootstrap"}
 
-        # 开仓新信号事件：dedup_key → 事件（一条信号 + 各账户结果），本轮结束统一发信
+        # 通知事件：dedup_key → 事件（一条信号 + 各账户结果）。
+        # 旧模式只收 OPEN_；全动作模式（email_notify_all）收 OPEN/ADD/REDUCE/CLOSE/HOLD。
+        # 本轮结束按模式分流：逐笔 send() 或 按品种+窗口汇总 send_digest()。
         open_events: dict[str, OpenSignalEvent] = {}
+        notify_all = self.cfg.email_notify_all
 
         if order and order.ok and order.rows:
             from source import _dedup_key
@@ -292,13 +299,13 @@ class CopyTradeDaemon:
                         "target_notional": 0, "confidence": sig.confidence.value,
                         "status": "hold", "reason": sig.reason,
                     })
-                    # 开仓信号即使 HOLD 也提醒（说明原因：等对账/低置信度）
-                    if sig.action.startswith("OPEN_"):
+                    # 旧模式：开仓即使 HOLD 也提醒（说明原因）；全动作模式：HOLD 一并纳入
+                    if notify_all or sig.action.startswith("OPEN_"):
                         open_events[key] = OpenSignalEvent(signal=sig)
                     continue
                 stats["ready"] += 1
-                # 收集开仓新信号：后续各账户结果回填到同一事件，一轮结束发一封
-                if sig.action.startswith("OPEN_"):
+                # 收集通知事件：后续各账户结果回填到同一事件，一轮结束发信
+                if notify_all or sig.action.startswith("OPEN_"):
                     open_events[key] = OpenSignalEvent(signal=sig)
                 # L3+L4：每个账户独立决策与执行（各自资金/敞口/持仓/幂等键）
                 for acct in self.account_names:
@@ -380,15 +387,71 @@ class CopyTradeDaemon:
                 s, side = sym.split("|")
                 self.store.upsert_mirror(s, side, m["net_qty"], m["avg_price"], m["realized_pnl"], "open")
 
-        # L6：开仓新信号邮件通知（交易全部完成后；通知器内部已隔离异常，
+        # L6：操作邮件通知（交易全部完成后；通知器内部已隔离异常，
         # 这里再兜一层，确保任何意外都不会让"通知失败"打断跟单主循环）
-        for ev in open_events.values():
-            try:
-                self.notifier.send(ev)
-            except Exception as ex:  # noqa: BLE001
-                self.log(f"✗ [邮件通知] 外层异常 {type(ex).__name__}: {str(ex)[:160]}")
+        if notify_all:
+            self._buffer_digest(open_events)
+        else:
+            for ev in open_events.values():
+                try:
+                    self.notifier.send(ev)
+                except Exception as ex:  # noqa: BLE001
+                    self.log(f"✗ [邮件通知] 外层异常 {type(ex).__name__}: {str(ex)[:160]}")
+        # 每轮都扫一次过期窗口：窗口已关闭但后续无新成交时，不能让邮件烂在缓冲里。
+        self._flush_stale_digests()
 
         return {"round": self.round_no, "health": health, "stats": stats}
+
+    def _buffer_digest(self, events: dict[str, OpenSignalEvent]) -> None:
+        """把本轮事件按 (品种, 窗口起点) 归入缓冲；窗口关闭即发一封汇总。"""
+        if not events:
+            return
+        win = self.cfg.email_digest_window_sec
+        now = time.time()
+        for ev in events.values():
+            sym = str(getattr(ev.signal, "symbol", "?") or "?")
+            bucket = int(now // win)
+            self._digest_buf.setdefault((sym, bucket), []).append(ev)
+        # 本次落桶后，立刻发出所有「已关闭窗口」（bucket 严格小于当前）
+        self._flush_stale_digests(now)
+
+    def _flush_stale_digests(self, now: float | None = None) -> None:
+        """发出所有窗口已关闭的汇总；按 (品种, 起点) 排序保证邮件顺序稳定。"""
+        if not self._digest_buf:
+            return
+        now = time.time() if now is None else now
+        win = self.cfg.email_digest_window_sec
+        current = int(now // win)
+        digest_fn = getattr(self.notifier, "send_digest", None)
+        for (sym, bucket) in sorted(list(self._digest_buf), key=lambda k: (k[1], k[0])):
+            if bucket >= current:
+                continue  # 窗口未关，继续攒
+            evs = self._digest_buf.pop((sym, bucket))
+            try:
+                if digest_fn is None:
+                    # 桩/旧通知器无汇总能力：降级逐笔发，绝不静默丢通知
+                    for ev in evs:
+                        self.notifier.send(ev)
+                else:
+                    digest_fn(sym, evs, bucket * win, win)
+            except Exception as ex:  # noqa: BLE001
+                self.log(f"✗ [操作汇总] 外层异常 {type(ex).__name__}: {str(ex)[:160]}")
+
+    def flush_all_digests(self) -> None:
+        """进程退出/测试收口：强制发出所有未关闭窗口（避免最后几笔烂在内存）。"""
+        win = self.cfg.email_digest_window_sec
+        digest_fn = getattr(self.notifier, "send_digest", None)
+        for (sym, bucket), evs in sorted(list(self._digest_buf.items()),
+                                         key=lambda kv: (kv[0][1], kv[0][0])):
+            try:
+                if digest_fn is None:
+                    for ev in evs:
+                        self.notifier.send(ev)
+                else:
+                    digest_fn(sym, evs, bucket * win, win)
+            except Exception as ex:  # noqa: BLE001
+                self.log(f"✗ [操作汇总] 收口异常 {type(ex).__name__}: {str(ex)[:160]}")
+        self._digest_buf.clear()
 
     def _my_position(self, symbol: str, side: str, direction: int,
                      account: str | None = None) -> float:
@@ -475,6 +538,8 @@ class CopyTradeDaemon:
                 self.log(f"✗ 轮次异常 {type(e).__name__}: {str(e)[:200]}")
                 self.store.mark_fetch_fail("daemon", f"{type(e).__name__}: {str(e)[:200]}")
             time.sleep(self.cfg.health.poll_interval_sec)
+        # 退出前把未关闭窗口的汇总发出，避免最后几笔通知丢失
+        self.flush_all_digests()
 
     def run_replay(self):
         """离线回放全部 fixtures，逐条验证状态机，不执行真实下单。"""

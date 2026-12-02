@@ -1,14 +1,17 @@
-"""开仓新信号邮件通知.
+"""跟单操作邮件通知.
 
-触发：L2 状态机产出 **OPEN_LONG / OPEN_SHORT** 的新信号（sig.action.startswith("OPEN_")）。
-不通知平/减仓——那是退出动作，本工单只要"开仓新信号"提醒。
+两种模式：
+  - 旧模式（CT_EMAIL_NOTIFY_ALL=0，默认）：只通知 OPEN_ 新信号，逐笔即时发。
+  - 全动作模式（CT_EMAIL_NOTIFY_ALL=1）：OPEN/ADD/REDUCE/CLOSE/HOLD 全纳入，
+    按「品种 + N 分钟窗口」聚合成一封，逐笔列明细。避免平仓潮刷屏
+    （实测 PEPE 高峰 225 笔/小时，逐笔发会打爆邮箱并触发 SMTP 限流）。
 
 设计要点：
   - 复用系统 EmailNotifier（scripts/src/crypto_research/clients/notifier.py），
     SMTP_* 从系统环境变量读；本模块不硬编码任何凭证、不另造发信轮子。
   - CT_EMAIL_NOTIFY_OPEN=1 才启用（默认关闭），避免 paper 回放把邮箱打爆。
-  - 幂等：notify_key = "open:" + dedup_key，store.notify_log 唯一键；
-    进程重启 / 重复轮次不会重发同一信号。
+  - 幂等：单笔 "open:"+dedup_key；汇总 "digest:"+symbol+":"+窗口起点 Unix 秒。
+    store.notify_log 唯一键，进程重启 / 重复轮次不会重发。
   - 失败隔离：任何异常只记日志，绝不冒泡打断交易主链（下单先于通知）。
 """
 from __future__ import annotations
@@ -170,6 +173,93 @@ def build_open_signal_html(sig: Any, outcomes: list[AccountOutcome],
     """
 
 
+def build_action_digest_html(symbol: str, events: list[OpenSignalEvent],
+                             mode: str, window_start: float, window_sec: int,
+                             note: str = "") -> str:
+    """构建「同品种 N 分钟汇总」HTML：逐笔列动作/价格/数量/判据/各账户结果。
+
+    所有外部字段转义。窗口起点用 UTC epoch 秒，展示时转北京时间；
+    逐笔成交时间沿用单笔口径（北京时间 + UTC 备查）。
+    """
+    from datetime import datetime, timedelta, timezone
+    e = html.escape
+    e_symbol = e(str(symbol))
+    n = len(events)
+    try:
+        w_start = datetime.fromtimestamp(window_start, tz=timezone.utc)
+        w_end = w_start + timedelta(seconds=window_sec)
+        bj = timezone(timedelta(hours=8))
+        window_text = (f"{w_start.astimezone(bj).strftime('%H:%M')}–"
+                       f"{w_end.astimezone(bj).strftime('%H:%M')} 北京时间")
+    except (ValueError, TypeError, OSError, OverflowError):
+        window_text = f"近 {window_sec} 秒"
+
+    rows: list[str] = []
+    for ev in events:
+        sig = ev.signal
+        action = str(getattr(sig, "action", ""))
+        is_open = action.startswith("OPEN_")
+        color = "#dc2626" if getattr(sig, "direction", 0) > 0 else "#16a34a"
+        price = float(getattr(sig, "price", 0) or 0)
+        qty = float(getattr(sig, "qty", 0) or 0)
+        conf = str(getattr(getattr(sig, "confidence", None), "value",
+                           getattr(sig, "confidence", "")))
+        rule = str(getattr(sig, "rule", ""))
+        reason = str(getattr(sig, "reason", ""))
+        ts = getattr(sig, "order_time", 0)
+        try:
+            utc_dt = datetime.fromtimestamp(float(ts) / 1000, tz=timezone.utc)
+            when = utc_dt.astimezone(timezone(timedelta(hours=8))).strftime("%H:%M:%S")
+        except (ValueError, TypeError, OSError):
+            when = str(ts)
+        mult = _contract_multiplier(str(symbol))
+        coins = qty * mult
+        qty_text = (f"{qty:.0f} 张≈{coins:,.0f}" if mult > 1 else f"{qty:.6f}")
+        # 各账户结果压成一行：sub1 ✓执行 0.13 / sub2 ✗拒绝
+        outs = []
+        for o in ev.outcomes:
+            verdict = ("✓执行" if o.executed else ("✓批准" if o.approved else "✗拒绝"))
+            detail = o.exec_reason or o.reason or o.exec_status or ""
+            outs.append(f"{e(str(o.account))} {verdict} {o.qty:.6g}"
+                        + (f"（{e(detail[:60])}）" if detail else ""))
+        out_text = " / ".join(outs) if outs else "挂起（HOLD，未进账户决策）"
+        rows.append(
+            "<tr>"
+            f"<td style='padding:5px;border:1px solid #eee;white-space:nowrap'>{e(when)}</td>"
+            f"<td style='padding:5px;border:1px solid #eee;color:{color};font-weight:bold'>"
+            f"{'📢 ' if is_open else ''}{e(action)}</td>"
+            f"<td style='padding:5px;border:1px solid #eee'>{price:.8g}</td>"
+            f"<td style='padding:5px;border:1px solid #eee'>{e(qty_text)}</td>"
+            f"<td style='padding:5px;border:1px solid #eee'>{e(conf)} / {e(rule)}</td>"
+            f"<td style='padding:5px;border:1px solid #eee;font-size:12px'>{out_text}</td>"
+            "</tr>"
+            + (f"<tr><td colspan='6' style='padding:2px 6px;border:1px solid #eee;"
+               f"color:#888;font-size:11px'>{e(reason[:160])}</td></tr>" if reason else "")
+        )
+
+    return f"""
+    <div style="font-family:sans-serif;max-width:760px;margin:auto">
+      <h2 style="color:#1d4ed8">📋 跟单操作汇总 · {e_symbol}</h2>
+      <p>{n} 笔操作 · {e(window_text)} · <b>{e(mode)} 模式</b></p>
+      <table style="border-collapse:collapse;width:100%;font-size:13px">
+        <tr style="background:#f5f5f5">
+          <th style="padding:5px;border:1px solid #eee">时间</th>
+          <th style="padding:5px;border:1px solid #eee">动作</th>
+          <th style="padding:5px;border:1px solid #eee">成交价</th>
+          <th style="padding:5px;border:1px solid #eee">数量</th>
+          <th style="padding:5px;border:1px solid #eee">置信度/判据</th>
+          <th style="padding:5px;border:1px solid #eee">各账户处理</th>
+        </tr>
+        {''.join(rows)}
+      </table>
+      <p style="color:#888;font-size:12px;margin-top:10px">
+        动作口径：OPEN=首仓 / ADD=加仓 / REDUCE=减仓 / CLOSE=平仓 / HOLD=挂起。
+        本邮件仅通知，不影响交易执行；同一品种同一窗口只发一封，重复信号按 dedup_key 去重。
+        {e(note) if note else ''}</p>
+    </div>
+    """
+
+
 class OpenSignalNotifier:
     """开仓信号通知器：开关 → 去重 → 发信 → 记状态，全程异常隔离。"""
 
@@ -207,6 +297,42 @@ class OpenSignalNotifier:
             self.log(f"✗ [邮件通知] 异常 {type(ex).__name__}: {str(ex)[:160]}")
             try:
                 self.store.mark_notified(key, "open_signal", "failed",
+                                         f"{type(ex).__name__}: {str(ex)[:200]}")
+            except Exception:  # noqa: BLE001
+                pass
+            return False
+
+    def send_digest(self, symbol: str, events: list[OpenSignalEvent],
+                    window_start: float, window_sec: int) -> bool:
+        """全动作汇总邮件：同品种同窗口一封。异常隔离，绝不打断交易。"""
+        if not self.cfg.email_notify_open:
+            return False
+        if not events:
+            return False
+        key = f"digest:{symbol}:{int(window_start)}"
+        if self.store.has_notified(key):
+            return False
+        try:
+            settings = _smtp_settings()
+            notifier = EmailNotifier(settings)
+            if not notifier.configured:
+                self.log("⚠ [操作汇总] SMTP 未配置，跳过（不影响交易）")
+                self.store.mark_notified(key, "action_digest", "skipped", "SMTP 未配置")
+                return False
+            to = self.cfg.email_notify_to or settings.admin_email or settings.smtp_to
+            subject = (f"[跟单] 操作汇总 {symbol} · {len(events)} 笔"
+                       f"（{self.cfg.mode}）")
+            body = build_action_digest_html(symbol, events, self.cfg.mode,
+                                            window_start, window_sec)
+            ok, info = notifier.send(subject, body, from_name="跟单操作汇总", to=to)
+            self.store.mark_notified(key, "action_digest",
+                                     "sent" if ok else "failed", info)
+            self.log(f"{'✓' if ok else '✗'} [操作汇总] {symbol} {len(events)} 笔: {info}")
+            return ok
+        except Exception as ex:  # noqa: BLE001 — 通知绝不能影响交易
+            self.log(f"✗ [操作汇总] 异常 {type(ex).__name__}: {str(ex)[:160]}")
+            try:
+                self.store.mark_notified(key, "action_digest", "failed",
                                          f"{type(ex).__name__}: {str(ex)[:200]}")
             except Exception:  # noqa: BLE001
                 pass

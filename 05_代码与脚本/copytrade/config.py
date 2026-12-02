@@ -184,6 +184,11 @@ class Config:
     # 收件人留空则依次回退 ADMIN_EMAIL → SMTP_TO。
     email_notify_open: bool = False
     email_notify_to: str = ""
+    # 全动作通知：默认 False 保持旧行为（只 OPEN_ 逐笔即时发）。
+    # True 时 OPEN/ADD/REDUCE/CLOSE/HOLD 全部纳入，按品种+5分钟窗口聚合成一封，
+    # 避免高频平仓潮（实测 PEPE 225 笔/小时）把邮箱打爆。
+    email_notify_all: bool = False
+    email_digest_window_sec: int = 300
 
     # 纸面回放：从 fixtures/*.json 读，不发网络请求
     replay_mode: bool = False
@@ -236,6 +241,8 @@ class Config:
             database_url=_env("CT_DATABASE_URL", ""),
             email_notify_open=_bool("CT_EMAIL_NOTIFY_OPEN", False),
             email_notify_to=_env("CT_EMAIL_NOTIFY_TO", ""),
+            email_notify_all=_bool("CT_EMAIL_NOTIFY_ALL", False),
+            email_digest_window_sec=max(30, _int("CT_EMAIL_DIGEST_WINDOW_SEC", 300)),
             replay_mode=_bool("CT_REPLAY_MODE", False),
             replay_dir=_env("CT_REPLAY_DIR", "fixtures"),
         )

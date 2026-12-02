@@ -322,10 +322,13 @@ SCHEDULE: list[tuple[str, str, str, list[str], str, str]] = [
      "涨幅榜信号实际出场结算（每日 08:15，TRAIL3%/FIX12h 口径 → biz.scan_gainer_outcome）", "core"),
     ("gainer_daily_report", "20 8 * * *", "build_gainer_daily_report.py", [],
      "涨幅榜实盘策略日报邮件（每日 08:20，结算后发送）", "core"),
-    # 涨幅榜池当日信号清单（2026-12-02 用户要求）：每天 23:55 汇总当天 A/B/C 全部信号；
-    # C 为研究信号（非实盘），清单只列不统计。无信号也发一封（证明任务在跑）。
-    ("gainer_signal_brief", "55 23 * * *", "send_gainer_signal_brief.py", [],
-     "涨幅榜池当日信号清单邮件（每日 23:55，A/B/C 全池 → SMTP_TO）", "core"),
+    # ═══ 候选池预筛（2026-12-02 用户方案：旁路观察，实盘口径零改动）═══
+    # 每 30min 扫全市场：chg24∈[10%,30%)+1h量比≥3+破前4h高点 → 写 gainer_prepool；
+    # 不落 gainer 信号/不告警/不下单。每日 23:55 发当天命中清单邮件。
+    ("gainer_prepool_scan", "7,37 * * *", "scan_gainer_prepool.py", ["--apply"],
+     "涨幅榜候选池预筛扫描（每30min，命中写 biz.gainer_prepool，旁路不下单）", "core"),
+    ("gainer_prepool_brief", "55 23 * * *", "send_prepool_brief.py", [],
+     "涨幅榜候选池命中清单邮件（每日 23:55，观察非实盘 → SMTP_TO）", "core"),
 
     # ═══ 追涨风险告警（涨幅榜回测 → 盘面扫描落地）═══
     # 依据：《涨幅榜冲高回落回测方案_2026-10-03.md》Part C（币安永续版）：

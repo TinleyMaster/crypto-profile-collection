@@ -327,7 +327,12 @@ SCHEDULE: list[tuple[str, str, str, list[str], str, str]] = [
     # 依据：《涨幅榜冲高回落回测方案_2026-10-03.md》Part C（币安永续版）：
     # 涨幅≥20% + 正资金费率（拥挤多头）+ 放量 ⇒ 次日跌概率 62~64%（vs 近零费率 48%）。
     # 每 30 分钟扫描一次，同合约 6h 冷却；只告警"勿追/规避"，非做空信号。
-    ("chase_risk", "*/30 * * * *", "scan_chase_risk.py", ["--apply"], "追涨风险告警（币安涨幅≥20%+正资金费率+放量；每30分钟，6h冷却）", "core"),
+    # 2026-12-02：按用户要求取消此类邮件推送，改为仅落库留数据、不再发信。
+    #   --dry-run-email 是脚本现成参数：--apply 照常写 biz.scan_chase_risk，
+    #   只在 notifier.send() 前 return，日志仍打印命中与 HTML 供排障。
+    #   冷却基于 biz.scan_chase_risk.alert_ts（recent_alerts），与 emailed_at 无关，
+    #   故停邮件不影响 6h 去重；恢复邮件只需删掉该参数，无 DB 迁移。
+    ("chase_risk", "*/30 * * * *", "scan_chase_risk.py", ["--apply", "--dry-run-email"], "追涨风险告警（仅落库不发信；币安涨幅≥20%+正资金费率+放量；每30分钟，6h冷却）", "core"),
 
     # ═══ DEX 流动性扫描（MEME-03）═══
     ("liquidity_scan", "10 8 * * *", "phase_chain_liquidity.py", ["--limit", "100"], "DEX 流动性扫描（DexScreener+GeckoTerminal，每日 08:10）", "chain"),

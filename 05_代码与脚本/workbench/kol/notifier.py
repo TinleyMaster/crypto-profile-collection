@@ -4,13 +4,14 @@ KOL 信号邮件提醒。
 复用系统已有的 EmailNotifier 封装，发送 HTML 格式邮件。
 邮件内容包含：
   - 信号详情（方向、标的、入场条件、止损、止盈、杠杆、置信度）
-  - 原文摘要
+  - 原文全文（完整展示，不截断）
   - 原文链接
   - 发帖时间 + 检测延迟
   - 交叉验证信息（解锁、链上转账、资金费率、OI、社交热度）
 """
 from __future__ import annotations
 
+import html
 import os
 import sys
 from datetime import datetime, timezone
@@ -146,9 +147,11 @@ def build_signal_alert_html(signal: dict, cross_data: dict) -> str:
     leverage = f"{signal['leverage']:.1f}x" if signal.get("leverage") else "—"
     confidence = f"{signal['confidence']*100:.1f}%" if signal.get("confidence") else "—"
 
-    # 原文摘要（截取前 300 字）
-    content = signal.get("content_text", "")
-    summary = content[:300] + ("..." if len(content) > 300 else "")
+    # 原文全文：DB 的 biz.kol_post.content_text 是完整 TEXT，不在这里截断。
+    # HTML 转义必须做——原文来自外部社交平台，可能含 < > & " ' 等字符，
+    # 直接拼进 HTML 会破坏结构（甚至注入），转义后 pre-wrap 原样呈现给收件人。
+    content = signal.get("content_text") or ""
+    full_text_html = html.escape(str(content), quote=False)
 
     # 发帖时间和检测延迟
     posted_at = signal.get("posted_at", "")
@@ -230,10 +233,10 @@ def build_signal_alert_html(signal: dict, cross_data: dict) -> str:
         </tr>
       </table>
 
-      <h3 style="color:#1e293b;border-bottom:2px solid #e2e8f0;padding-bottom:6px">原文摘要</h3>
+      <h3 style="color:#1e293b;border-bottom:2px solid #e2e8f0;padding-bottom:6px">原文全文</h3>
       <div style="background:#f8fafc;border-radius:6px;padding:12px 16px;margin-bottom:20px;
-           white-space:pre-wrap;font-size:14px;line-height:1.6;color:#334155">
-{summary}
+           white-space:pre-wrap;word-break:break-word;font-size:14px;line-height:1.6;color:#334155">
+{full_text_html}
       </div>
 
       <div style="margin-bottom:20px;font-size:13px;color:#64748b">

@@ -41,7 +41,11 @@ class CopyTradeDaemon:
                  notifier: OpenSignalNotifier | None = None):
         self.cfg = cfg
         self.log = log or make_logger()
-        self.store = Store(dsn=cfg.database_url, base_dir=base_dir or Path(__file__).parent)
+        # replay 写独立库：离线回放不得污染生产 copytrade.sqlite
+        # （replay 只跳过 bootstrap 分支，增量分支照走 insert_raw_order）。
+        self.store = Store(dsn=cfg.database_url,
+                           base_dir=base_dir or Path(__file__).parent,
+                           db_name="replay.sqlite" if cfg.replay_mode else "copytrade.sqlite")
         self.sm = PositionStateMachine(self.log)
         # 邮件通知：默认用真实通知器（开关关闭时是 no-op）；测试可注入 fake
         self.notifier = notifier or OpenSignalNotifier(cfg, self.store, self.log)
@@ -117,6 +121,20 @@ class CopyTradeDaemon:
         for name, r in results.items():
             self.log(f"  源 {name}: {'OK' if r.ok else 'FAIL'} "
                      f"{r.elapsed_ms}ms rows={len(r.rows)} {r.error}")
+
+        # 先存后算（source.py 模块约定）：position 原始 JSON 落 raw_position。
+        # 此前 insert_raw_position 定义了却无调用者，raw_position 恒为 0 行，
+        # 导致 position 数据只能活在内存里、无法离线重放或事后取证。
+        # positionId 是天然主键，重复写入由 insert_raw_position 幂等处理。
+        pos_res = results.get("position")
+        if pos_res and pos_res.ok and pos_res.rows:
+            n_pos = 0
+            for r in pos_res.rows:
+                pid = str(r.get("positionId") or "").strip()
+                if pid and self.store.insert_raw_position(pid, r):
+                    n_pos += 1
+            if n_pos:
+                self.log(f"  raw_position +{n_pos}（累计 {len(pos_res.rows)} 条已见）")
 
         # 双时钟健康：数据源故障 ≠ 交易员静默
         health = self.source.check_health()

@@ -106,7 +106,8 @@ class Store:
 
     _local = threading.local()
 
-    def __init__(self, dsn: str = "", base_dir: Path | None = None):
+    def __init__(self, dsn: str = "", base_dir: Path | None = None,
+                 db_name: str = "copytrade.sqlite"):
         self.dsn = dsn.strip()
         if self.dsn:
             raise NotImplementedError(
@@ -116,7 +117,10 @@ class Store:
         base = base_dir or Path(__file__).parent
         data_dir = base / "data"
         data_dir.mkdir(parents=True, exist_ok=True)
-        self.path = data_dir / "copytrade.sqlite"
+        # replay 模式必须传独立的 db 文件名（replay.sqlite），否则离线回放会把
+        # fixtures 里的样本成交写进生产库——2026-12-02 在 raw_order 里发现 4 条
+        # 2023 年样本数据即由此产生（replay 只跳过 bootstrap 分支，增量分支照走）。
+        self.path = data_dir / db_name
         self._lock = threading.RLock()
         with self._db() as c:
             c.executescript(SQLITE_SCHEMA)

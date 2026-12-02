@@ -152,6 +152,9 @@ class Config:
     proxy_candidates: str = "http://127.0.0.1:7890"
     # 每轮拉取的最新页条数（热运行；冷启动用全量分页回填）
     page_size: int = 100
+    # position 端点专用：该端点无游标（indexValue 恒空），只能靠 pageSize 一次拿全。
+    # 实测 100 时 total=109 但只返回 100 条，200 时可拿全 112 条。
+    position_page_size: int = 200
     # 冷启动全量回填最大页数（防无限翻页）
     bootstrap_max_pages: int = 20
     # 强制重新全量回填：跳过 bootstrap_done 标志，用于历史缺口修复后补数。
@@ -215,6 +218,7 @@ class Config:
             proxy=_env("CT_PROXY", ""),
             proxy_candidates=_env("CT_PROXY_CANDIDATES", "http://127.0.0.1:7890"),
             page_size=_int("CT_PAGE_SIZE", 100),
+            position_page_size=_int("CT_POSITION_PAGE_SIZE", 200),
             bootstrap_max_pages=_int("CT_BOOTSTRAP_MAX_PAGES", 20),
             force_bootstrap=_bool("CT_FORCE_BOOTSTRAP", False),
             allocated_capital=_float("CT_ALLOCATED_CAPITAL", 1000.0),

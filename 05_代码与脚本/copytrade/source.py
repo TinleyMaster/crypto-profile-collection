@@ -184,7 +184,12 @@ class BinanceCopySource:
             body: dict | None = None
         else:
             params = None
-            body = {"portfolioId": self.cfg.leader_uid, "pageSize": self.cfg.page_size}
+            # position 端点无游标（indexValue 恒空），只能靠 pageSize 一次拿全。
+            # 实测 pageSize=100 时 total=109 但接口只返回前 100 条，且无分页参数可用；
+            # 放大到 200 后一次可拿全 112 条。order 端点仍用 page_size（indexValue 可翻页）。
+            ps = (self.cfg.position_page_size if name == "position"
+                  else self.cfg.page_size)
+            body = {"portfolioId": self.cfg.leader_uid, "pageSize": ps}
 
         # 重试策略：同一代理先退避重试 2 次（代理 7890 是间歇 502，快速轮换只会加剧），
         # 连续失败才轮换代理；每个代理至少给 3 次机会。
@@ -447,10 +452,19 @@ def _parse_iso(s: str | None) -> datetime | None:
 
 
 def _dedup_key(row: dict[str, Any]) -> str:
-    """唯一键：orderTime+symbol+side+positionSide+executedQty 稳定序列化。
+    """唯一键：position 行用 positionId，order 行用 orderTime+... 稳定序列化。
 
+    position-history 行没有 orderTime/executedQty，只有 positionId/opened/closed。
+    旧实现统一按 order 字段拼键，导致 position 行全部退化成
+    '||BTCUSDT|Short|SHORT|' 这种形态——同 symbol+side 的多个仓位被压成 1 条
+    （实测 100 行只剩 32 条，68 行被自己丢弃）。
+
+    positionId 全局唯一且稳定，是 position 行的天然主键。
     不使用 indexValue（实测它是分页游标，非时间）。
     """
+    pid = row.get("positionId")
+    if pid:
+        return f"pos:{pid}"
     parts = [
         str(row.get("orderTime", "")),
         str(row.get("symbol", "")),

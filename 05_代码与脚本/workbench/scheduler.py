@@ -325,7 +325,7 @@ SCHEDULE: list[tuple[str, str, str, list[str], str, str]] = [
     # ═══ 候选池预筛（2026-12-02 用户方案：旁路观察，实盘口径零改动）═══
     # 每 30min 扫全市场：chg24∈[10%,30%)+1h量比≥3+破前4h高点 → 写 gainer_prepool；
     # 不落 gainer 信号/不告警/不下单。每日 23:55 发当天命中清单邮件。
-    ("gainer_prepool_scan", "7,37 * * *", "scan_gainer_prepool.py", ["--apply"],
+    ("gainer_prepool_scan", "7,37 * * * *", "scan_gainer_prepool.py", ["--apply"],
      "涨幅榜候选池预筛扫描（每30min，命中写 biz.gainer_prepool，旁路不下单）", "core"),
     ("gainer_prepool_brief", "55 23 * * *", "send_prepool_brief.py", [],
      "涨幅榜候选池命中清单邮件（每日 23:55，观察非实盘 → SMTP_TO）", "core"),

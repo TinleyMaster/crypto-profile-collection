@@ -107,6 +107,19 @@ class BinanceCopySource:
         self._update_health(out)
         return out
 
+    def fetch_catchup(self, until_ts: int) -> FetchResult:
+        """启动时增量补采：用 indexValue 往历史翻，直到接上本地已有成交时间戳。
+
+        只补 order 源（跟单命门）；position/detail 热运行照常。不更新健康时钟
+        （补采是启动一次性动作，成功与否由 daemon 写独立 meta，不污染双时钟）。
+        """
+        out = self._fetch_with_retry(
+            "order", self.cfg.endpoint_order, self._parse_order,
+            bootstrap=False, catchup_until=until_ts)
+        self.log(f"[catchup] 补采 {len(out.rows)} 条历史成交，"
+                 f"接上基线={out.raw.get('_catchup_hit_baseline')}")
+        return out
+
     def check_health(self) -> dict[str, Any]:
         """双时钟判据返回结构化健康状态（watchdog 用）。"""
         from datetime import datetime, timezone
@@ -120,6 +133,11 @@ class BinanceCopySource:
             "last_success_fetch_at": sync.get("last_success_fetch_at"),
             "last_trade_at": sync.get("last_trade_at"),
             "consecutive_fail": sync.get("consecutive_fail", 0),
+            # 停机漏采兜底：catchup 触及页数上限未接上基线时置位。
+            # 这是"数据缺口"告警，不是数据源故障——source_healthy 不受影响，
+            # watchdog 单独看 gap_detected 决定是否提示人工补采。
+            "gap_detected": self.store.get_meta("catchup_gap_detected") == "True",
+            "gap_detail": self.store.get_meta("catchup_error") or "",
         }
         # 时钟 A：数据源故障（连续失败 或 成功时钟陈旧）
         if int(sync.get("consecutive_fail", 0)) >= self.cfg.health.source_fail_threshold:
@@ -173,11 +191,15 @@ class BinanceCopySource:
             return FetchResult(source=name, ok=False, error=f"JSON 解析失败: {str(e)[:120]}"), None
 
     def _fetch_with_retry(self, name: str, endpoint: str, parser: Callable[[dict], list[dict]],
-                          bootstrap: bool = False) -> FetchResult:
-        """代理轮换重试 + 分页。热运行只拉最新页；bootstrap 往历史翻页全量回填。
+                          bootstrap: bool = False,
+                          catchup_until: int | None = None) -> FetchResult:
+        """代理轮换重试 + 分页。热运行只拉最新页；bootstrap 往历史全量回填；
+        catchup 往历史翻到接上本地基线（最早成交 <= catchup_until）即停。
 
         2026-11-26 实测：indexValue 是【历史方向】游标（带游标拿到更早订单），
         因此绝不能用于常规增量续传——否则每轮拿同一批最新单、超过 pageSize 后漏新单。
+        唯一例外是进程启动时的 catchup：此刻没有"续传"问题，目标是把停机期间
+        漏掉的历史补回来，碰到本地已有的时间戳即可安全停止。
         """
         if name == "detail":
             params: dict | None = {"portfolioId": self.cfg.leader_uid}
@@ -207,7 +229,9 @@ class BinanceCopySource:
         cursor_stall_streak = 0  # 连续游标不推进次数
         STALL_LIMIT = 2        # 连续 2 次停滞才认定到底（单次可能是接口抖动）
 
-        max_pages = self.cfg.bootstrap_max_pages if bootstrap else 1
+        is_catchup = catchup_until is not None
+        max_pages = (self.cfg.catchup_max_pages if is_catchup else
+                     (self.cfg.bootstrap_max_pages if bootstrap else 1))
         while pages < max_pages:
             if body is not None and cursor is not None:
                 body = {**body, "indexValue": cursor}
@@ -239,7 +263,7 @@ class BinanceCopySource:
             new_rows: list[dict] = []
             for row in rows:
                 norm = _normalize_row(row)
-                k = _dedup_key(norm)
+                k = _dedup_key(norm, name)  # 显式来源：order 行即使带 positionId 也不撞 pos: 键
                 if k not in seen_keys:
                     seen_keys.add(k)
                     new_rows.append(norm)
@@ -256,8 +280,19 @@ class BinanceCopySource:
             self.log(f"[{name}] page{pages} +{len(new_rows)} 唯一累计={len(all_rows)} "
                      f"(本页total={page_total}, 峰值total={total_seen})")
 
-            if not bootstrap or not rows:
+            if not (bootstrap or is_catchup) or not rows:
                 break
+
+            # catchup 终止：本页最早成交 <= 本地已有最新成交 → 接上基线，
+            # 再往前都是本地已有的，停止翻页。这一判据比"连续无新增"更直接，
+            # 且不会因接口抖动少翻一页就漏掉停机缺口。
+            if is_catchup:
+                page_ts = [r.get("orderTime") for r in rows if r.get("orderTime")]
+                if page_ts:
+                    page_min_ts = min(int(t) for t in page_ts)
+                    if page_min_ts <= catchup_until:  # type: ignore[operator]
+                        self.log(f"[order] catchup 接上基线：本页最早 {page_min_ts} <= {catchup_until}，停止翻页")
+                        break
 
             # 终止条件重构（2026-12-01）：
             # 旧逻辑 len(all_rows)>=total 或 indexValue==cursor 单次就 break，
@@ -281,7 +316,8 @@ class BinanceCopySource:
                 cursor = int(nxt)
             time.sleep(3)  # 冷启动翻页节流，避免触发 11012005 限流
 
-        reached_cap = bootstrap and pages >= max_pages and no_new_streak < STALL_LIMIT
+        reached_cap = ((bootstrap or is_catchup) and pages >= max_pages
+                       and no_new_streak < STALL_LIMIT)
         result = FetchResult(source=name, ok=True, rows=all_rows, raw=payload or {},
                              http_status=200, elapsed_ms=0)
         diag = {
@@ -291,6 +327,15 @@ class BinanceCopySource:
             "_bootstrap_page_log": page_log,
             "_bootstrap_reached_cap": reached_cap,
         }
+        if is_catchup:
+            diag.update({
+                "_catchup_pages": pages,
+                "_catchup_unique": len(all_rows),
+                "_catchup_until": catchup_until,
+                "_catchup_hit_baseline": not reached_cap,  # 触上限=没接上基线
+                "_catchup_reached_cap": reached_cap,
+                "_catchup_page_log": page_log,
+            })
         if not isinstance(result.raw, dict):
             result.raw = {}
         result.raw.update(diag)
@@ -451,17 +496,40 @@ def _parse_iso(s: str | None) -> datetime | None:
         return None
 
 
-def _dedup_key(row: dict[str, Any]) -> str:
-    """唯一键：position 行用 positionId，order 行用 orderTime+... 稳定序列化。
+def _dedup_key(row: dict[str, Any], source: str | None = None) -> str:
+    """唯一键：显式按数据源分支，不靠行内容鸭子判断。
 
-    position-history 行没有 orderTime/executedQty，只有 positionId/opened/closed。
-    旧实现统一按 order 字段拼键，导致 position 行全部退化成
-    '||BTCUSDT|Short|SHORT|' 这种形态——同 symbol+side 的多个仓位被压成 1 条
-    （实测 100 行只剩 32 条，68 行被自己丢弃）。
+    - position 行：positionId（全局唯一稳定）。position-history 没有
+      orderTime/executedQty，只有 positionId/opened/closed。旧实现统一按 order
+      字段拼键，导致 100 行压成 32 条（同 symbol+side 塌缩）。
+    - order 行：orderTime|symbol|side|positionSide|executedQty —— **格式绝不改**，
+      历史 raw_order 1013 条用的就是这个键，改前缀会导致全库重复入库。
 
-    positionId 全局唯一且稳定，是 position 行的天然主键。
+    P2（2026-12-02）：bapi 是私有可变接口，若哪天 order-history 也带上
+    positionId，原「有 pid 就当 position」的鸭子判断会让 order 行撞进 pos: 命名空间，
+    把真订单当成仓位吞掉。因此调用点必须显式传 source；仅旧测试桩允许省略
+    （省略时沿用旧行为以兼容，不产生新行为）。
     不使用 indexValue（实测它是分页游标，非时间）。
     """
+    if source == "position":
+        pid = row.get("positionId")
+        if pid:
+            return f"pos:{pid}"
+        # position 行缺 positionId 是接口异常，绝不退化成 order 空键（会再次塌缩）。
+        # 用业务字段兜底，保证同仓稳定、不同仓可区分。
+        parts = [str(row.get(k, "")) for k in
+                 ("opened", "closed", "symbol", "side", "closedVolume", "avgCost")]
+        return "pos!:" + "|".join(parts)
+    if source == "order":
+        parts = [
+            str(row.get("orderTime", "")),
+            str(row.get("symbol", "")),
+            str(row.get("side", "")),
+            str(row.get("positionSide", "")),
+            str(row.get("executedQty", "")),
+        ]
+        return "|".join(parts)
+    # 兼容旧单参调用（测试桩）：保留历史行为，不引入新语义。
     pid = row.get("positionId")
     if pid:
         return f"pos:{pid}"

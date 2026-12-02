@@ -186,6 +186,12 @@ class Store:
         with self._lock, self._db() as c:
             return int(c.execute("SELECT count(*) FROM raw_order").fetchone()[0])
 
+    def latest_order_time(self) -> int | None:
+        """本地已有成交的最大 orderTime（ms）。启动 catchup 的回填终点基线。"""
+        with self._lock, self._db() as c:
+            row = c.execute("SELECT MAX(order_time) AS t FROM raw_order").fetchone()
+            return int(row["t"]) if row and row["t"] is not None else None
+
     # ---------- raw_position ----------
     def insert_raw_position(self, position_id: str, payload: dict[str, Any]) -> bool:
         with self._lock, self._db() as c:

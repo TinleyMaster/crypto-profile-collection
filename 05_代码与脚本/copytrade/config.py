@@ -160,6 +160,11 @@ class Config:
     # 强制重新全量回填：跳过 bootstrap_done 标志，用于历史缺口修复后补数。
     # 只补历史不下单；补完自动清除该标志（见 daemon 的 mark_bootstrap_done）。
     force_bootstrap: bool = False
+    # 启动增量补采（停机漏采修复）：重启后用 indexValue 往历史翻页，直到
+    # 「本页最早成交 <= 本地最新成交」即接上基线。无缺口时第一页就停。
+    # 只补历史落库 + 整体重建镜像，不生成执行信号、不下单。
+    catchup_enabled: bool = True
+    catchup_max_pages: int = 20
 
     # 资金映射（D4 由用户定，默认纸面 1000 USDT）
     allocated_capital: float = 1000.0
@@ -221,6 +226,8 @@ class Config:
             position_page_size=_int("CT_POSITION_PAGE_SIZE", 200),
             bootstrap_max_pages=_int("CT_BOOTSTRAP_MAX_PAGES", 20),
             force_bootstrap=_bool("CT_FORCE_BOOTSTRAP", False),
+            catchup_enabled=_bool("CT_CATCHUP_ENABLED", True),
+            catchup_max_pages=_int("CT_CATCHUP_MAX_PAGES", 20),
             allocated_capital=_float("CT_ALLOCATED_CAPITAL", 1000.0),
             mode=_env("CT_MODE", "paper").lower(),
             api_key=_env("CT_API_KEY", ""),

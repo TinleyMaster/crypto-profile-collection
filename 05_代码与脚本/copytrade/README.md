@@ -162,6 +162,23 @@ CT_REPLAY_MODE=true CT_REPLAY_DIR=/tmp/ct_real python daemon.py --replay
    `bootstrap_reached_cap=true` 说明仍触及页数上限，需继续调大；
 3. 确认 `bootstrap_unique` 接近 API `total` 后，把 `CT_FORCE_BOOTSTRAP` 改回 `0` 并重启。
 
+### 停机漏采修复：启动增量 catchup（2026-12-02）
+
+热运行每轮只拉最新 100 条（`max_pages=1`），**停机超过 ~27 分钟**（PEPE 高峰 225 笔/小时）
+后重启，最新页接不上停机前最后成交 → 永久缺口。进程启动后首轮自动执行一次 catchup：
+
+- 用 `indexValue` 往历史翻，碰到本页最早成交 `<=` 本地 `MAX(order_time)` 即停（无缺口时第一页就停）；
+- **只补历史落库 + 整体重建镜像，绝不补单**——停机期间的开仓按已过价格补单风险极大；
+- 补进来的单按 `orderTime` 升序落库、走 `_rebuild_state()` 统一重建，绝不逐条 `sm.process`
+  （到手顺序新→旧，倒序会把平仓误判成开仓）；
+- 只跑一次，不因轮询重复翻页；`CT_CATCHUP_ENABLED=0` 可关闭，`CT_CATCHUP_MAX_PAGES` 控上限。
+
+验收查诊断：`SELECT key,value FROM meta WHERE key LIKE 'catchup%';`
+`catchup_gap_detected=True` 表示触及页数上限仍未接上基线 → 缺口可能仍在，需人工介入
+（`--health` 的 `gap_detected` 字段同值，watchdog 单独告警，**不影响** `source_healthy`）。
+注意：catchup 修的是"停机期间订单流缺口"，不提供实时净持仓（position-history 全是 All Closed，
+该限制仍在）。
+
 ### 拒单口径拆分
 
 `follow_signal.status` 现为四值：`approved` / `rejected`（真风控拒单）/ `skipped_micro`

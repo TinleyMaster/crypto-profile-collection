@@ -82,6 +82,74 @@ class CopyTradeDaemon:
         # 进程重启后从 raw_order 全量重建镜像仓位（否则减仓判断全错）
         if self.bootstrapped:
             self._rebuild_state()
+        # 启动增量补采只做一次（首轮 run_round 内触发），不因轮询重复翻页
+        self._catchup_done = False
+
+    def _startup_catchup(self) -> None:
+        """进程启动后补回停机期间漏采的成交（停机漏采修复，事件驱动非持续）。
+
+        背景：热运行每轮只拉最新 100 条（max_pages=1），停机超过 ~27 分钟
+        （PEPE 高峰 225 笔/小时）后重启，最新页接不上停机前的最后成交 → 永久缺口。
+        本方法用 indexValue 往历史翻，碰到本地已有时间戳即停。
+
+        安全约束（关键）：补进来的单**只落库 + 整体重建镜像，不生成执行信号、
+        不下单**——停机期间的开仓按已过价格补单风险极大；宁可让镜像反映交易员
+        当前仓位，也不追单。日志/meta 留痕供运维核对缺口。
+        """
+        self._catchup_done = True  # 无论成功失败都只尝试一次，避免每轮刷 API
+        if not self.cfg.catchup_enabled or self.cfg.replay_mode:
+            self.log("[catchup] 关闭或回放模式，跳过启动补采")
+            return
+        fetch = getattr(self.source, "fetch_catchup", None)
+        if fetch is None:
+            self.log("[catchup] 数据源无 fetch_catchup（测试桩），跳过")
+            return
+        try:
+            latest = self.store.latest_order_time()
+        except AttributeError:
+            self.log("[catchup] Store 无 latest_order_time（旧桩），跳过")
+            return
+        if latest is None:
+            self.log("[catchup] 本地无历史成交，跳过（冷启动 bootstrap 负责）")
+            return
+
+        try:
+            res = fetch(latest)
+        except Exception as ex:  # noqa: BLE001
+            self.log(f"✗ [catchup] 补采异常 {type(ex).__name__}: {str(ex)[:160]}")
+            self.store.set_meta("catchup_error", f"{type(ex).__name__}: {str(ex)[:200]}")
+            return
+        if not res.ok:
+            self.log(f"✗ [catchup] 补采失败: {res.error}（不影响本轮正常增量）")
+            self.store.set_meta("catchup_error", res.error[:200])
+            return
+
+        from source import _dedup_key
+        n = 0
+        # 全部落库（幂等）；按 orderTime 排序交给 _rebuild_state 统一处理，
+        # 绝不逐条 sm.process —— 到手顺序是"新→旧"，倒序处理会把平仓误判成开仓。
+        for r in sorted(res.rows, key=lambda x: x.get("orderTime") or 0):
+            if self.store.insert_raw_order(
+                _dedup_key(r, "order"), r, r.get("orderTime"), r.get("symbol")
+            ):
+                n += 1
+        if n:
+            self._rebuild_state()
+        raw = res.raw if isinstance(res.raw, dict) else {}
+        hit = bool(raw.get("_catchup_hit_baseline", False))
+        diag = {
+            "catchup_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+            "catchup_new_rows": n,
+            "catchup_pages": raw.get("_catchup_pages", 0),
+            "catchup_unique": raw.get("_catchup_unique", 0),
+            "catchup_until": raw.get("_catchup_until", latest),
+            "catchup_hit_baseline": hit,
+            "catchup_gap_detected": not hit,  # 触及页数上限=没接上基线=可能有缺口
+        }
+        for k, v in diag.items():
+            self.store.set_meta(k, str(v))  # bool → "True"/"False"，与 check_health 读取口径一致
+        self.log(f"[catchup] 补采 +{n} 条落库（{diag['catchup_pages']} 页），"
+                 f"接上基线={hit}" + ("" if hit else " ⚠ 触及页数上限，缺口可能仍在"))
 
     def _rebuild_state(self) -> None:
         """从已落库的 raw_order 按 order_time 顺序重建状态机镜像仓位。
@@ -115,6 +183,11 @@ class CopyTradeDaemon:
         self._check_kill_switch()
         self.log(f"=== 第 {self.round_no} 轮开始（{self.cfg.mode} 模式"
                  + ("，冷启动回填" if not self.bootstrapped else "") + "）===")
+
+        # 启动增量补采（仅首轮、且已过 bootstrap）：补回停机期间漏采的成交。
+        # 必须在 fetch_all 之前，这样本轮就能用上补采后的镜像。
+        if self.bootstrapped and not self._catchup_done:
+            self._startup_catchup()
 
         # L1：冷启动全量回填；热运行只拉最新页
         results = self.source.fetch_all(bootstrap=not self.bootstrapped)
@@ -167,7 +240,7 @@ class CopyTradeDaemon:
             n = 0
             for r in order.rows:
                 if self.store.insert_raw_order(
-                    _dedup_key(r), r, r.get("orderTime"), r.get("symbol")
+                    _dedup_key(r, "order"), r, r.get("orderTime"), r.get("symbol")
                 ):
                     n += 1
             self._rebuild_state()
@@ -200,7 +273,7 @@ class CopyTradeDaemon:
             from source import _dedup_key
             # L2：只处理本轮新落库的成交（幂等）
             for r in order.rows:
-                key = _dedup_key(r)
+                key = _dedup_key(r, "order")
                 # 检查是否已处理过（raw_order 新增才处理）
                 is_new = self.store.insert_raw_order(
                     key, r, r.get("orderTime"), r.get("symbol")

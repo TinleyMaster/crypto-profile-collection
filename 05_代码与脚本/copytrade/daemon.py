@@ -490,8 +490,17 @@ class CopyTradeDaemon:
     def run_health(self):
         h = self.source.check_health()
         print(json.dumps(h, ensure_ascii=False, indent=2, default=str))
-        # 退出码：数据源故障=1（watchdog 据此告警）；交易员静默=0（常态，不告警）
-        return 1 if not h["source_healthy"] else 0
+        # 退出码三态（独立 cron/health program 消费，不接项目 scheduler——
+        # scheduler 把非 0 判"任务失败"会误报管理员邮件，见 AGENTS.md deaf31f）：
+        #   0 = 健康或交易员静默（常态，不告警）
+        #   1 = 数据源故障（连续失败 / 成功时钟陈旧，需立即处理）
+        #   2 = 数据缺口（catchup 触及页数上限未接上基线，择机人工补采）
+        # gap 用独立码 2 而非 1：两者处置优先级不同，告警文案应可区分。
+        if not h["source_healthy"]:
+            return 1
+        if h.get("gap_detected"):
+            return 2
+        return 0
 
 
 def _extract_aum(detail: dict[str, Any]) -> float | None:

@@ -54,8 +54,12 @@ python daemon.py --replay
 # 2. 单测（70 项，含双账户隔离 + MIN_NOTIONAL + 邮件通知 + L2→L6 链路）
 python -m pytest tests/ -q
 
-# 3. 健康状态（watchdog 用；数据源故障退出码=1，交易员静默=0）
+# 3. 健康状态（独立 cron/health program 消费；退出码三态）
 python daemon.py --health
+#    退出码：0=健康或交易员静默 / 1=数据源故障 / 2=数据缺口(catchup 未接上基线)
+#    ⚠ 必须独立 cron + 独立告警路由，不要接项目 scheduler——
+#       scheduler 会把非 0 判"任务失败"误报管理员邮件（AGENTS.md deaf31f）。
+#    copytrade_health 是 autostart=false 的独立 program，需自行注册 cron 才会执行。
 
 # 4. 跑一轮真实取数（仍 paper，不下单）
 #    首次运行自动进入【冷启动】：全量回填历史成交建立基线，本轮不下单；
@@ -175,7 +179,10 @@ CT_REPLAY_MODE=true CT_REPLAY_DIR=/tmp/ct_real python daemon.py --replay
 
 验收查诊断：`SELECT key,value FROM meta WHERE key LIKE 'catchup%';`
 `catchup_gap_detected=True` 表示触及页数上限仍未接上基线 → 缺口可能仍在，需人工介入
-（`--health` 的 `gap_detected` 字段同值，watchdog 单独告警，**不影响** `source_healthy`）。
+（`--health` 的 `gap_detected` 字段同值，**不影响** `source_healthy`；退出码=2，
+需 cron 调 `--health` 并**独立告警路由**——不要接项目 scheduler，方式见本节开头）。
+⚠️ `autostart=false` 的 `copytrade_health` 若未注册 cron，`--health` 从不执行，
+gap 只会在 meta/日志留痕、不会主动通知任何人（2026-12-02 部署后实测确认）。
 注意：catchup 修的是"停机期间订单流缺口"，不提供实时净持仓（position-history 全是 All Closed，
 该限制仍在）。
 

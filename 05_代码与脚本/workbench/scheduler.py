@@ -322,6 +322,10 @@ SCHEDULE: list[tuple[str, str, str, list[str], str, str]] = [
      "涨幅榜信号实际出场结算（每日 08:15，TRAIL3%/FIX12h 口径 → biz.scan_gainer_outcome）", "core"),
     ("gainer_daily_report", "20 8 * * *", "build_gainer_daily_report.py", [],
      "涨幅榜实盘策略日报邮件（每日 08:20，结算后发送）", "core"),
+    # 涨幅榜池当日信号清单（2026-12-02 用户要求）：每天 23:55 汇总当天 A/B/C 全部信号；
+    # C 为研究信号（非实盘），清单只列不统计。无信号也发一封（证明任务在跑）。
+    ("gainer_signal_brief", "55 23 * * *", "send_gainer_signal_brief.py", [],
+     "涨幅榜池当日信号清单邮件（每日 23:55，A/B/C 全池 → SMTP_TO）", "core"),
 
     # ═══ 追涨风险告警（涨幅榜回测 → 盘面扫描落地）═══
     # 依据：《涨幅榜冲高回落回测方案_2026-10-03.md》Part C（币安永续版）：

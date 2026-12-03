@@ -288,7 +288,16 @@ class CopyTradeDaemon:
         if order and order.ok and order.rows:
             from source import _dedup_key
             # L2：只处理本轮新落库的成交（幂等）
-            for r in order.rows:
+            # 【2026-12-03 P0】bapi 到手顺序是【新→旧】，与 catchup / _rebuild_state
+            # 两处已做的升序处理不一致。热运行若倒序处理同一轮的「先平后开」，
+            # 平仓会被误判 REDUCE、开仓误判 ADD（ANTUSDT 实测 3000 开空+2000 平空
+            # 倒序→ REDUCE_SHORT/ADD_SHORT，邮件和信号全跟着错）。
+            # 这里统一按 (orderTime, dedup_key) 升序，顺序与全量重建完全一致。
+            ordered_rows = sorted(
+                order.rows,
+                key=lambda r: (int(r.get("orderTime") or 0), _dedup_key(r, "order")),
+            )
+            for r in ordered_rows:
                 key = _dedup_key(r, "order")
                 # 检查是否已处理过（raw_order 新增才处理）
                 is_new = self.store.insert_raw_order(
@@ -397,6 +406,8 @@ class CopyTradeDaemon:
         # 旧实现有两个缺陷：① 每轮新成交后 mirror_position 仍是昨天的快照；
         # ② status 硬编码 "open"，已平仓位（net_qty=0）永远显示为持仓中。
         # 这里按净持仓真实判定状态，已平仓位落 'closed'。
+        # （2026-12-03 与服务端 acc55fb 撞车：此处采纳服务端 mirror_status 实现，
+        #   本地提交只保留独有的「热运行成交升序」修复。）
         for sym, m in self.sm.snapshot().items():
             s, side = sym.split("|")
             self.store.upsert_mirror(s, side, m["net_qty"], m["avg_price"],

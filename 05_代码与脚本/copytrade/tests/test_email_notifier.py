@@ -126,6 +126,17 @@ def test_html_hold_no_outcomes_shows_hint():
     assert "信号挂起" in h and "必须对账" in h
 
 
+def test_html_readable_paper_banner_and_units():
+    """单笔邮件同样要：paper 醒目 / 动作人话 / 单位与判据可读，技术标识保留。"""
+    sig = _sig(action="ADD_SHORT", symbol="ANTUSDT", direction=-1)
+    sig.qty, sig.price, sig.rule = 870.32, 114.9, "p2_short_sell"
+    h = build_open_signal_html(sig, [], "paper")
+    assert "没有下真实单" in h
+    assert "加仓做空" in h and "ADD_SHORT" in h
+    assert "USDT/张" in h and "870.32 张" in h
+    assert "空头持仓上卖出 = 加仓做空" in h and "p2_short_sell" in h
+
+
 # ---------- 开关 / 触发 ----------
 
 def test_disabled_by_default_does_not_send(store):

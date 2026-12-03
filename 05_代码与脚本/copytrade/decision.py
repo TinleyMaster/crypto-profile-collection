@@ -5,11 +5,17 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from typing import Any
 
 from config import Config
 from state_machine import Confidence, FollowSignal, SignalStatus
+
+# 币安 U 本位永续合约名：大写字母/数字 + USDT（如 BTCUSDT、1000PEPEUSDT）。
+# 交易员会做代币化股票永续，部分品种名带中文或其它非 ASCII（实测：牛来USDT），
+# 这类名称在交易所侧永远不存在，属于结构性不可跟，必须前置拦截。
+_VALID_SYMBOL_RE = re.compile(r"^[A-Z0-9]{2,30}USDT$")
 
 
 @dataclass
@@ -44,6 +50,17 @@ class DecisionEngine:
             return Decision(False, sig, reason="手动熔断开启：拒绝新单（仅允许平仓）")
         if reconciliation_bad:
             return Decision(False, sig, reason="镜像仓位对账偏差超限：暂停新单")
+
+        # 0.5 交易对名合法性（结构性拦截，先于 B2）
+        # 中文/非 ASCII 或格式不合法的品种名在交易所侧不存在，任何资金规模都
+        # 无法下单，也不可调参修复；前置拒单并单独归类，避免污染真拒单统计。
+        if not _VALID_SYMBOL_RE.match(sig.symbol or ""):
+            return Decision(
+                False, sig,
+                reason=(f"非法交易对名 {sig.symbol!r}（币安永续须匹配 [A-Z0-9]+USDT）"
+                        "→ 拒单"),
+                reject_code="BAD_SYMBOL",
+            )
         # 1. B2 比例映射：需要对方 AUM，缺失则拒单（不猜）
         #    关键：开仓 AND 减仓都要按同一比例映射，否则减仓用交易员原始 qty
         #    会造成巨量平仓单（我方仓位远小于对方）。

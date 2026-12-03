@@ -36,6 +36,15 @@ def make_logger(quiet: bool = False):
     return log
 
 
+def mirror_status(net_qty: float) -> str:
+    """镜像仓位状态：净持仓归零即已平仓。
+
+    旧实现把 status 硬编码为 "open"，导致已平仓的仓位（net_qty=0）
+    永远显示为持仓中，账本无法反映真实状态。
+    """
+    return "open" if abs(float(net_qty)) >= 1e-8 else "closed"
+
+
 class CopyTradeDaemon:
     def __init__(self, cfg: Config, log=None, base_dir: Path | None = None,
                  notifier: OpenSignalNotifier | None = None):
@@ -383,9 +392,15 @@ class CopyTradeDaemon:
             diffs = self.sm.reconcile_from_position(pos.rows)
             self.last_reconcile_day = today
             self.log(f"  对账: {'一致' if not diffs else '; '.join(diffs)}")
-            for sym, m in self.sm.snapshot().items():
-                s, side = sym.split("|")
-                self.store.upsert_mirror(s, side, m["net_qty"], m["avg_price"], m["realized_pnl"], "open")
+
+        # 镜像仓位落库：每轮同步，而不是只在每日对账时写一次。
+        # 旧实现有两个缺陷：① 每轮新成交后 mirror_position 仍是昨天的快照；
+        # ② status 硬编码 "open"，已平仓位（net_qty=0）永远显示为持仓中。
+        # 这里按净持仓真实判定状态，已平仓位落 'closed'。
+        for sym, m in self.sm.snapshot().items():
+            s, side = sym.split("|")
+            self.store.upsert_mirror(s, side, m["net_qty"], m["avg_price"],
+                                     m["realized_pnl"], mirror_status(m["net_qty"]))
 
         # L6：操作邮件通知（交易全部完成后；通知器内部已隔离异常，
         # 这里再兜一层，确保任何意外都不会让"通知失败"打断跟单主循环）

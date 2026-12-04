@@ -91,6 +91,12 @@ EXCLUDE_CONTRACTS = (
 # 与真地址区分，须由数据侧修复地址本身（见 AGENTS.md「Solana 合约地址污染」留档）。
 SOLANA_ADDR_RE = r"^[1-9A-HJ-NP-Za-km-z]{32,44}$"
 
+# 单币 scrape 子进程的「上游限流」专用退出码（sysexits EX_TEMPFAIL）。
+# 与 phase_chain_holder_scrape.EXIT_UPSTREAM_RATE_LIMITED 保持一致。
+# 命中即短路本链：配额耗尽是外部依赖事实，逐币重试只会白烧 429 + 误报 failed。
+EXIT_UPSTREAM_RATE_LIMITED = 75
+UPSTREAM_RATE_LIMITED = "rate_limited"
+
 
 def _sol_guard(chain_short: str) -> tuple[str, tuple]:
     """返回 (SQL 片段, 参数)。仅 solana 链追加 base58 结构护栏，其它链为空片段。"""
@@ -234,16 +240,19 @@ def _sweep_stale_temp_files(max_age_hours: int = 24) -> None:
             pass
 
 
-def _run_chain(chain: str, assets: list[dict], args) -> tuple[int, int, int]:
-    """跑一条链的全部资产采集，返回 (success_count, fail_count, 本次触发熔断时的连续失败数)。
+def _run_chain(chain: str, assets: list[dict], args) -> tuple[int, int, int, str]:
+    """跑一条链的全部资产采集。
+
+    返回 (success_count, fail_count, skipped_count, halt_kind)：
+      halt_kind = "rate_limited" 表示上游配额耗尽短路；"" 表示正常跑完或按连续失败熔断。
 
     按 args.workers 决定模式：
       workers == 1：顺序跑 —— 每币间 args.delay 延迟 + 连续失败熔断（与历史逻辑一致）
       workers >= 2：并发 —— ThreadPoolExecutor 跑多个 run_single 子进程；
                    按 "完成一个提交下一个" 的滑动窗口方式保持并发度，不预创建全部 future；
                    连续失败熔断仍生效（全局共享一个 consec_fail 计数器）。
+    两种模式都识别 scrape 子进程的上游限流退出码：命中即**整链短路**，剩余资产计 skipped。
     """
-    n_assets = len(assets)
     timeout_base = args.timeout if chain != "solana" else max(args.timeout, 120)
 
     if args.workers <= 1:
@@ -252,16 +261,30 @@ def _run_chain(chain: str, assets: list[dict], args) -> tuple[int, int, int]:
 
 
 def _run_chain_sequential(chain: str, assets: list[dict], args, timeout_base: int
-                          ) -> tuple[int, int, int]:
+                          ) -> tuple[int, int, int, str]:
     chain_success = 0
     chain_fail = 0
+    chain_skipped = 0
     consec_fail = 0
+    halt_kind = ""
     for i, asset in enumerate(assets, 1):
         asset_id = asset["asset_id"]
         symbol = asset.get("symbol", "?")
         print(f"  [{i}/{len(assets)}] asset_id={asset_id} {symbol} ... ",
               end="", flush=True)
-        ok, reason = run_single(asset_id, chain, timeout=timeout_base)
+        ok, reason, kind = run_single(asset_id, chain, timeout=timeout_base)
+        if kind == UPSTREAM_RATE_LIMITED:
+            # 上游配额耗尽：本币与后续币都不是「采集失败」，全部计 skipped 并立即短路。
+            # 冷却态在每币独立子进程里无法跨进程共享，继续跑只会让 5 把 key 反复撞 429。
+            chain_fail += 1
+            halt_kind = UPSTREAM_RATE_LIMITED
+            remaining = len(assets) - i
+            chain_skipped += remaining
+            print(f"UPSTREAM_LIMIT ({reason})")
+            print(f"\n  [上游限流] {chain} Helius 配额耗尽，第 {i}/{len(assets)} 币起短路本轮；"
+                  f"剩余 {remaining} 币计 skipped。"
+                  f"数据新鲜度由 check_onchain_snapshot_freshness.py 按表事实告警。")
+            break
         if ok:
             chain_success += 1
             consec_fail = 0
@@ -276,28 +299,37 @@ def _run_chain_sequential(chain: str, assets: list[dict], args, timeout_base: in
                 break
         if i < len(assets) and args.delay > 0:
             time.sleep(args.delay)
-    return chain_success, chain_fail, consec_fail
+    return chain_success, chain_fail, chain_skipped, halt_kind
 
 
 def _run_chain_parallel(chain: str, assets: list[dict], args, timeout_base: int
-                        ) -> tuple[int, int, int]:
-    """并发模式：滑动窗口 + 熔断。
+                        ) -> tuple[int, int, int, str]:
+    """并发模式：滑动窗口 + 熔断 + 上游限流短路。
 
     每币完成一个就提交下一个，窗口大小 = workers；
-    全局共享 consec_fail 计数器（需要线程锁）。
+    全局共享 consec_fail 计数器（需要线程锁）。命中上游限流则停止提交新币，
+    已提交的 future 自然收尾，剩余未提交资产计 skipped。
     """
     import threading
     lock = threading.Lock()
     success = fail = consec_fail = 0
+    submitted = 0
+    halt_kind = ""
     halted = threading.Event()
 
     def _one(i: int, asset: dict):
-        nonlocal success, fail, consec_fail
+        nonlocal success, fail, consec_fail, halt_kind
         asset_id = asset["asset_id"]
         symbol = asset.get("symbol", "?")
-        ok, reason = run_single(asset_id, chain, timeout=timeout_base)
+        ok, reason, kind = run_single(asset_id, chain, timeout=timeout_base)
         with lock:
-            if ok:
+            if kind == UPSTREAM_RATE_LIMITED:
+                fail += 1
+                halt_kind = UPSTREAM_RATE_LIMITED
+                halted.set()
+                print(f"  [{i}/{len(assets)}] asset_id={asset_id} {symbol} "
+                      f"UPSTREAM_LIMIT ({reason})", flush=True)
+            elif ok:
                 success += 1
                 consec_fail = 0
                 print(f"  [{i}/{len(assets)}] asset_id={asset_id} {symbol} OK", flush=True)
@@ -319,6 +351,7 @@ def _run_chain_parallel(chain: str, assets: list[dict], args, timeout_base: int
         for _ in range(max_workers):
             try:
                 futures.add(ex.submit(_one, *next(pending)))
+                submitted += 1
             except StopIteration:
                 break
 
@@ -339,12 +372,20 @@ def _run_chain_parallel(chain: str, assets: list[dict], args, timeout_base: int
                 except StopIteration:
                     continue
                 futures.add(ex.submit(_one, i, a))
+                submitted += 1
 
-    return success, fail, consec_fail
+    skipped = len(assets) - submitted
+    if halt_kind == UPSTREAM_RATE_LIMITED:
+        print(f"\n  [上游限流] {chain} Helius 配额耗尽，已提交 {submitted}/{len(assets)} 币；"
+              f"剩余 {skipped} 币计 skipped，本轮短路。")
+    return success, fail, skipped, halt_kind
 
 
-def run_single(asset_id: int, chain: str, timeout: int = 30) -> tuple[bool, str]:
-    """运行单币持仓快照采集，返回 (是否成功, 失败原因)。
+def run_single(asset_id: int, chain: str, timeout: int = 30) -> tuple[bool, str, str]:
+    """运行单币持仓快照采集，返回 (是否成功, 失败原因, 失败类别)。
+
+    失败类别目前只有 ``rate_limited``（上游配额耗尽）与非空普通失败两类；
+    成功时为空串。batch 层据此决定「短路整轮」还是「按单币失败累计熔断」。
 
     审计 P0-3 真根因：子进程用 PIPE 捕获输出时，若采集脚本（含 Playwright）
     派生的后代进程在超时后仍持有写端 fd，父进程 acquire 管道 EOF 会永久阻塞
@@ -388,16 +429,18 @@ def run_single(asset_id: int, chain: str, timeout: int = 30) -> tuple[bool, str]
                 proc.wait(timeout=10)
             except Exception:
                 pass
-            return False, f"timeout {timeout}s"
+            return False, f"timeout {timeout}s", ""
 
         if proc.returncode == 0:
-            return True, ""
+            return True, "", ""
         msg = _tail(err_path) or _tail(out_path)
-        return False, f"exit={proc.returncode} {msg}"
+        if proc.returncode == EXIT_UPSTREAM_RATE_LIMITED:
+            return False, f"exit={proc.returncode} {msg}", UPSTREAM_RATE_LIMITED
+        return False, f"exit={proc.returncode} {msg}", ""
     except Exception as e:
         if proc is not None:
             _kill_process_tree(proc)
-        return False, f"exception: {str(e)[:100]}"
+        return False, f"exception: {str(e)[:100]}", ""
     finally:
         for p in (out_path, err_path):
             if p:
@@ -405,6 +448,23 @@ def run_single(asset_id: int, chain: str, timeout: int = 30) -> tuple[bool, str]
                     os.remove(p)
                 except Exception:
                     pass
+
+
+def _decide_status(total_success: int, total_fail: int, total_processed: int,
+                   total_skipped: int, halt_reasons: list[str]) -> tuple[str, str | None]:
+    """纯函数：统计 + 上游限流标志 → (status, error_msg)，便于离线注入验收。"""
+    if total_processed == 0:
+        return "success", "无待采集资产"
+    if halt_reasons and total_success == 0:
+        return ("skipped",
+                f"上游 Helius 配额耗尽（{'/'.join(halt_reasons)}），"
+                f"本轮 {total_fail} 币未采、{total_skipped} 币短路跳过；"
+                "非任务故障，等待配额重置/升级套餐或降低采集量")
+    if total_fail == 0:
+        return "success", None
+    if total_success == 0:
+        return "failed", f"全部失败 ({total_fail}/{total_processed})"
+    return "partial", f"部分失败 ({total_fail}/{total_processed})"
 
 
 def main():
@@ -450,6 +510,7 @@ def main():
     total_success = 0
     total_fail = 0
     total_skipped = 0
+    halt_reasons: list[str] = []
     t0 = time.time()
 
     # ingest_run 审计记录（与 CMC 流水线对齐，方便监控面板统一查询）
@@ -502,27 +563,24 @@ def main():
             total_skipped += 1
             continue
 
-        chain_success, chain_fail, consec_fail = _run_chain(
+        chain_success, chain_fail, chain_skipped, halt_kind = _run_chain(
             chain, assets, args)
         total_success += chain_success
         total_fail += chain_fail
-        print(f"  本链完成: 成功 {chain_success}, 失败 {chain_fail}")
+        total_skipped += chain_skipped
+        if halt_kind == UPSTREAM_RATE_LIMITED:
+            halt_reasons.append(chain)
+        print(f"  本链完成: 成功 {chain_success}, 失败 {chain_fail}, "
+              f"跳过 {chain_skipped}"
+              + (f" [上游限流:{halt_kind}]" if halt_kind else ""))
 
     elapsed = time.time() - t0
     total_processed = total_success + total_fail
-    # 状态判定：全失败 → failed；部分失败 → partial；全成功 → success；无待处理 → success（空跑）
-    if total_processed == 0:
-        status = "success"
-        error_msg = "无待采集资产"
-    elif total_fail == 0:
-        status = "success"
-        error_msg = None
-    elif total_success == 0:
-        status = "failed"
-        error_msg = f"全部失败 ({total_fail}/{total_processed})"
-    else:
-        status = "partial"
-        error_msg = f"部分失败 ({total_fail}/{total_processed})"
+    # 状态判定（2026-12-04 修正）：上游限流短路 ≠ 任务失败。
+    # Helius 配额耗尽是外部依赖事实，逐币重试只会白烧 429；本轮按 skipped 收口，
+    # 数据断更交给 check_onchain_snapshot_freshness.py 按表事实告警，避免「任务失败」误报。
+    status, error_msg = _decide_status(
+        total_success, total_fail, total_processed, total_skipped, halt_reasons)
 
     # 写 ingest_run 结束记录
     if run_id:
@@ -556,6 +614,7 @@ def main():
         "success": total_success,
         "fail": total_fail,
         "skipped": total_skipped,
+        "halt_reasons": halt_reasons,
         "elapsed_s": round(elapsed, 1),
         "chains": chains,
     }, ensure_ascii=False))

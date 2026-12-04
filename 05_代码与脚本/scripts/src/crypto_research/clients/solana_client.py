@@ -54,7 +54,10 @@ class SolanaClient:
     def __init__(self, api_key: str | None = None, calls_per_second: float = DEFAULT_RPS) -> None:
         # 支持逗号分隔的多 key（2026-10-04）：HELIUS_API_KEY="k1,k2" 时，某把 key 被
         # Helius 限流(HTTP 429)则自动轮换到下一把，全部试尽才判 rate_limited。
-        self.api_keys = [k.strip() for k in str(api_key or "").split(",") if k.strip()]
+        # 去重（2026-12-04）：配置成 "k1,k1,k1" 时旧逻辑会误以为有多把 key，
+        # 429 后「轮换」到同一把，冷却判断也形同虚设。
+        self.api_keys = list(dict.fromkeys(
+            k.strip() for k in str(api_key or "").split(",") if k.strip()))
         self._key_index = 0
         # 失效 key 冷却（2026-10-23）：配额耗尽的 key 会被 Helius 持续返回 429
         # "max usage reached"。5 把 key 里若只剩 1 把可用，旧逻辑每次调用都要先撞
@@ -120,6 +123,22 @@ class SolanaClient:
 
     def _json_rpc(self, method: str, params: list[Any], retries: int = 3) -> dict[str, Any] | None:
         self._rate_limit()
+        # 全 key 冷却时不再发请求（2026-12-04）：单币脚本每币新建 client，冷却态不跨币，
+        # 但同一币的 3 次 RPC 共享实例 —— 首把 key 429 后其余 key 亦 429，后续调用
+        # 若继续走 5 次重试循环，每币白烧 15 次 429，反而加速配额耗尽。
+        # 直接快速失败，让 batch 层尽早识别 rate_limited 并短路整轮。
+        if self.api_keys and len(self._cooling_keys()) == len(self.api_keys):
+            soonest = min(self.api_keys,
+                          key=lambda k: self._key_cooldown_until.get(k, 0.0))
+            wait_s = max(0.0, self._key_cooldown_until.get(soonest, 0.0) - time.monotonic())
+            detail = (f"HTTP 429：全部 {len(self.api_keys)} 把 key 处于冷却"
+                      f"（最早恢复 ~{wait_s:.0f}s）；已配置 {len(self.api_keys)} 把 key，"
+                      "均耗尽 → 等待配额重置/升级套餐，或降低采集量")
+            self.last_error = {
+                "kind": "rate_limited", "method": method, "code": 429,
+                "detail": detail,
+            }
+            return None
         payload = {"jsonrpc": "2.0", "id": 1, "method": method, "params": params}
         # 多 key 轮换：每把 key 至少给一次机会（429 时切下一把，短等重试）
         max_attempts = max(retries, len(self.api_keys)) if self.api_keys else retries

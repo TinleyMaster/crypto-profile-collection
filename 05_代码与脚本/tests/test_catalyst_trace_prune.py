@@ -179,3 +179,112 @@ def test_concurrent_call_skips_instead_of_racing(trace_dir):
     stats2 = ct.prune_trace_files(keep_days=7, archive_days=60, today=today)
     assert stats2["skipped_locked"] is False
     assert stats2["compressed"] == 1
+
+
+# ---------------------------------------------------------------------------
+# 增量落盘：G6 同一状态只写一次
+# ---------------------------------------------------------------------------
+
+def _g6(cid=1, aid=2, passed=True, composite=40, tier="C"):
+    return dict(stage="G6_signal", catalyst_id=cid, asset_id=aid,
+                title="x", symbol="BTC", passed=passed, reason=None,
+                metrics={"tier": tier, "composite": composite,
+                         "status": "watch", "kind": "sentiment"})
+
+
+def _write_rec(rec):
+    ct.trace_step(rec["stage"], catalyst_id=rec["catalyst_id"],
+                  asset_id=rec["asset_id"], title=rec["title"],
+                  symbol=rec["symbol"], passed=rec["passed"],
+                  reason=rec["reason"], metrics=rec["metrics"])
+
+
+def _lines(trace_dir):
+    p = trace_dir / f"{date.today().isoformat()}.jsonl"
+    if not p.exists():
+        return []
+    return p.read_text(encoding="utf-8").splitlines()
+
+
+def test_change_only_g6_dedupes_identical_rounds(trace_dir, monkeypatch):
+    """同一状态连写 120 轮，只应落 1 行（实测每催化剂平均写 120 次）。"""
+    monkeypatch.setattr(ct, "TRACE_CHANGE_ONLY", True)
+    monkeypatch.setattr(ct, "TRACE_CHANGE_ONLY_STAGES", {"G6_signal"})
+    ct._LAST_SIG.clear()
+
+    for _ in range(120):
+        _write_rec(_g6())
+
+    assert len(_lines(trace_dir)) == 1
+
+
+def test_change_only_writes_when_state_changes(trace_dir, monkeypatch):
+    """状态翻转必须补写：40分C → 55分B → 被拦，三行一条都不能少。"""
+    monkeypatch.setattr(ct, "TRACE_CHANGE_ONLY", True)
+    monkeypatch.setattr(ct, "TRACE_CHANGE_ONLY_STAGES", {"G6_signal"})
+    ct._LAST_SIG.clear()
+
+    _write_rec(_g6(composite=40, tier="C"))
+    _write_rec(_g6(composite=40, tier="C"))      # 重复，丢弃
+    _write_rec(_g6(composite=55, tier="B"))
+    _write_rec(_g6(composite=30, tier=None, passed=False))
+
+    rows = _lines(trace_dir)
+    assert len(rows) == 3
+    assert '"tier": "B"' in rows[1]
+    assert '"passed": false' in rows[2]
+
+
+def test_change_only_never_drops_upstream_stages(trace_dir, monkeypatch):
+    """L1/G1/G2 不在去重名单，重复调用必须照写（上游要保留重复证据）。"""
+    monkeypatch.setattr(ct, "TRACE_CHANGE_ONLY", True)
+    monkeypatch.setattr(ct, "TRACE_CHANGE_ONLY_STAGES", {"G6_signal"})
+    ct._LAST_SIG.clear()
+
+    for _ in range(3):
+        ct.trace_step("L1_classify", catalyst_id=1, passed=True,
+                      metrics={"event_type": "other"})
+
+    assert len(_lines(trace_dir)) == 3
+
+
+def test_change_only_first_decision_of_new_pair_always_written(trace_dir, monkeypatch):
+    """每个 (catalyst, asset) 的首条必须落盘，否则追溯页查无此信号。"""
+    monkeypatch.setattr(ct, "TRACE_CHANGE_ONLY", True)
+    monkeypatch.setattr(ct, "TRACE_CHANGE_ONLY_STAGES", {"G6_signal"})
+    ct._LAST_SIG.clear()
+
+    for aid in range(1, 51):
+        _write_rec(_g6(cid=9, aid=aid))
+
+    assert len(_lines(trace_dir)) == 50
+
+
+def test_change_only_disabled_writes_everything(trace_dir, monkeypatch):
+    """CATALYST_TRACE_CHANGE_ONLY=0 时必须退回全量写（留后路）。"""
+    monkeypatch.setattr(ct, "TRACE_CHANGE_ONLY", False)
+    ct._LAST_SIG.clear()
+
+    for _ in range(5):
+        _write_rec(_g6())
+
+    assert len(_lines(trace_dir)) == 5
+
+
+def test_change_only_resets_on_new_day(trace_dir, monkeypatch):
+    """跨天必须清缓存，新一天首条照样写。"""
+    monkeypatch.setattr(ct, "TRACE_CHANGE_ONLY", True)
+    monkeypatch.setattr(ct, "TRACE_CHANGE_ONLY_STAGES", {"G6_signal"})
+    ct._LAST_SIG.clear()
+
+    ct.trace_step("G6_signal", catalyst_id=1, asset_id=2, passed=True,
+                  metrics={"tier": "C"})
+    assert len(ct._LAST_SIG) == 1
+
+    # 模拟跨天：换日直接清缓存
+    ct._LAST_SIG.clear()
+    ct._SIG_DAY = "2026-12-06"
+    ct.trace_step("G6_signal", catalyst_id=1, asset_id=2, passed=True,
+                  metrics={"tier": "C"})
+
+    assert len(ct._LAST_SIG) == 1

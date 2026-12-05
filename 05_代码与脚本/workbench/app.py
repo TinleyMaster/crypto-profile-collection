@@ -8,6 +8,7 @@ from __future__ import annotations
 import os
 import re
 import sys
+import gzip
 import json
 import time
 import fcntl
@@ -992,25 +993,40 @@ def api_catalyst_trace():
         except (TypeError, ValueError):
             limit = 200
 
-        # 可用日志文件（按日期倒序）
-        files = sorted(TRACE_DIR.glob("*.jsonl"), reverse=True) if TRACE_DIR.is_dir() else []
-        dates = [f.stem for f in files]
+        # 可用日志文件：明文 .jsonl 与压缩 .jsonl.gz 都要算。
+        # 2026-12-05 保留策略上线后，7 天前的日志会被压成 .gz；
+        # 若只认 *.jsonl，历史日期会在页面上凭空消失（回归）。
+        trace_files = {}  # date -> path
+        if TRACE_DIR.is_dir():
+            for p in TRACE_DIR.glob("*.jsonl*"):
+                name = p.name
+                if name.endswith(".jsonl.gz"):
+                    d = name[: -len(".jsonl.gz")]
+                elif name.endswith(".jsonl"):
+                    d = name[: -len(".jsonl")]
+                else:
+                    continue
+                prev = trace_files.get(d)
+                # 同一天明文与 .gz 并存（压缩后未删原文件）时取明文
+                if prev is None or prev.name.endswith(".jsonl.gz"):
+                    trace_files[d] = p
+        dates = sorted(trace_files, reverse=True)
 
         # 选择要读取的文件：指定日期 → 该日期；否则最新有数据的
         selected = []
         if date_str:
-            target = TRACE_DIR / f"{date_str}.jsonl"
-            if target.exists():
-                selected = [target]
-        elif files:
-            selected = [files[0]]
-            date_str = files[0].stem
+            if date_str in trace_files:
+                selected = [trace_files[date_str]]
+        elif dates:
+            date_str = dates[0]
+            selected = [trace_files[date_str]]
 
         # 读取 + 过滤（q 延后到回填 title/symbol 之后再过滤）
         entries = []
         for f in selected:
             try:
-                with open(f, "r", encoding="utf-8") as fh:
+                opener = gzip.open if f.name.endswith(".gz") else open
+                with opener(f, "rt", encoding="utf-8") as fh:
                     for line in fh:
                         line = line.strip()
                         if not line:

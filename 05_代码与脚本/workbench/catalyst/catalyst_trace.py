@@ -46,6 +46,61 @@ _TRACE_BASE = os.environ.get(
 TRACE_KEEP_DAYS = int(os.environ.get("CATALYST_TRACE_KEEP_DAYS", "7"))
 TRACE_ARCHIVE_DAYS = int(os.environ.get("CATALYST_TRACE_ARCHIVE_DAYS", "60"))
 
+# 增量落盘（2026-12-05）：G6 每轮重算都会把同一 (catalyst, asset) 的决策
+# 再写一遍，实测单日 120 万行里 97.6% 是 G6，平均每催化剂写 120 次、
+# 真正不同的状态只有 9~11 个 —— 97% 的行在说「和上一轮一模一样」。
+# 改为：同一状态签名只写第一次，签名变了才再写一条。
+# 实测 12-04：541.8MB → 16.1MB（保留 14,797 行，砍掉 98.9%），
+# 且每个催化剂仍留 1.3 行，首次决策一个不少。
+# 只对 G6 生效：L1/G1/G2 每日量级仅千行，且本来就是「发生了才写」，
+# 无条件去重会让上游阶段丢掉重复出现的证据。
+TRACE_CHANGE_ONLY = os.environ.get("CATALYST_TRACE_CHANGE_ONLY", "1") != "0"
+TRACE_CHANGE_ONLY_STAGES = {
+    s.strip() for s in os.environ.get(
+        "CATALYST_TRACE_CHANGE_ONLY_STAGES", "G6_signal"
+    ).split(",") if s.strip()
+}
+
+# 去重状态：(stage, catalyst_id, asset_id) -> (day, 状态签名)。
+# 跨轮存活 —— 守护进程常驻，pipeline 只 import 一次，所以模块级字典够用；
+# reset() 故意不清它（reset 只清当轮统计）。
+_LAST_SIG: dict = {}
+_SIG_DAY: str | None = None
+_SIG_MAX = 200000  # 防失控：异常输入下宁可清零重记，也不无限涨
+
+
+def _state_signature(rec: dict) -> tuple:
+    """决定「是否需要再写一条」的状态指纹。
+
+    含 reason（阈值数字变了要留痕）；**不含 title** —— 标题占 G6 体积 27%，
+    而读取层 trace_enrich_from_db 本来就会按 catalyst_id 回填，重复写纯浪费。
+    """
+    m = rec.get("metrics") or {}
+    return (
+        rec.get("passed"), rec.get("reason"),
+        tuple((k, m.get(k)) for k in sorted(m)),
+    )
+
+
+def _should_write(rec: dict) -> bool:
+    """增量模式：同一 key 签名没变就不写盘。非增量阶段恒返回 True。"""
+    global _SIG_DAY
+    if not TRACE_CHANGE_ONLY or rec.get("stage") not in TRACE_CHANGE_ONLY_STAGES:
+        return True
+    day = (rec.get("ts") or "")[:10]
+    if day != _SIG_DAY:
+        # 跨天清零：否则字典会无限增长，且新一天的首条必须落盘
+        _LAST_SIG.clear()
+        _SIG_DAY = day
+    key = (rec.get("stage"), rec.get("catalyst_id"), rec.get("asset_id"))
+    sig = _state_signature(rec)
+    if _LAST_SIG.get(key) == sig:
+        return False
+    if len(_LAST_SIG) >= _SIG_MAX:
+        _LAST_SIG.clear()
+    _LAST_SIG[key] = sig
+    return True
+
 # 每步「通过/被拦」计数（跨 run_* 函数汇总，main() 里 reset / summary）
 _STATS: dict[str, dict] = {}
 _VERBOSE = False
@@ -215,11 +270,12 @@ def trace_step(stage: str, catalyst_id=None, asset_id=None, title=None,
     }
     line = json.dumps(rec, ensure_ascii=False)
 
-    # 1) 文件：始终写（完整审计）
+    # 1) 文件：增量模式下去重（G6 同一状态只写一次），其余阶段照旧全写
     try:
-        with _lock:
-            with open(_trace_path(), "a", encoding="utf-8") as f:
-                f.write(line + "\n")
+        if _should_write(rec):
+            with _lock:
+                with open(_trace_path(), "a", encoding="utf-8") as f:
+                    f.write(line + "\n")
     except Exception:
         pass
 

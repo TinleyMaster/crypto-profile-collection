@@ -32,6 +32,38 @@ from crypto_research.clients.binance_futures import (  # noqa: E402
 )
 
 
+def verify_symbol_listed(client: Any, symbol: str) -> tuple[bool, dict, str]:
+    """【2026-12-03 P0】下单前校验 symbol 是币安 U 本位真实存在的合约（fail-closed）。
+
+    漏洞背景：交易员做代币化股票永续（实测 CRCLUSDT / SKHYNIXUSDT），
+    decision 的 `_VALID_SYMBOL_RE` 只挡中文/格式，这类 ASCII 合法品种能过闸，
+    原样进 place_order → -1121 拒单，或更坏：撞上币安同名真实标的而下错品种。
+    客户端 `get_exchange_info()` 本身对不存在合约抛「exchangeInfo 无此合约」，
+    但 execute() 旧实现 try/except 吞掉后 info={} 继续下单——这道闸就是补这个洞。
+
+    返回 (listed, info, reason)：
+      - 有 get_exchange_info 且返回 dict → 放行，附带 info 供 MIN_NOTIONAL 复用
+      - 抛「无此合约」→ 拒单（结构性不可跟，非临时故障）
+      - 抛其他异常 / 返回空 → 拒单（fail-closed，拿不到资质绝不下盲单）
+      - 无 get_exchange_info 属性的旧桩 → 放行但 info={}（离线单测兼容；真实客户端必有）
+    只查询不修改客户端状态，缓存命中时无额外网络请求。
+    """
+    getter = getattr(client, "get_exchange_info", None)
+    if not callable(getter):
+        return True, {}, "旧桩无 get_exchange_info（离线单测兼容）"
+    try:
+        info = getter(symbol)
+    except Exception as ex:  # noqa: BLE001 — 校验失败一律拒单，绝不放行
+        msg = str(ex)
+        if "无此合约" in msg or "exchangeInfo" in msg:
+            return False, {}, f"币安 U 本位无此合约 {symbol}（代币化股票/未知标的，不下盲单）"
+        return False, {}, (f"合约资质校验失败（fail-closed）: "
+                           f"{type(ex).__name__}: {msg[:120]}")
+    if not isinstance(info, dict) or not info:
+        return False, {}, f"合约资质返回空（fail-closed）: {symbol}"
+    return True, info, ""
+
+
 def effective_min_notional(client: Any, symbol: str, floor: float) -> float:
     """交易所真实 MIN_NOTIONAL 与本地保守下限取大者。
 
@@ -173,6 +205,21 @@ class LiveExecutor(BaseExecutor):
         cid = self.client_order_id(dec)
         try:
             symbol = dec.signal.symbol
+            # ✅【2026-12-03 P0】资质闸先于一切：symbol 必须是币安真实 U 本位合约。
+            # 必须在 _set_leverage / place_order 之前——否则代币化股票（CRCLUSDT 等）
+            # 会先被设置杠杆（可能失败但不阻断），再把未知标的透传给交易所。
+            # fail-closed：校验失败一律拒单，不因"平仓优先"放行（平仓标的须先有仓，
+            # 有仓说明之前建仓成功，理论上必在 exchangeInfo 里；若仍失败说明数据源异常）。
+            listed, info, why = verify_symbol_listed(self.client, symbol)
+            if not listed:
+                self.log(f"[LIVE/{self.account}] ✗ 拒单 {symbol} {dec.signal.action}: {why}")
+                self.store.insert_exec_order({
+                    "client_order_id": cid, "account": self.account,
+                    "signal_id": dec.signal_id, "status": "rejected_symbol_not_listed",
+                    "filled_qty": 0, "avg_price": None,
+                })
+                return ExecResult(False, cid, "rejected_symbol_not_listed", reason=why)
+
             params = build_order_params(dec, cid)
             self._set_leverage(symbol, int(dec.leverage or 1))
             # direction 是成交方向（+1 BUY / -1 SELL）；平多=SELL、平空=BUY，直接用
@@ -185,11 +232,7 @@ class LiveExecutor(BaseExecutor):
             # 的更大隐患（交易员继续平仓时映射 qty 仍可能低于门槛，形成死循环）。
             # 注意币安 reduceOnly 单同样受 MIN_NOTIONAL 约束，小单可能被拒，
             # 该风险以告警显式暴露，不静默吞掉。
-            try:
-                info = (self.client.get_exchange_info(symbol)
-                        if callable(getattr(self.client, "get_exchange_info", None)) else {})
-            except Exception:  # noqa: BLE001
-                info = {}
+            # info 由资质闸已取回（缓存命中无额外请求）。
             step_size = float(info.get("step_size", 0) or 0)
             required = effective_min_notional(
                 self.client, symbol, float(self.cfg.risk.min_notional_floor))

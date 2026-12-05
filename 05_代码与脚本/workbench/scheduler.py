@@ -269,8 +269,11 @@ SCHEDULE: list[tuple[str, str, str, list[str], str, str]] = [
     #   「单日净流 ≥5% 市值」= 事件日级（上币/解锁/迁移/巨鲸异动），次日大概率跑输 BTC ≈2%，
     #   语义 = 异动提示 + 「次日勿追高」风控，不做多空断言。每 30 分钟扫描 24h 窗口，
     #   同资产 24h 冷却（biz.netflow_alert_log 留痕去重）。需净流因子先回填（:20 之后跑）。
-    ("netflow_alert", "*/30 * * * *", "scan_netflow_alert.py", ["--window-hours", "24"],
-     "净流异动告警（24h 窗口，≥1%市值关注/≥5%事件日级，24h冷却；每 30 分钟）", "core"),
+    # ⚠️ 2026-12-03 已停用（用户反馈「🌊 净流异动」邮件无用，要求停发）：
+    #   取消调度 scan_netflow_alert.py，不再发邮件/不再写冷却表。脚本与 biz.netflow_alert_log
+    #   均保留，日后如需恢复，取消下面两行注释即可（冷却表历史记录仍在）。
+    # ("netflow_alert", "*/30 * * * *", "scan_netflow_alert.py", ["--window-hours", "24"],
+    #  "净流异动告警（24h 窗口，≥1%市值关注/≥5%事件日级，24h冷却；每 30 分钟）", "core"),
     # seed_exchange_wallets 已弃用（2026-08-28），由 collect_exchange_wallets 替代
     # ("seed_exchange_wallets", "0 3 * * 1", "seed_exchange_wallets_auto.py", [], "交易所钱包地址自动采集（每周一）", "core"),
     # P0-2 修复：净流轴从仅 ETH 扩展到 ETH+BSC+TRON

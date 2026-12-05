@@ -89,7 +89,7 @@ def test_html_contains_signal_and_outcomes():
     )
     h = build_open_signal_html(ev.signal, ev.outcomes, "live",
                                leader_name="熬鹰资本")
-    assert "BTCUSDT" in h and "开多" in h
+    assert "BTCUSDT" in h and "开仓做多" in h
     assert "OPEN_LONG" not in h          # 内部代号不外露
     assert "熬鹰资本" in h                 # 跟单对象必须显示
     assert "账户1" in h and "账户2" in h and "已执行" in h and "风控拒绝" in h
@@ -114,7 +114,7 @@ def test_html_shows_beijing_time_and_contract_multiplier():
     assert "106,609,000" in h and "张" in h
     assert "北京时间" in h and "15:11:07" in h
     assert "-3.262699 USDT" in h
-    assert "方向一致的开多成交" in h      # 判据已汉化
+    assert "多头持仓上买入" in h      # 判据已汉化（p2_long_buy）
     assert "p2_long_buy" not in h
 
 
@@ -129,6 +129,19 @@ def test_html_hold_no_outcomes_shows_hint():
     sig = _sig(status=SignalStatus.HOLD)
     h = build_open_signal_html(sig, [], "paper", note="必须对账")
     assert "信号挂起" in h and "必须对账" in h
+
+
+def test_html_readable_paper_banner_and_units():
+    """单笔邮件同样要：paper 醒目 / 动作人话 / 单位与判据可读，英文代号不展示。"""
+    sig = _sig(action="ADD_SHORT", symbol="ANTUSDT", direction=-1)
+    sig.qty, sig.price, sig.rule = 870.32, 114.9, "p2_short_sell"
+    h = build_open_signal_html(sig, [], "paper")
+    assert "没有下真实单" in h
+    assert "加仓做空" in h
+    assert "ADD_SHORT" not in h          # 用户要求：不用英文
+    assert "USDT/张" in h and "870.32 张" in h
+    assert "空头持仓上卖出 = 加仓做空" in h
+    assert "p2_short_sell" not in h
 
 
 # ---------- 开关 / 触发 ----------

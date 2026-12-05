@@ -201,10 +201,53 @@ def test_digest_html_lists_all_detail(tmp_path):
     html = build_action_digest_html("ANTUSDT", evs, "paper", 1730000000.0, 300,
                                     leader_name="熬鹰资本")
     assert "2 笔操作" in html
-    assert "开空" in html and "平空" in html
+    assert "开仓做空" in html and "平仓做空" in html
     assert "OPEN_SHORT" not in html and "CLOSE_SHORT" not in html
     assert "熬鹰资本" in html
     assert "账户1" in html and "账户2" in html
-    assert "方向一致的开空成交" in html
+    assert "多头持仓上买入" not in html  # 本例是空头判据
+    assert "空头持仓上卖出" in html      # p2_short_sell 已汉化
     assert "模拟盘" in html and "paper" not in html
     assert "<script" not in html.lower()
+
+
+# ---------- 可读性改造（2026-12-03，用户反馈「完全看不懂」） ----------
+
+def test_digest_html_human_readable_with_units_and_lag():
+    """ANTUSDT 真实邮件复刻：人话/单位/金额/成交时间 vs 发信窗口/13h 补录提示。"""
+    window_start = 1_796_280_000.0
+    window_sec = 300
+    order_time_ms = int((window_start + window_sec - 13 * 3600) * 1000)
+    sig = _sig(action="ADD_SHORT", symbol="ANTUSDT", direction=-1, dedup="ant1")
+    sig.qty, sig.price, sig.order_time = 870.32, 114.9, order_time_ms
+    sig.rule = "p2_short_sell"
+    sig.reason = "双向持仓 SHORT+SELL"
+    evs = [OpenSignalEvent(
+        signal=sig,
+        outcomes=[AccountOutcome("sub1", approved=True, executed=True,
+                                 qty=0.131122, notional=15.07)],
+    )]
+    body = build_action_digest_html("ANTUSDT", evs, "paper", window_start, window_sec)
+
+    # 人话动作与判据（用户第一眼能看懂）
+    assert "加仓做空" in body and "空头持仓上卖出 = 加仓做空" in body
+    # 用户要求：邮件不用英文——内部代号一律不展示
+    assert "ADD_SHORT" not in body and "p2_short_sell" not in body and "ant1" not in body
+    # 数量单位与金额对照：交易员 870.32 张 vs 我方 0.13 张
+    assert "870.32 张" in body and "0.13 张" in body and "USDT/张" in body
+    assert f"{870.32 * 114.9:,.2f} USDT" in body and "15.07 USDT" in body
+    # paper 必须最显眼
+    assert "没有下真实单" in body
+    # 13 小时差必须解释，且区分成交时间与发信窗口
+    assert "历史成交补录" in body and "不是成交时间" in body
+
+
+def test_digest_html_no_lag_hint_for_fresh_signal():
+    """实时信号（几秒前成交）不能误报补录。"""
+    import time as _t
+    now = _t.time()
+    sig = _sig(dedup="fresh")
+    sig.order_time = int(now * 1000)
+    body = build_action_digest_html("ANTUSDT", [OpenSignalEvent(signal=sig)],
+                                    "paper", now - 30, 60)
+    assert "历史成交补录" not in body

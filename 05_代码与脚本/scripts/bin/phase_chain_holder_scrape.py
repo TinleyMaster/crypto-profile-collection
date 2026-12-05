@@ -967,6 +967,15 @@ def _print_holder_summary(result: dict) -> None:
 #   too_many_accounts —— Helius 对超大持币数 mint（USDC/USDT 等）加的护栏，免费档无解
 PERMANENT_MINT_ERRORS = frozenset({"invalid_mint", "too_many_accounts"})
 
+# 上游暂时不可用（Helius 配额耗尽）专用退出码（2026-12-04）。
+# batch 层据此把「上游限流」与「单币真失败」分开：前者短路整轮、任务不误判 failed，
+# 数据断更交由 check_onchain_snapshot_freshness.py 按表事实告警。
+# 取 75 = sysexits EX_TEMPFAIL，避开 1（常规失败）/2（参数错）/124（超时）。
+EXIT_UPSTREAM_RATE_LIMITED = 75
+
+# 单币子进程模式：scrape_holders 的 solana 分支失败类别记在这里（一进程只采一币，无并发）。
+_LAST_SOLANA_FAILURE_KIND: str = ""
+
 
 def _scrape_holders_helius(chain: str, contract_address: str,
                            max_holders: int = 20) -> tuple[dict | None, str]:
@@ -1042,12 +1051,15 @@ def scrape_holders(explorer_url: str, contract_address: str,
     # —— 单轮 300 币即 8~15 小时，正是链上任务被判「stuck: 90/240 分钟无新日志」或
     # 「12h 超时」而被杀的根因。Helius 不可用时**快速失败**（当日告警）远优于悬挂数小时。
     if chain == "solana":
+        global _LAST_SOLANA_FAILURE_KIND
+        _LAST_SOLANA_FAILURE_KIND = ""
         helius_result, helius_err = _scrape_holders_helius(chain, contract_address, max_holders)
         if helius_result and helius_result["top_holders_json"]:
             helius_result["scraped_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
             print(f"  数据来源: Helius RPC ({chain})")
             _print_holder_summary(helius_result)
             return helius_result
+        _LAST_SOLANA_FAILURE_KIND = helius_err or "unknown"
         if helius_err in PERMANENT_MINT_ERRORS:
             print(f"  [WARN] Helius 判定该 mint 永久不可采（{helius_err}），跳过（不回退其他源）")
         else:
@@ -1291,6 +1303,12 @@ def main() -> int:
 
         if data is None:
             print("ERROR: 持仓数据获取失败，未写入数据库")
+            if _LAST_SOLANA_FAILURE_KIND == "rate_limited":
+                # 上游配额耗尽 ≠ 该币真失败。传特殊码让 batch 短路整轮，
+                # 避免后续每币重复撞 429 并把任务误标成 failed。
+                print(f"EXIT={EXIT_UPSTREAM_RATE_LIMITED}: 上游 Helius 配额耗尽"
+                      "（非本币故障），由 batch 层短路本轮")
+                return EXIT_UPSTREAM_RATE_LIMITED
             return 1
 
         if args.save:

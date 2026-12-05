@@ -84,53 +84,79 @@ def _contract_multiplier(symbol: str) -> int:
     return int(m.group(1)) if m else 1
 
 
-# ---------------------------------------------------------------- 中文化词表
-# 邮件面向人阅读，不暴露内部代号（OPEN_LONG / p2_long_buy / high）。
-_ACTION_CN = {
-    "OPEN_LONG": "开多", "OPEN_SHORT": "开空",
-    "ADD_LONG": "加多", "ADD_SHORT": "加空",
-    "REDUCE_LONG": "减多", "REDUCE_SHORT": "减空",
-    "CLOSE_LONG": "平多", "CLOSE_SHORT": "平空",
-    "HOLD": "挂起",
+# ---------------------------------------------------------------------------
+# 【2026-12-03 可读性改造】技术字段 → 人话
+# 用户原话「完全看不懂」：裸的 ADD_SHORT / p2_short_sell / high / SHORT+SELL /
+# sub1 / dedup_key 全是内部标识符；870.32 与 0.131122 不写单位；邮件头窗口
+# 14:30–14:35 与表格成交时间 01:27 差 13 小时却无解释。以下映射只用于展示，
+# 不改任何信号/决策逻辑，原始代码值全部沉到小字区供排查。
+# ---------------------------------------------------------------------------
+_ACTION_ZH = {
+    "OPEN_LONG": "开仓做多", "OPEN_SHORT": "开仓做空",
+    "ADD_LONG": "加仓做多", "ADD_SHORT": "加仓做空",
+    "REDUCE_LONG": "减仓做多", "REDUCE_SHORT": "减仓做空",
+    "CLOSE_LONG": "平仓做多", "CLOSE_SHORT": "平仓做空",
+    "HOLD": "挂起（等对账）",
 }
-_CONF_CN = {"high": "高", "medium": "中", "low": "低"}
+_CONF_ZH = {"high": "高", "medium": "中", "low": "低"}
+_RULE_ZH = {
+    "p1_reduce_short": "成交单显式标记减空",
+    "p1_reduce_long": "成交单显式标记减多",
+    "p1_reduce_buy": "成交单显式标记减多（买入平多）",
+    "p1_reduce_sell": "成交单显式标记减空（卖出平空）",
+    "p2_long_buy": "多头持仓上买入 = 加仓做多",
+    "p2_long_sell": "多头持仓上卖出 = 减仓做多",
+    "p2_short_sell": "空头持仓上卖出 = 加仓做空",
+    "p2_short_buy": "空头持仓上买入 = 减仓做空",
+    "p3_long_add": "镜像净持仓推断：加仓做多",
+    "p3_long_reduce": "镜像净持仓推断：减仓做多",
+    "p3_short_add": "镜像净持仓推断：加仓做空",
+    "p3_short_reduce": "镜像净持仓推断：减仓做空",
+    "p3_flat_open_long": "镜像空仓 + 买入 = 开仓做多",
+    "p3_flat_open_short": "镜像空仓 + 卖出 = 开仓做空",
+    "p2_missing_mirror_reduce": "反向成交但镜像无仓，挂起等对账",
+}
+
+
+def _action_zh(action: Any) -> str:
+    return _ACTION_ZH.get(str(action), str(action))
+
+
+def _conf_zh(conf: Any) -> str:
+    return _CONF_ZH.get(str(conf).lower(), str(conf))
+
+
+def _rule_zh(rule: Any) -> str:
+    return _RULE_ZH.get(str(rule), str(rule))
+
+
+def _qty_with_unit(qty: float, symbol: str) -> str:
+    """张数 + 基础币换算；数量单位必须写清，否则 870.32 与 0.13 无法对照。"""
+    mult = _contract_multiplier(symbol)
+    base = re.sub(r"USDT$", "", symbol.upper())
+    if mult > 1:
+        return f"{qty:,.2f} 张 ≈ {qty * mult:,.0f} {base}"
+    return f"{qty:,.2f} 张"
+
+
+def _mode_banner(mode: str) -> str:
+    """把 paper/live 摆到最显眼位置——「到底下没下真单」是用户第一关心项。"""
+    if str(mode).strip().lower() == "paper":
+        return ("<div style='background:#eff6ff;border-left:4px solid #3b82f6;"
+                "padding:10px 14px;margin:10px 0 16px;font-size:14px'>"
+                "🔵 <b>模拟盘</b>：以下均为模拟记录，<b>没有下真实单</b>。</div>")
+    return ("<div style='background:#fef2f2;border-left:4px solid #dc2626;"
+            "padding:10px 14px;margin:10px 0 16px;font-size:14px'>"
+            "🔴 <b>实盘</b>：以下操作会真实下单，请核对。</div>")
+
+
 _ACCT_CN = {"sub1": "账户1", "sub2": "账户2", "default": "账户"}
 
-# 判据码 → 人话。未命中的走通用兜底（去下划线 + 保留原码便于排查）。
-_RULE_CN = {
-    "p2_long_buy": "方向一致的开多成交",
-    "p2_short_sell": "方向一致的开空成交",
-    "p3_flat_open_long": "空仓开多",
-    "p3_flat_open_short": "空仓开空",
-    "p1_same_dir_add": "同向加仓",
-    "p2_missing_mirror_reduce": "历史成交不全，挂起待对账",
-}
 
-
-def _action_cn(action: str) -> str:
-    return _ACTION_CN.get(str(action or "").upper(), str(action or "—"))
-
-
-def _conf_cn(conf: Any) -> str:
-    c = str(getattr(conf, "value", conf) or "").lower()
-    return _CONF_CN.get(c, c or "—")
-
-
-def _rule_cn(rule: str) -> str:
-    r = str(rule or "")
-    if r in _RULE_CN:
-        return _RULE_CN[r]
-    return r.replace("_", " ") if r else "—"
-
-
-def _acct_cn(acct: str) -> str:
-    a = str(acct or "")
+def _acct_cn(acct: Any) -> str:
+    """子账户名说人话：sub1/sub2 这类内部标识符不对外展示。"""
+    a = str(acct or "").strip()
     return _ACCT_CN.get(a, a)
-
-
-def _mode_cn(mode: str) -> str:
-    """paper 是内部术语，收件人看不懂；直接说清楚是否真金白银。"""
-    return "模拟盘（不真实下单）" if str(mode).lower() == "paper" else "实盘"
 
 
 _EXEC_STATUS_CN = {
@@ -142,9 +168,44 @@ _EXEC_STATUS_CN = {
 }
 
 
-def _exec_status_cn(status: str) -> str:
-    s = str(status or "")
-    return _EXEC_STATUS_CN.get(s, s.replace("_", " ") if s else "")
+def _exec_status_cn(status: Any) -> str:
+    """执行状态码说人话：paper_filled 这类字眼收件人看不懂。"""
+    s = str(status or "").strip()
+    if not s:
+        return ""
+    return _EXEC_STATUS_CN.get(s, s.replace("_", " "))
+
+
+def _leader_line(leader_name: str) -> str:
+    """跟单对象：收件人必须一眼看出跟的是谁，否则看不懂这封邮件在说什么。"""
+    name = str(leader_name or "").strip()
+    if not name:
+        return ""
+    return ("<p style='margin:0 0 6px;font-size:15px'>跟单对象："
+            f"<b style='color:#1d4ed8'>{html.escape(name)}</b></p>")
+
+
+def _lag_seconds(order_time_ms: Any, window_end: float) -> float | None:
+    """成交时间 → 邮件发出时刻的滞后秒数；时间戳异常返回 None。"""
+    try:
+        return window_end - float(order_time_ms) / 1000.0
+    except (TypeError, ValueError, OverflowError):
+        return None
+
+
+def _lag_hint(order_time_ms: Any, window_end: float) -> str:
+    """历史补录 / 时间戳异常提示——不解释 13 小时差，邮件永远看不懂。"""
+    lag = _lag_seconds(order_time_ms, window_end)
+    if lag is None:
+        return ""
+    if lag < -300:
+        return "⚠ 成交时间晚于邮件窗口，时间戳可能异常"
+    if lag >= 3600:
+        hours = lag / 3600.0
+        return f"⚠ 历史成交补录：滞后约 {hours:.1f} 小时，非实时信号"
+    if lag >= 900:
+        return f"⏱ 延迟送达：滞后约 {lag / 60.0:.0f} 分钟"
+    return ""
 
 
 def build_open_signal_html(sig: Any, outcomes: list[AccountOutcome],
@@ -156,34 +217,36 @@ def build_open_signal_html(sig: Any, outcomes: list[AccountOutcome],
     color = "#dc2626" if side == "开多" else "#16a34a"  # A股惯例：多红空绿
     price = float(getattr(sig, "price", 0) or 0)
     qty = float(getattr(sig, "qty", 0) or 0)
-    action = _action_cn(str(getattr(sig, "action", "")))
+    action = e(str(getattr(sig, "action", "")))
+    action_zh = _action_zh(action)
     symbol = e(str(getattr(sig, "symbol", "")))
-    conf = _conf_cn(getattr(sig, "confidence", ""))
-    rule = _rule_cn(str(getattr(sig, "rule", "")))
-    reason = str(getattr(sig, "reason", ""))
+    conf = e(str(getattr(getattr(sig, "confidence", None), "value",
+                         getattr(sig, "confidence", ""))))
+    conf_zh = _conf_zh(conf)
+    rule = e(str(getattr(sig, "rule", "")))
+    rule_zh = _rule_zh(rule)
+    reason = e(str(getattr(sig, "reason", "")))
     pnl = getattr(sig, "realized_pnl", None)
-    pnl_text = (f"{float(pnl):+.6f} USDT" if pnl is not None else "—\uff08开仓单无盈亏\uff09")
-    # 张数 → 基础币换算（对齐币安页面口径）
-    mult = _contract_multiplier(str(getattr(sig, "symbol", "")))
-    coins = qty * mult
-    qty_text = (f"{qty:.0f} 张 ≈ {coins:,.0f} {re.sub('USDT$', '', str(getattr(sig, 'symbol', '')))}"
-                if mult > 1 else f"{qty:.6f} 张")
-    # 时间：固定北京时间（UTC+8），与币安 App 页面一致
+    pnl_text = (f"{float(pnl):+.6f} USDT" if pnl is not None else "0（开仓单）")
+    # 张数 → 基础币换算（对齐币安页面口径）；单位必须写在邮件里
+    qty_text = _qty_with_unit(qty, str(getattr(sig, "symbol", "")))
+    # 时间：固定北京时间（UTC+8），与币安 App 页面一致；同时给 UTC 备查
     from datetime import datetime, timedelta, timezone
     ts = getattr(sig, "order_time", 0)
     try:
         utc_dt = datetime.fromtimestamp(float(ts) / 1000, tz=timezone.utc)
         bj = utc_dt.astimezone(timezone(timedelta(hours=8)))
-        when = bj.strftime("%Y-%m-%d %H:%M:%S") + " 北京时间"
+        when = bj.strftime("%Y-%m-%d %H:%M:%S") + " 北京时间 (UTC+8)"
+        when_utc = utc_dt.strftime("%Y-%m-%d %H:%M:%S UTC")
     except (ValueError, TypeError, OSError):
-        when = str(ts)
+        when, when_utc = str(ts), ""
 
     rows = []
     for o in outcomes:
         verdict = ("✅ 已执行" if o.executed else
-                   "✓ 已批准" if o.approved else "✗ 已拒绝")
+                   "✓ 批准" if o.approved else "✗ 拒绝")
         vcolor = "#16a34a" if o.approved else "#dc2626"
-        detail = str(o.exec_reason or o.reason or _exec_status_cn(o.exec_status) or "—")
+        detail = o.exec_reason or o.reason or _exec_status_cn(o.exec_status) or "—"
         rows.append(
             "<tr>"
             f"<td style='padding:6px;border:1px solid #eee'>{e(_acct_cn(o.account))}</td>"
@@ -199,29 +262,28 @@ def build_open_signal_html(sig: Any, outcomes: list[AccountOutcome],
             "信号挂起，未进入账户决策</td></tr>"
         )
 
-    leader_line = (f"<p style='margin:4px 0 10px'><b>跟单对象：{e(leader_name)}</b>"
-                   f"<span style='color:#666'>　模式：{e(_mode_cn(mode))}</span></p>"
-                   if leader_name else
-                   f"<p style='margin:4px 0 10px'><span style='color:#666'>模式：{e(_mode_cn(mode))}</span></p>")
-
     return f"""
-    <div style="font-family:sans-serif;max-width:680px;margin:auto">
-      <h2 style="color:{color}">📢 跟单开仓提醒 · {side}</h2>
-      {leader_line}
-      <p><b style="font-size:16px">{symbol}</b> <b style="color:{color}">{e(action)}</b></p>
+    <div style="font-family:sans-serif;max-width:680px;margin:auto;color:#111827">
+      <h2 style="color:{color}">📢 跟单开仓新信号 · {side}</h2>
+      {_leader_line(leader_name)}
+      {_mode_banner(str(mode))}
+      <p style="font-size:15px"><b style="font-size:16px">{symbol}</b>
+         <b style="color:{color}">{e(action_zh)}</b></p>
       <table style="border-collapse:collapse;width:100%;font-size:14px">
-        <tr><td style="padding:6px;border:1px solid #eee">对方成交价</td>
-            <td style="padding:6px;border:1px solid #eee">{price:.8g}</td></tr>
-        <tr><td style="padding:6px;border:1px solid #eee">对方成交量</td>
+        <tr><td style="padding:6px;border:1px solid #eee">交易员成交价</td>
+            <td style="padding:6px;border:1px solid #eee">{price:.8g} USDT/张</td></tr>
+        <tr><td style="padding:6px;border:1px solid #eee">交易员成交量</td>
             <td style="padding:6px;border:1px solid #eee">{e(qty_text)}</td></tr>
-        <tr><td style="padding:6px;border:1px solid #eee">该笔已实现盈亏</td>
+        <tr><td style="padding:6px;border:1px solid #eee">已实现盈亏</td>
             <td style="padding:6px;border:1px solid #eee">{e(pnl_text)}</td></tr>
-        <tr><td style="padding:6px;border:1px solid #eee">信号强度</td>
-            <td style="padding:6px;border:1px solid #eee">{e(conf)}</td></tr>
+        <tr><td style="padding:6px;border:1px solid #eee">置信度 / 判定依据</td>
+            <td style="padding:6px;border:1px solid #eee">
+              <b>{e(conf_zh)}</b> / {e(rule_zh)}</td></tr>
         <tr><td style="padding:6px;border:1px solid #eee">成交时间</td>
             <td style="padding:6px;border:1px solid #eee">{e(when)}</td></tr>
       </table>
-      <p style="color:#666;font-size:12px;margin:6px 0">判定依据：{e(rule)}</p>
+      <p style="color:#666;font-size:12px;margin:6px 0">
+        判据说明：{reason or '—'}{f' · {e(when_utc)}' if when_utc else ''}</p>
       <h3 style="margin-top:18px">各账户处理</h3>
       <table style="border-collapse:collapse;width:100%;font-size:13px">
         <tr style="background:#f5f5f5">
@@ -242,91 +304,112 @@ def build_open_signal_html(sig: Any, outcomes: list[AccountOutcome],
 def build_action_digest_html(symbol: str, events: list[OpenSignalEvent],
                              mode: str, window_start: float, window_sec: int,
                              note: str = "", leader_name: str = "") -> str:
-    """构建「同品种 N 分钟汇总」HTML：逐笔列动作/价格/数量/判据/各账户结果。
+    """构建「同品种 N 分钟汇总」HTML（2026-12-03 可读性重做）。
 
-    所有外部字段转义。窗口起点用 UTC epoch 秒，展示时转北京时间；
-    逐笔成交时间沿用单笔口径（北京时间 + UTC 备查）。
+    用户反馈「完全看不懂」，根因不是排版而是口径缺失：
+      - 裸内部标识符 ADD_SHORT / p2_short_sell / high / SHORT+SELL / sub1 / dedup_key；
+      - 交易员张数(870.32) 与 我方映射张数(0.131122) 均无单位、无对照；
+      - 邮件头「14:30–14:35」是发信窗口，表格「01:27」是成交时间，差 13h 却无解释。
+    现改为卡片式：人话动作 + 单位/名义金额 + 逐笔跟随结果 + 延迟提示，
+    原始技术标识沉到页脚小字（保留排查能力，不占主视觉）。所有外部字段仍转义。
     """
     from datetime import datetime, timedelta, timezone
     e = html.escape
     e_symbol = e(str(symbol))
     n = len(events)
+    bj = timezone(timedelta(hours=8))
+    window_end = window_start + window_sec
     try:
         w_start = datetime.fromtimestamp(window_start, tz=timezone.utc)
-        w_end = w_start + timedelta(seconds=window_sec)
-        bj = timezone(timedelta(hours=8))
-        window_text = (f"{w_start.astimezone(bj).strftime('%H:%M')}–"
-                       f"{w_end.astimezone(bj).strftime('%H:%M')} 北京时间")
+        w_end = datetime.fromtimestamp(window_end, tz=timezone.utc)
+        window_text = (f"{w_start.astimezone(bj).strftime('%m-%d %H:%M')}–"
+                       f"{w_end.astimezone(bj).strftime('%m-%d %H:%M')} 北京时间")
     except (ValueError, TypeError, OSError, OverflowError):
         window_text = f"近 {window_sec} 秒"
 
-    rows: list[str] = []
+    # 顶部概览：这一批到底发生了什么（人话）
+    counts: dict[str, int] = {}
     for ev in events:
+        a = _action_zh(getattr(ev.signal, "action", ""))
+        counts[a] = counts.get(a, 0) + 1
+    summary = "、".join(f"{a} {c} 笔" for a, c in counts.items())
+
+    cards: list[str] = []
+    tech_bits: list[str] = []
+    for idx, ev in enumerate(events, 1):
         sig = ev.signal
-        action_raw = str(getattr(sig, "action", ""))
-        action = _action_cn(action_raw)
-        is_open = action_raw.startswith("OPEN_")
+        action = str(getattr(sig, "action", ""))
+        action_zh = _action_zh(action)
         color = "#dc2626" if getattr(sig, "direction", 0) > 0 else "#16a34a"
         price = float(getattr(sig, "price", 0) or 0)
         qty = float(getattr(sig, "qty", 0) or 0)
-        conf = _conf_cn(getattr(sig, "confidence", ""))
-        rule = _rule_cn(str(getattr(sig, "rule", "")))
-        reason = str(getattr(sig, "reason", ""))
+        notional = price * qty
+        conf = _conf_zh(getattr(getattr(sig, "confidence", None), "value",
+                                getattr(sig, "confidence", "")))
+        rule_raw = str(getattr(sig, "rule", ""))
+        rule_zh = _rule_zh(rule_raw)
         ts = getattr(sig, "order_time", 0)
         try:
             utc_dt = datetime.fromtimestamp(float(ts) / 1000, tz=timezone.utc)
-            when = utc_dt.astimezone(timezone(timedelta(hours=8))).strftime("%H:%M:%S")
-        except (ValueError, TypeError, OSError):
-            when = str(ts)
-        mult = _contract_multiplier(str(symbol))
-        coins = qty * mult
-        qty_text = (f"{qty:.0f} 张≈{coins:,.0f}" if mult > 1 else f"{qty:.6f}")
-        # 各账户结果压成一行：账户1 ✓已执行 0.13 / 账户2 ✗拒绝
-        outs = []
-        for o in ev.outcomes:
-            verdict = ("✓已执行" if o.executed else ("✓已批准" if o.approved else "✗已拒绝"))
-            detail = str(o.exec_reason or o.reason or _exec_status_cn(o.exec_status) or "")
-            outs.append(f"{e(_acct_cn(o.account))} {verdict} {o.qty:.6g}"
-                        + (f"（{e(detail[:60])}）" if detail else ""))
-        out_text = " / ".join(outs) if outs else "挂起，未进账户决策"
-        rows.append(
-            "<tr>"
-            f"<td style='padding:5px;border:1px solid #eee;white-space:nowrap'>{e(when)}</td>"
-            f"<td style='padding:5px;border:1px solid #eee;color:{color};font-weight:bold'>"
-            f"{'📢 ' if is_open else ''}{e(action)}</td>"
-            f"<td style='padding:5px;border:1px solid #eee'>{price:.8g}</td>"
-            f"<td style='padding:5px;border:1px solid #eee'>{e(qty_text)}</td>"
-            f"<td style='padding:5px;border:1px solid #eee'>{e(conf)}</td>"
-            f"<td style='padding:5px;border:1px solid #eee;font-size:12px'>{out_text}</td>"
-            "</tr>"
-            + (f"<tr><td colspan='6' style='padding:2px 6px;border:1px solid #eee;"
-               f"color:#888;font-size:11px'>{e(rule)}{f' · {e(reason[:120])}' if reason else ''}</td></tr>")
-        )
+            when = utc_dt.astimezone(bj).strftime("%m-%d %H:%M:%S")
+            when_utc = utc_dt.strftime("%Y-%m-%d %H:%M:%S UTC")
+        except (ValueError, TypeError, OSError, OverflowError):
+            when, when_utc = str(ts), ""
 
-    leader_line = (f"<p style='margin:0 0 8px'><b>跟单对象：{e(leader_name)}</b>"
-                   f"<span style='color:#666'>　模式：{e(_mode_cn(mode))}</span></p>"
-                   if leader_name else
-                   f"<p style='margin:0 0 8px'><span style='color:#666'>模式：{e(_mode_cn(mode))}</span></p>")
+        lag = _lag_hint(ts, window_end)
+        lag_html = (f"<div style='margin-top:6px;background:#fffbeb;border-left:3px solid #f59e0b;"
+                    f"padding:6px 10px;font-size:12px;color:#92400e'>{e(lag)}</div>") if lag else ""
+
+        outs: list[str] = []
+        for o in ev.outcomes:
+            verdict = ("✅ 已跟随" if o.executed else
+                       "✓ 已批准" if o.approved else "✗ 未跟随")
+            vcolor = "#16a34a" if (o.approved or o.executed) else "#dc2626"
+            detail = o.exec_reason or o.reason or _exec_status_cn(o.exec_status) or ""
+            outs.append(
+                "<div style='padding:5px 0;font-size:13px'>"
+                f"<span style='color:#555'>👤 {e(_acct_cn(o.account))}</span>"
+                f" <b style='color:{vcolor}'>{verdict}</b> · "
+                f"{e(_qty_with_unit(o.qty, str(symbol)))} ≈ <b>{o.notional:,.2f} USDT</b>"
+                + (f"<div style='color:#888;font-size:12px'>{e(detail[:140])}</div>"
+                   if detail else "")
+                + "</div>"
+            )
+        out_html = ("".join(outs) if outs else
+                    "<div style='font-size:13px;color:#888'>⏸ 信号挂起，未进入账户决策</div>")
+
+        cards.append(
+            "<div style='border:1px solid #e5e7eb;border-radius:8px;"
+            "padding:12px 14px;margin:10px 0;background:#fff'>"
+            f"<div style='font-size:15px;font-weight:bold;color:{color}'>"
+            f"{idx}. {e(when)} · {e(action_zh)}"
+            "</div>"
+            "<div style='margin-top:6px;color:#374151;font-size:13px;line-height:1.9'>"
+            f"交易员成交：<b>{price:.8g} USDT/张</b> · "
+            f"<b>{e(_qty_with_unit(qty, str(symbol)))}</b> · "
+            f"名义 <b>≈{notional:,.2f} USDT</b><br>"
+            f"判定依据：{e(rule_zh)}；置信度 <b>{e(conf)}</b>"
+            + (f"<br><span style='color:#999;font-size:11px'>UTC 时间：{e(when_utc)}</span>"
+               if when_utc else "")
+            + "</div>"
+            + lag_html
+            + "<div style='margin-top:8px;padding-top:8px;border-top:1px dashed #e5e7eb'>"
+            "<b style='font-size:13px'>👥 我方跟随</b>"
+            + out_html + "</div></div>"
+        )
+        tech_bits.append(f"{action}/{rule_raw}/{getattr(sig, 'dedup_key', '')}")
 
     return f"""
-    <div style="font-family:sans-serif;max-width:760px;margin:auto">
+    <div style="font-family:sans-serif;max-width:760px;margin:auto;color:#111827">
       <h2 style="color:#1d4ed8">📋 跟单操作汇总 · {e_symbol}</h2>
-      {leader_line}
-      <p style="margin:0 0 10px">{n} 笔操作 · {e(window_text)}</p>
-      <table style="border-collapse:collapse;width:100%;font-size:13px">
-        <tr style="background:#f5f5f5">
-          <th style="padding:5px;border:1px solid #eee">时间</th>
-          <th style="padding:5px;border:1px solid #eee">动作</th>
-          <th style="padding:5px;border:1px solid #eee">成交价</th>
-          <th style="padding:5px;border:1px solid #eee">数量</th>
-          <th style="padding:5px;border:1px solid #eee">信号强度</th>
-          <th style="padding:5px;border:1px solid #eee">各账户处理</th>
-        </tr>
-        {''.join(rows)}
-      </table>
-      <p style="color:#888;font-size:12px;margin-top:10px">
-        本邮件仅提醒，不影响交易执行；同一品种同一时段只发一封。
-        {e(note) if note else ''}</p>
+      {_leader_line(leader_name)}
+      {_mode_banner(mode)}
+      <p style="font-size:15px;line-height:1.7"><b>{n} 笔操作</b>：{e(summary)}。
+        每笔列出成交时间、价格、数量单位和我方跟随结果。</p>
+      {''.join(cards)}
+      <p style="color:#888;font-size:12px;margin-top:14px;border-top:1px solid #eee;padding-top:10px;line-height:1.8">
+        邮件汇总窗口：{e(window_text)}。<b>这是发信窗口，不是成交时间</b>；逐笔成交时间见上方卡片。<br>
+        本邮件仅提醒，不影响交易执行；同一品种同一时段只发一封。{e(note) if note else ''}</p>
     </div>
     """
 
@@ -356,14 +439,11 @@ class OpenSignalNotifier:
                 return False
             to = self.cfg.email_notify_to or settings.admin_email or settings.smtp_to
             side = "开多" if getattr(sig, "direction", 0) > 0 else "开空"
-            leader = getattr(self.cfg, "leader_name", "") or ""
-            subject = (f"[跟单·{leader}] 开仓提醒 {getattr(sig, 'symbol', '')} "
-                       f"{_action_cn(getattr(sig, 'action', ''))}（{side}）"
-                       if leader else
-                       f"[跟单] 开仓提醒 {getattr(sig, 'symbol', '')} "
-                       f"{_action_cn(getattr(sig, 'action', ''))}（{side}）")
+            mode_tag = "模拟盘" if str(self.cfg.mode).strip().lower() == "paper" else "实盘"
+            subject = (f"[跟单][{mode_tag}] {getattr(sig, 'symbol', '')} "
+                       f"{_action_zh(getattr(sig, 'action', ''))}（{side}）")
             body = build_open_signal_html(sig, event.outcomes, self.cfg.mode, note,
-                                          leader_name=leader)
+                                          leader_name=getattr(self.cfg, "leader_name", ""))
             ok, info = notifier.send(subject, body, from_name="跟单开仓提醒", to=to)
             self.store.mark_notified(key, "open_signal",
                                      "sent" if ok else "failed", info)
@@ -396,13 +476,11 @@ class OpenSignalNotifier:
                 self.store.mark_notified(key, "action_digest", "skipped", "SMTP 未配置")
                 return False
             to = self.cfg.email_notify_to or settings.admin_email or settings.smtp_to
-            leader = getattr(self.cfg, "leader_name", "") or ""
-            subject = (f"[跟单·{leader}] 操作汇总 {symbol} · {len(events)} 笔"
-                       if leader else
-                       f"[跟单] 操作汇总 {symbol} · {len(events)} 笔")
+            mode_tag = "模拟盘" if str(self.cfg.mode).strip().lower() == "paper" else "实盘"
+            subject = f"[跟单][{mode_tag}] {symbol} 操作汇总 {len(events)} 笔"
             body = build_action_digest_html(symbol, events, self.cfg.mode,
                                             window_start, window_sec,
-                                            leader_name=leader)
+                                            leader_name=getattr(self.cfg, "leader_name", ""))
             ok, info = notifier.send(subject, body, from_name="跟单操作汇总", to=to)
             self.store.mark_notified(key, "action_digest",
                                      "sent" if ok else "failed", info)

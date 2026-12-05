@@ -133,7 +133,8 @@ def test_hold_event_buffered_with_no_outcomes(tmp_path):
     assert rec.digests[0][1][0].outcomes == []
     html = build_action_digest_html("ANTUSDT", rec.digests[0][1], "paper",
                                     rec.digests[0][2], 300)
-    assert "HOLD" in html and "挂起" in html
+    assert "挂起" in html
+    assert "HOLD" not in html   # 内部代号不外露
 
 
 def test_flush_all_digests_forces_unclosed_window(tmp_path):
@@ -197,10 +198,13 @@ def test_digest_html_lists_all_detail(tmp_path):
                         outcomes=[AccountOutcome("sub2", approved=False,
                                                  reason="无持仓")]),
     ]
-    html = build_action_digest_html("ANTUSDT", evs, "paper", 1730000000.0, 300)
+    html = build_action_digest_html("ANTUSDT", evs, "paper", 1730000000.0, 300,
+                                    leader_name="熬鹰资本")
     assert "2 笔操作" in html
-    assert "OPEN_SHORT" in html and "CLOSE_SHORT" in html
-    assert "sub1" in html and "sub2" in html
-    assert "p2_short_sell" in html
-    assert "paper" in html
+    assert "开空" in html and "平空" in html
+    assert "OPEN_SHORT" not in html and "CLOSE_SHORT" not in html
+    assert "熬鹰资本" in html
+    assert "账户1" in html and "账户2" in html
+    assert "方向一致的开空成交" in html
+    assert "模拟盘" in html and "paper" not in html
     assert "<script" not in html.lower()

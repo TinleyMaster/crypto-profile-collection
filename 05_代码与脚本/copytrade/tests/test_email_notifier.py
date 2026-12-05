@@ -87,9 +87,13 @@ def test_html_contains_signal_and_outcomes():
                         executed=True, exec_status="paper_filled"),
          AccountOutcome("sub2", approved=False, reason="风控拒绝")],
     )
-    h = build_open_signal_html(ev.signal, ev.outcomes, "live")
-    assert "BTCUSDT" in h and "OPEN_LONG" in h and "开多" in h
-    assert "sub1" in h and "sub2" in h and "已执行" in h and "风控拒绝" in h
+    h = build_open_signal_html(ev.signal, ev.outcomes, "live",
+                               leader_name="熬鹰资本")
+    assert "BTCUSDT" in h and "开多" in h
+    assert "OPEN_LONG" not in h          # 内部代号不外露
+    assert "熬鹰资本" in h                 # 跟单对象必须显示
+    assert "账户1" in h and "账户2" in h and "已执行" in h and "风控拒绝" in h
+    assert "实盘" in h                    # 模式中文化（live → 实盘）
     assert h.count("#dc2626") >= 1  # 开多用红（A 股惯例）
 
 
@@ -108,9 +112,10 @@ def test_html_shows_beijing_time_and_contract_multiplier():
     sig.rule = "p2_long_buy"
     h = build_open_signal_html(sig, [], "paper")
     assert "106,609,000" in h and "张" in h
-    assert "北京时间 (UTC+8)" in h and "15:11:07" in h
+    assert "北京时间" in h and "15:11:07" in h
     assert "-3.262699 USDT" in h
-    assert "p2_long_buy" in h
+    assert "方向一致的开多成交" in h      # 判据已汉化
+    assert "p2_long_buy" not in h
 
 
 def test_contract_multiplier_only_known_numeric_prefix():

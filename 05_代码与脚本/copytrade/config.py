@@ -139,6 +139,8 @@ class HealthConfig:
 class Config:
     # 目标交易员
     leader_uid: str = "5075281354358777856"
+    # 交易员显示名：仅用于邮件展示（让收件人一眼看出跟的是谁）
+    leader_name: str = "熬鹰资本"
 
     # 数据源（2026-11-26 真实核验修正）
     # 关键：域名必须是 www.binance.com，不是 bapi.binance.com（后者整体 302 到首页）。
@@ -225,6 +227,7 @@ class Config:
         _load_dotenv(base / ".env")
         cfg = cls(
             leader_uid=_env("CT_LEADER_UID", "5075281354358777856"),
+            leader_name=_env("CT_LEADER_NAME", "熬鹰资本"),
             proxy=_env("CT_PROXY", ""),
             proxy_candidates=_env("CT_PROXY_CANDIDATES", "http://127.0.0.1:7890"),
             page_size=_int("CT_PAGE_SIZE", 100),

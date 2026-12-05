@@ -21,7 +21,10 @@ OPT-CATALYST-ALERT-001 衍生需求（2026-09-15）：
 from __future__ import annotations
 
 import json
+import fcntl
+import gzip
 import os
+import shutil
 import threading
 from datetime import datetime
 
@@ -33,6 +36,15 @@ _TRACE_BASE = os.environ.get(
     os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
                  "output", "catalyst_trace"),
 )
+
+# 保留策略（2026-12-05 磁盘写满事故）。
+# G6 通过行每天 ~130 万条 / ~440MB，单日文件 ~530MB，不清理会无限增长
+# （实测 48 天 = 18GB，把 79G 根分区吃到 100%，Postgres 建临时文件
+# 直接 DiskFull，连带 long_tail_screen_daily 等任务全部失败）。
+# 分两档：最近 N 天保持明文（追溯页要逐行读），更早的压缩为 .jsonl.gz，
+# 压缩比实测 15.5%（530MB → 82MB），再早的整份删除。
+TRACE_KEEP_DAYS = int(os.environ.get("CATALYST_TRACE_KEEP_DAYS", "7"))
+TRACE_ARCHIVE_DAYS = int(os.environ.get("CATALYST_TRACE_ARCHIVE_DAYS", "60"))
 
 # 每步「通过/被拦」计数（跨 run_* 函数汇总，main() 里 reset / summary）
 _STATS: dict[str, dict] = {}
@@ -57,6 +69,113 @@ def _trace_path() -> str:
     except Exception:
         pass
     return os.path.join(_TRACE_BASE, f"{day}.jsonl")
+
+
+def _parse_day(name: str):
+    """从 2026-12-04.jsonl / .jsonl.gz 取日期；不认识的文件返回 None。"""
+    base = name
+    if base.endswith(".jsonl.gz"):
+        base = base[: -len(".jsonl.gz")]
+    elif base.endswith(".jsonl"):
+        base = base[: -len(".jsonl")]
+    else:
+        return None
+    try:
+        return datetime.strptime(base, "%Y-%m-%d").date()
+    except ValueError:
+        return None
+
+
+def prune_trace_files(keep_days: int | None = None,
+                      archive_days: int | None = None,
+                      today=None) -> dict:
+    """按保留策略压缩/删除历史 trace 文件。幂等，可重复调用。
+
+    keep_days    以内：保持明文 .jsonl（追溯页直接读）
+    keep~archive 之间：压缩为 .jsonl.gz 后删原文件
+    archive_days 以外：整份删除
+
+    返回统计 dict，任何单个文件失败都不影响其余文件与主流程。
+
+    并发：用 .prune.lock 排他锁。守护进程每轮清理与手工跑清理撞在一起时，
+    两边会抢同一批文件（一边删完，另一边 FileNotFoundError），
+    2026-12-05 首次补跑就是这么产生 8 个错误的。抢不到锁直接返回空统计。
+    """
+    keep = TRACE_KEEP_DAYS if keep_days is None else int(keep_days)
+    archive = TRACE_ARCHIVE_DAYS if archive_days is None else int(archive_days)
+    today = today or datetime.now().date()
+
+    stats = {"compressed": 0, "deleted": 0, "freed_bytes": 0, "errors": 0,
+             "error_detail": [], "skipped_locked": False}
+
+    lock_fp = None
+    try:
+        lock_fp = open(os.path.join(_TRACE_BASE, ".prune.lock"), "w")
+        fcntl.flock(lock_fp, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except (BlockingIOError, OSError):
+        stats["skipped_locked"] = True
+        if lock_fp is not None:
+            lock_fp.close()
+        return stats
+    except Exception as ex:  # noqa: BLE001 — 目录不可写时不阻断主流程
+        stats["error_detail"].append({"file": _TRACE_BASE,
+                                      "error": f"{type(ex).__name__}: {ex}"})
+        return stats
+
+    try:
+        try:
+            names = os.listdir(_TRACE_BASE)
+        except Exception as ex:  # noqa: BLE001
+            stats["errors"] = 1
+            stats["error_detail"].append({"file": _TRACE_BASE,
+                                          "error": f"{type(ex).__name__}: {ex}"})
+            return stats
+
+        for name in names:
+            if name == ".prune.lock":
+                continue
+            day = _parse_day(name)
+            if day is None:
+                continue
+            path = os.path.join(_TRACE_BASE, name)
+            age = (today - day).days
+            try:
+                if age > archive:
+                    size = os.path.getsize(path)
+                    os.remove(path)
+                    stats["deleted"] += 1
+                    stats["freed_bytes"] += size
+                elif age > keep and name.endswith(".jsonl"):
+                    # 先写 .gz 再删原文件，避免中途失败丢数据。
+                    # 同名 .gz 已存在说明上一次跑到一半被打断：可能是半截文件，
+                    # 必须重压覆盖，不能因已存在就跳过（跳过=保住半截、丢掉明文）。
+                    gz_path = path + ".gz"
+                    partial = os.path.exists(gz_path)
+                    with open(path, "rb") as src, gzip.open(gz_path, "wb", compresslevel=6) as dst:
+                        shutil.copyfileobj(src, dst, length=4 * 1024 * 1024)
+                    # 压完必须能完整解压才允许删明文，否则宁可留下明文。
+                    with gzip.open(gz_path, "rb") as chk:
+                        while chk.read(4 * 1024 * 1024):
+                            pass
+                    size = os.path.getsize(path)
+                    os.remove(path)
+                    stats["compressed"] += 1
+                    stats["freed_bytes"] += max(0, size - os.path.getsize(gz_path))
+                    if partial:
+                        stats["recompressed"] = stats.get("recompressed", 0) + 1
+            except Exception as ex:  # noqa: BLE001 — 单个文件失败不影响其余
+                # 2026-12-05：原来只 stats["errors"] += 1，错误原因全丢，事故复盘时
+                # 只看到「8 个错误」却查不出是哪几个文件、为什么失败。必须留痕。
+                stats["errors"] += 1
+                stats["error_detail"].append({"file": name,
+                                              "error": f"{type(ex).__name__}: {ex}"})
+        return stats
+    finally:
+        try:
+            fcntl.flock(lock_fp, fcntl.LOCK_UN)
+        except Exception:  # noqa: BLE001
+            pass
+        lock_fp.close()
 
 
 def _safe_json(v):

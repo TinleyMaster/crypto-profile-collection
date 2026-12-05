@@ -61,6 +61,7 @@ from catalyst.notifier import send_fast_alerts_for_new_signals, send_major_event
 from catalyst.catalyst_trace import (  # noqa: E402
     reset as trace_reset,
     set_verbose as trace_set_verbose,
+    prune_trace_files as trace_prune,
 )
 
 
@@ -318,6 +319,20 @@ def main() -> int:
                 _alert_consecutive_failures(consecutive_failures, e)
         finally:
             running = False
+
+        # 追溯日志保留策略：每轮顺手清理（平时无文件可处理，开销≈一次 listdir）。
+        # 2026-12-05：trace 无人清理长到 18G 写满根分区，连带 PG temp 落盘失败。
+        try:
+            pruned = trace_prune()
+            if pruned.get("compressed") or pruned.get("deleted"):
+                print(f"[catalyst_fast_daemon] trace 清理：压缩 {pruned['compressed']} 个、"
+                      f"删除 {pruned['deleted']} 个，释放 {pruned['freed_bytes']/1048576:.0f}MB")
+            # 错误必须可见：只报个数字会让磁盘问题再次变成无头公案。
+            if pruned.get("errors"):
+                print(f"[catalyst_fast_daemon] ⚠ trace 清理失败 {pruned['errors']} 个: "
+                      f"{pruned.get('error_detail', [])[:3]}", file=sys.stderr)
+        except Exception as _e:
+            print(f"[catalyst_fast_daemon] trace 清理异常（不影响主流程）: {_e}", file=sys.stderr)
 
         # 固定节奏（扣除本轮耗时）
         elapsed = time.time() - start_ts

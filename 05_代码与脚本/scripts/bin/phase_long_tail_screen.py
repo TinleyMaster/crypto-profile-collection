@@ -21,6 +21,7 @@ import json
 import sys
 import time
 from datetime import date, datetime, timezone
+from zoneinfo import ZoneInfo
 
 sys.path.insert(0, str(__import__("pathlib").Path(__file__).resolve().parent.parent / "src"))
 
@@ -35,6 +36,10 @@ HOLDER_WEIGHT = 0.34
 SOCIAL_WEIGHT = 0.33
 MOMENTUM_WEIGHT = 0.33
 
+# 调度按 Asia/Shanghai 触发，但容器时区是 UTC：必须显式取本地日期，
+# 否则 06:37 CST 跑出来 screen_date 会落到前一天（实际已偏差一天）。
+CN_TZ = ZoneInfo("Asia/Shanghai")
+
 
 def _safe_float(v, default=0.0) -> float:
     try:
@@ -43,30 +48,58 @@ def _safe_float(v, default=0.0) -> float:
         return default
 
 
+def _opt_float(v):
+    """缺失/不可解析 → None。与 _safe_float 的区别：0 是有效值，缺失不是。
+
+    评分必须区分「真的是 0」和「这轴没数据」——旧代码用 default=0.0 把缺失
+    当 0 喂进公式，令缺失 top10 的资产拿到满额集中度得分（见 _score_holder）。
+    """
+    if v is None:
+        return None
+    try:
+        return float(v)
+    except (TypeError, ValueError):
+        return None
+
+
+def _today_cn() -> date:
+    return datetime.now(CN_TZ).date()
+
+
 def _clamp01(v: float) -> float:
     return max(0.0, min(100.0, v))
 
 
 def _score_holder(row: dict) -> float:
-    """holder 轴：集中度低 + 持有者增长 + 鲸鱼回补 → 高分。"""
-    t10 = _safe_float(row.get("top10_concentration"))
-    h7d = row.get("holder_change_7d")
-    h7d_pct = _safe_float(row.get("holder_change_7d_pct"))
-    whale7d = _safe_float(row.get("whale_balance_change_7d_pct"))
-    total = _safe_float(row.get("total_holders"))
+    """holder 轴：集中度低 + 持有者增长 + 鲸鱼回补 → 高分（满分 100）。
+
+    三处修正（2026-12-05，此前整轴失真）：
+      1) 缺失值不再当 0：旧代码 `_safe_float(None)` 恒返回 0.0，于是
+         `top10_concentration IS NULL`（4005 行里 1581 行）被算成
+         (100-0)*0.4=40 分满额集中度，`whale..._pct IS NULL` 恒定送 15 分。
+         结果是「越没数据分越高」，长尾榜被无数据资产挤占。
+      2) 持有者增长此前恒为 0：取的是 row["holder_change_7d_pct"]，而 SQL
+         从来没有 SELECT 这一列，该分量从未生效。改为用人数现算占比。
+      3) 缺失轴按 0 计（与模块 docstring「缺失轴计 0 不崩」一致）。
+    """
+    t10 = _opt_float(row.get("top10_concentration"))      # 0-100
+    total = _opt_float(row.get("total_holders"))
+    h7d = _opt_float(row.get("holder_change_7d"))          # 7 天人数变化（绝对值）
+    whale7d = _opt_float(row.get("whale_balance_change_7d_pct"))
 
     parts = []
-    # 集中度：t10 越低越好（0%=完美分散，100%=全部一人）
+    # 集中度：t10 越低越好（0%=完美分散，100%=全部一人），最多 40 分
     if t10 is not None:
-        parts.append(max(0, (100 - t10) * 0.4))
-    # 持有者增长：正增长 = 吸筹
-    if h7d is not None and total > 0:
-        parts.append(min(30, max(0, h7d_pct * 3)))
-    # 鲸鱼回补：whale 7d 转负暂停或正增长
+        parts.append(max(0.0, (100.0 - t10) * 0.4))
+    # 持有者增长：7 天人数增幅%，正增长 = 吸筹，最多 30 分
+    if h7d is not None and total is not None and total > 0:
+        h7d_pct = h7d / total * 100.0
+        parts.append(min(30.0, max(0.0, h7d_pct * 3.0)))
+    # 鲸鱼回补：负变化=回补加分，最多 30 分
     if whale7d is not None:
-        parts.append(min(30, max(0, -whale7d * 2 + 15)))
+        parts.append(min(30.0, max(0.0, -whale7d * 2.0 + 15.0)))
 
-    return _clamp01(sum(parts) if parts else 0)
+    return _clamp01(sum(parts))
 
 
 def _score_social(row: dict) -> float:
@@ -78,82 +111,111 @@ def _score_social(row: dict) -> float:
 
 
 def _score_momentum(row: dict) -> float:
-    """momentum 轴：24h change_24h 归一化到 0-100。"""
-    chg = _safe_float(row.get("change_24h"))
+    """momentum 轴：24h change_24h 归一化到 0-100。
+
+    缺失该轴计 0（模块文档约定）。旧代码 `_safe_float(None)` → 0.0，等于把
+    「没有行情」当成「横盘 0%」送 50 分，无数据资产反而中游偏上。
+    """
+    chg = _opt_float(row.get("change_24h"))
+    if chg is None:
+        return 0.0
     # -50% → 0, 0% → 50, +50% → 100（截断到 [-50, +50]）
-    return _clamp01((max(-50, min(50, chg)) + 50) / 100 * 100)
+    return _clamp01((max(-50.0, min(50.0, chg)) + 50.0) / 100.0 * 100.0)
 
 
 def screen_all(dry_run: bool = False, limit: int | None = None) -> dict:
     settings = get_settings(require_database=True)
-    today = date.today()
+    today = _today_cn()
 
     with get_connection(settings.database_url) as conn:
         with conn.cursor(row_factory=psycopg.rows.dict_row) as cur:
-            # ── 1. 拉全量有 holder 数据的资产（主集） ──
+            # 这些查询正常应在 1-5s 内完成。给一个明确的 work_mem 上限和
+            # statement_timeout：万一数据量异常，宁可超时也不要让 PG 往
+            # / 上写大临时文件（2026-12-05 DiskFull 的直接触发点）。
+            cur.execute("SET work_mem = '8MB'")
+            cur.execute("SET statement_timeout = '600000'")
+
+            # ── 1. 主集：最新 holder 快照日、有 holder 数据的资产 ──
+            cur.execute("SELECT MAX(snapshot_date) AS d FROM biz.onchain_holder_snapshot")
+            latest_holder_date = cur.fetchone()["d"]
+            if latest_holder_date is None:
+                return {"ok": True, "count": 0, "dry_run": dry_run,
+                        "reason": "biz.onchain_holder_snapshot 无数据"}
+
             cur.execute("""
                 SELECT DISTINCT hs.asset_id
                 FROM biz.onchain_holder_snapshot hs
-                WHERE hs.snapshot_date = (
-                    SELECT MAX(snapshot_date) FROM biz.onchain_holder_snapshot
-                )
-            """)
+                WHERE hs.snapshot_date = %s
+                ORDER BY hs.asset_id
+            """, (latest_holder_date,))
             asset_ids = [r["asset_id"] for r in cur.fetchall()]
 
             if limit:
                 asset_ids = asset_ids[:limit]
 
             if not asset_ids:
-                return {"ok": True, "count": 0, "dry_run": dry_run}
+                return {"ok": True, "count": 0, "dry_run": dry_run,
+                        "reason": f"{latest_holder_date} 无 holder 快照"}
 
             # ── 2. 批量拉取三源数据 ──
-            placeholders = ",".join(["%s"] * len(asset_ids))
+            # 用数组绑定而不是拼 3000+ 个 %s：旧写法给 momentum 传了 6000 个
+            # 参数，解析开销大且容易碰到协议/计划器上限。
 
-            # holder 数据
-            cur.execute(f"""
-                SELECT hs.asset_id, a.canonical_symbol AS symbol, ac.chain,
+            # holder 数据。同资产同日可能是多链多合约（实测 655 个资产有 2-5 行），
+            # 旧代码 dict 覆盖成「最后一行」，结果取决于返回顺序（不稳定）。
+            # 这里显式选一行：优先有集中度数据的、持有人多的、最新的。
+            cur.execute("""
+                SELECT DISTINCT ON (hs.asset_id)
+                       hs.asset_id,
+                       COALESCE(a.canonical_symbol, '') AS symbol,
+                       -- chain 取 holder 行自己的链：同一资产在多链都有快照，而
+                       -- core.asset_contract.is_primary 一行多链都标了 true（实测 ETH
+                       -- 有 6 条 primary），取 primary 会把 arbitrum 的快照标成 avalanche。
+                       hs.chain,
                        hs.top10_concentration, hs.total_holders,
                        hs.holder_change_7d, hs.holder_change_30d,
                        hs.whale_balance_change_7d_pct, hs.whale_balance_change_30d_pct,
                        hs.exchange_wallet_pct
                 FROM biz.onchain_holder_snapshot hs
                 JOIN core.asset a ON a.asset_id = hs.asset_id
-                LEFT JOIN core.asset_contract ac
-                  ON ac.asset_id = a.asset_id AND ac.is_primary = true
-                WHERE hs.asset_id IN ({placeholders})
-                  AND hs.snapshot_date = (
-                      SELECT MAX(snapshot_date) FROM biz.onchain_holder_snapshot
-                  )
-            """, tuple(asset_ids))
+                WHERE hs.asset_id = ANY(%s)
+                  AND hs.snapshot_date = %s
+                ORDER BY hs.asset_id,
+                         (hs.top10_concentration IS NULL),
+                         hs.total_holders DESC NULLS LAST,
+                         hs.snapshot_id DESC
+            """, (asset_ids, latest_holder_date))
             holder_rows = {r["asset_id"]: r for r in cur.fetchall()}
 
             # social 数据
-            cur.execute(f"""
-                SELECT asset_id, score, dex_boost_score
+            cur.execute("""
+                SELECT DISTINCT ON (asset_id) asset_id, score, dex_boost_score
                 FROM biz.asset_social_heat
-                WHERE asset_id IN ({placeholders})
-            """, tuple(asset_ids))
+                WHERE asset_id = ANY(%s)
+                ORDER BY asset_id, updated_at DESC NULLS LAST
+            """, (asset_ids,))
             social_rows = {r["asset_id"]: r for r in cur.fetchall()}
 
-            # momentum 数据（最新日 change_24h）
-            cur.execute(f"""
-                SELECT asset_id, change_24h
+            # momentum 数据：每资产各自最新日（旧写法取「全市场最新日」，
+            # 当天没行情的资产会被整条丢掉，且对视图做全量聚合）。
+            cur.execute("""
+                SELECT DISTINCT ON (asset_id) asset_id, change_24h, market_date
                 FROM biz.v_asset_market_daily_primary
-                WHERE asset_id IN ({placeholders})
-                  AND market_date = (
-                      SELECT MAX(market_date) FROM biz.v_asset_market_daily_primary
-                      WHERE asset_id IN ({placeholders})
-                  )
-            """, tuple(asset_ids) + tuple(asset_ids))
+                WHERE asset_id = ANY(%s)
+                ORDER BY asset_id, market_date DESC
+            """, (asset_ids,))
             momentum_rows = {r["asset_id"]: r for r in cur.fetchall()}
 
-            # MVRV bonus（仅 15 币）
+            # MVRV bonus（仅少数有 CM 链上数据的币）。
+            # 旧写法不带 asset 过滤，对整张 percentile 视图做窗口+排序；
+            # 限定到候选集后仍走全表扫描但排序量极小。
             cur.execute("""
                 SELECT DISTINCT ON (asset_id) asset_id, mvrv_pct_full
                 FROM biz.cm_onchain_percentile_full
                 WHERE mvrv_pct_full IS NOT NULL
+                  AND asset_id = ANY(%s)
                 ORDER BY asset_id, metric_date DESC
-            """)
+            """, (asset_ids,))
             mvrv_rows = {r["asset_id"]: r for r in cur.fetchall()}
 
             # ── 3. 逐资产评分 ──
@@ -183,10 +245,18 @@ def screen_all(dry_run: bool = False, limit: int | None = None) -> dict:
                         mvrv_bonus = 10
                 composite = _clamp01(composite + mvrv_bonus)
 
+                # 记录每轴是否真有数据：让下游能区分「0 分」与「无数据」
+                missing_axes = [name for name, present in (
+                    ("holder", bool(holder)),
+                    ("social", bool(social)),
+                    ("momentum", bool(momentum)),
+                ) if not present]
+
                 signals = {
                     "holder": {"t10": holder.get("top10_concentration"), "h7d": holder.get("holder_change_7d"), "whale7d": holder.get("whale_balance_change_7d_pct")},
                     "social": {"score": social.get("score"), "dex_boost": social.get("dex_boost_score")},
-                    "momentum": {"change_24h": momentum.get("change_24h")},
+                    "momentum": {"change_24h": momentum.get("change_24h"), "asof": str(momentum.get("market_date") or "")},
+                    "missing_axes": missing_axes,
                 }
 
                 results.append({
@@ -229,6 +299,15 @@ def screen_all(dry_run: bool = False, limit: int | None = None) -> dict:
                              holder_score, social_score, momentum_score,
                              composite_lowfi, mvrv_bonus, signals_json)
                         VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s::jsonb)
+                        ON CONFLICT (asset_id, screen_date) DO UPDATE SET
+                            symbol = EXCLUDED.symbol,
+                            chain = EXCLUDED.chain,
+                            holder_score = EXCLUDED.holder_score,
+                            social_score = EXCLUDED.social_score,
+                            momentum_score = EXCLUDED.momentum_score,
+                            composite_lowfi = EXCLUDED.composite_lowfi,
+                            mvrv_bonus = EXCLUDED.mvrv_bonus,
+                            signals_json = EXCLUDED.signals_json
                     """, (
                         r["asset_id"], r["symbol"], r["chain"], today,
                         r["holder_score"], r["social_score"], r["momentum_score"],
@@ -237,7 +316,7 @@ def screen_all(dry_run: bool = False, limit: int | None = None) -> dict:
                     ))
                     inserted += 1
                 conn.commit()
-                print(f"[OK] 写入 {inserted} 条到 biz.long_tail_screen")
+                print(f"[OK] 写入 {inserted} 条到 biz.long_tail_screen（{today}）")
             else:
                 print(f"[DRY-RUN] 预览 {len(results)} 条，未写库")
 

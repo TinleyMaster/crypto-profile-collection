@@ -5445,6 +5445,10 @@ OI_CVD_RETENTION_DAYS = 90
 # 1h **不再设保留期**（不入档 = 永不清理）：它是回测的最长参考周期，原先的 730 天
 # 会把「全周期 2023~2026」回测窗口裁到近 2 年（详见设计方案 §10.5.5）。
 KLINE_RETENTION_DAYS = {"5m": 90, "15m": 180}
+# sys.task_log 是工作台任务输出日志（task_manager.py 逐行写入），原先零清理、永久增长。
+# 2026-12-05 实测 298 万行 / 560MB，其中 60 天以上 150 万行且无回读价值。
+# 取 60 天：足够复盘近两个月任务，又不让日志表无限膨胀。
+TASK_LOG_RETENTION_DAYS = 60
 
 
 def task_prune_scan_data(retention_days: int = LIQ_RETENTION_DAYS) -> dict:
@@ -5483,10 +5487,19 @@ def task_prune_scan_data(retention_days: int = LIQ_RETENTION_DAYS) -> dict:
                     (iv, int(days)))
                 kline_deleted += cur.rowcount
             stats["asset_klines"] = kline_deleted
+
+            # sys.task_log：按 created_at 删（该列 2026-12-05 补了
+            # idx_task_log_created_at，DELETE 不会退化成全表扫描）。
+            cur.execute(
+                "DELETE FROM sys.task_log "
+                "WHERE created_at < NOW() - make_interval(days => (%s)::int)",
+                (int(TASK_LOG_RETENTION_DAYS),))
+            stats["task_log"] = cur.rowcount
         conn.commit()
     return {"retention_days": int(retention_days),
             "oi_cvd_retention_days": int(OI_CVD_RETENTION_DAYS),
             "kline_retention_days": dict(KLINE_RETENTION_DAYS),
+            "task_log_retention_days": int(TASK_LOG_RETENTION_DAYS),
             **stats}
 
 

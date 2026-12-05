@@ -233,8 +233,8 @@ def test_digest_html_human_readable_with_units_and_lag():
     assert "加仓做空" in body and "空头持仓上卖出 = 加仓做空" in body
     # 用户要求：邮件不用英文——内部代号一律不展示
     assert "ADD_SHORT" not in body and "p2_short_sell" not in body and "ant1" not in body
-    # 数量单位与金额对照：交易员 870.32 张 vs 我方 0.13 张
-    assert "870.32 张" in body and "0.13 张" in body and "USDT/张" in body
+    # 数量单位与金额对照：交易员 870.32 张 vs 我方 0.131122 张（小数不被四舍五入成 0）
+    assert "870.32 张" in body and "0.131122 张" in body and "USDT/张" in body
     assert f"{870.32 * 114.9:,.2f} USDT" in body and "15.07 USDT" in body
     # paper 必须最显眼
     assert "没有下真实单" in body

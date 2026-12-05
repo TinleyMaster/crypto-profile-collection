@@ -130,13 +130,32 @@ def _rule_zh(rule: Any) -> str:
     return _RULE_ZH.get(str(rule), str(rule))
 
 
+def _fmt_qty(qty: float) -> str:
+    """数量自适应精度：小数量不能被四舍五入成 0。
+
+    旧实现统一用 .2f，我方跟随量 0.0022 张会显示成「0.00 张」，
+    看起来像没下单，比不显示更误导。
+    """
+    q = float(qty or 0)
+    a = abs(q)
+    if a >= 1000:
+        return f"{q:,.2f}"
+    if a >= 1:
+        return f"{q:,.4f}".rstrip("0").rstrip(".")
+    if a >= 0.001:
+        return f"{q:.6f}".rstrip("0").rstrip(".")
+    if a > 0:
+        return f"{q:.8f}".rstrip("0").rstrip(".")
+    return "0"
+
+
 def _qty_with_unit(qty: float, symbol: str) -> str:
     """张数 + 基础币换算；数量单位必须写清，否则 870.32 与 0.13 无法对照。"""
     mult = _contract_multiplier(symbol)
     base = re.sub(r"USDT$", "", symbol.upper())
     if mult > 1:
-        return f"{qty:,.2f} 张 ≈ {qty * mult:,.0f} {base}"
-    return f"{qty:,.2f} 张"
+        return f"{_fmt_qty(qty)} 张 ≈ {qty * mult:,.0f} {base}"
+    return f"{_fmt_qty(qty)} 张"
 
 
 def _mode_banner(mode: str) -> str:

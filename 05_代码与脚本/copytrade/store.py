@@ -192,6 +192,28 @@ class Store:
             row = c.execute("SELECT MAX(order_time) AS t FROM raw_order").fetchone()
             return int(row["t"]) if row and row["t"] is not None else None
 
+    def iter_symbol_orders(self, symbol: str) -> list[dict[str, Any]]:
+        """单品种全部原始成交（按时间升序），用于邮件里的仓位历史重建。
+
+        只读，供渲染层做「开仓→平仓」轮次还原；不做任何决策判断。
+        """
+        out: list[dict[str, Any]] = []
+        with self._lock, self._db() as c:
+            for row in c.execute(
+                "SELECT order_time,payload FROM raw_order WHERE symbol=? ORDER BY order_time",
+                (symbol,),
+            ):
+                d = json.loads(row["payload"])
+                out.append({
+                    "order_time": int(row["order_time"] or 0),
+                    "side": str(d.get("side") or "").upper(),
+                    "position_side": str(d.get("positionSide") or "").upper(),
+                    "qty": float(d.get("executedQty") or 0),
+                    "price": float(d.get("avgPrice") or 0),
+                    "pnl": float(d.get("totalPnl") or 0),
+                })
+        return out
+
     # ---------- raw_position ----------
     def insert_raw_position(self, position_id: str, payload: dict[str, Any]) -> bool:
         with self._lock, self._db() as c:

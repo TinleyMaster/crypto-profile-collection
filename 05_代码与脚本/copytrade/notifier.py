@@ -21,6 +21,7 @@ import os
 import re
 import sys
 from dataclasses import dataclass, field
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable
 
@@ -227,9 +228,158 @@ def _lag_hint(order_time_ms: Any, window_end: float) -> str:
     return ""
 
 
+def _reconstruct_rounds(orders: list[dict[str, Any]] | None) -> list[dict[str, Any]]:
+    """把单品种原始成交还原成「一轮完整持仓」列表（只读展示，不改决策）。
+
+    合约对冲模式下 LONG / SHORT 是独立仓位：买入+多 = 开多，卖出+多 = 平多，
+    卖出+空 = 开空，买入+空 = 平空。一轮从净仓 0 → 开仓积累 → 净仓回到 0。
+    净仓未归零的（还在持仓）保留为未平仓轮次。
+    """
+    rounds: list[dict[str, Any]] = []
+    cur: dict[str, Any] | None = None
+    for o in orders or []:
+        ps = str(o.get("position_side") or "").upper()
+        side = str(o.get("side") or "").upper()
+        if ps not in ("LONG", "SHORT"):
+            continue
+        is_open = (side == "BUY") == (ps == "LONG")
+        if cur is None or cur["position_side"] != ps:
+            if cur is not None and cur["opens"]:
+                rounds.append(cur)
+            cur = {"position_side": ps, "opens": [], "closes": [],
+                   "net": 0.0, "pnl": 0.0,
+                   "start": o.get("order_time", 0), "end": o.get("order_time", 0)}
+        cur["end"] = o.get("order_time", cur["end"])
+        if is_open:
+            cur["opens"].append(o)
+            cur["net"] += float(o.get("qty") or 0)
+        else:
+            cur["closes"].append(o)
+            cur["net"] -= float(o.get("qty") or 0)
+            cur["pnl"] += float(o.get("pnl") or 0)
+        if abs(cur["net"]) < 1e-8 and cur["opens"]:
+            rounds.append(cur)
+            cur = None
+    if cur is not None and cur["opens"]:
+        rounds.append(cur)
+    return rounds
+
+
+def _wavg(items: list[dict[str, Any]]) -> tuple[float, float]:
+    """加权均价 + 总量；空列表返回 (0, 0)。"""
+    q = sum(float(i.get("qty") or 0) for i in items)
+    if q <= 0:
+        return 0.0, 0.0
+    v = sum(float(i.get("qty") or 0) * float(i.get("price") or 0) for i in items)
+    return v / q, q
+
+
+def _holds_text(ms: float) -> str:
+    """持仓时长：40 分钟 / 2.3 小时 / 3.1 天。"""
+    try:
+        mins = float(ms) / 60000.0
+    except (TypeError, ValueError):
+        return ""
+    if mins < 1:
+        return "1 分钟内"
+    if mins < 90:
+        return f"{mins:.0f} 分钟"
+    hours = mins / 60.0
+    if hours < 36:
+        return f"{hours:.1f} 小时"
+    return f"{hours / 24.0:.1f} 天"
+
+
+def _rounds_html(orders: list[dict[str, Any]] | None, symbol: str,
+                 cur_order_time: Any = None, max_rounds: int = 3) -> str:
+    """该品种仓位历史（币安 App 时间线口径）：标出本单所在轮次。
+
+    用户要求「再加上此单的仓位历史」——单看一笔开仓看不出后来赚了还是亏了，
+    只有把同品种的完整轮次摆出来，才能判断这笔跟单值不值得跟。
+    只展示最近 max_rounds 轮，避免邮件过长。
+    """
+    rounds = _reconstruct_rounds(orders)
+    if not rounds:
+        return ""
+    e = html.escape
+    bj = timezone(timedelta(hours=8))
+
+    def ts(ms: Any) -> str:
+        try:
+            return datetime.fromtimestamp(float(ms) / 1000, tz=timezone.utc) \
+                .astimezone(bj).strftime("%m-%d %H:%M")
+        except (TypeError, ValueError, OSError, OverflowError):
+            return "—"
+
+    cur_ts = None
+    try:
+        cur_ts = float(cur_order_time)
+    except (TypeError, ValueError):
+        pass
+
+    sel = rounds[-max_rounds:]
+    total = len(rounds)
+    head_note = (f"最近 {len(sel)} 轮（共 {total} 轮）" if total > len(sel)
+                 else f"共 {total} 轮")
+
+    cards: list[str] = []
+    # 信号时间戳与原始成交时间可能有几百毫秒偏差，直接比较区间会漏掉本单
+    tol = 120000.0
+    for idx, r in enumerate(sel):
+        is_cur = (cur_ts is not None and
+                  r["start"] - tol <= cur_ts <= r["end"] + tol)
+        long_side = r["position_side"] == "LONG"
+        dir_zh = "做多" if long_side else "做空"
+        dir_color = "#dc2626" if long_side else "#16a34a"
+        open_qty = sum(float(o.get("qty") or 0) for o in r["opens"])
+        open_px, _ = _wavg(r["opens"])
+        close_qty = sum(float(o.get("qty") or 0) for o in r["closes"])
+        close_px, _ = _wavg(r["closes"])
+        closed = abs(r["net"]) < 1e-8 and bool(r["closes"])
+        pnl = r["pnl"]
+        pnl_color = "#dc2626" if pnl > 0 else ("#16a34a" if pnl < 0 else "#6b7280")
+        pnl_text = f"{pnl:+,.2f} USDT" if abs(pnl) > 1e-12 else "—（未平仓）"
+
+        border = "#f59e0b" if is_cur else "#e5e7eb"
+        bg = "#fffbeb" if is_cur else "#fff"
+        badge = ("<span style='background:#f59e0b;color:#fff;font-size:11px;"
+                 "padding:1px 6px;border-radius:9px;margin-left:6px'>本单</span>"
+                 if is_cur else "")
+
+        close_line = (f"平仓 {_fmt_qty(close_qty)} 张 @ {close_px:,.4f}"
+                      if closed else "<b style='color:#b45309'>持仓中</b>（尚未平仓）")
+        cards.append(
+            f"<div style='border:1px solid {border};border-radius:7px;padding:9px 12px;"
+            f"margin:7px 0;background:{bg}'>"
+            f"<div style='font-size:13px;font-weight:bold;color:{dir_color}'>"
+            f"{e(dir_zh)}{badge}"
+            f"<span style='color:#6b7280;font-weight:normal;font-size:12px;margin-left:8px'>"
+            f"{e(ts(r['start']))} 开仓"
+            + (f" → {e(ts(r['end']))} 平仓 · 持仓 {e(_holds_text(r['end'] - r['start']))}"
+               if closed else "")
+            + "</span></div>"
+            "<div style='font-size:12px;color:#374151;line-height:1.85;margin-top:4px'>"
+            f"开仓 {_fmt_qty(open_qty)} 张 @ {open_px:,.4f}<br>"
+            f"{close_line}<br>"
+            f"对方盈亏 <b style='color:{pnl_color}'>{e(pnl_text)}</b>"
+            "</div></div>"
+        )
+
+    return (
+        "<div style='margin-top:18px;padding-top:12px;border-top:2px solid #e5e7eb'>"
+        "<div style='font-size:14px;font-weight:bold;margin-bottom:2px'>"
+        f"📊 {e(str(symbol))} 仓位历史</div>"
+        f"<div style='font-size:11px;color:#6b7280;margin-bottom:6px'>{e(head_note)}；"
+        "每轮 = 从建仓到清仓的完整过程，盈亏为对方实际结果。</div>"
+        + "".join(cards) +
+        "</div>"
+    )
+
+
 def build_open_signal_html(sig: Any, outcomes: list[AccountOutcome],
                            mode: str, note: str = "",
-                           leader_name: str = "") -> str:
+                           leader_name: str = "",
+                           orders: list[dict[str, Any]] | None = None) -> str:
     """构建开仓信号提醒 HTML（所有外部字段转义，防注入/破版）。"""
     e = html.escape
     side = "开多" if getattr(sig, "direction", 0) > 0 else "开空"
@@ -314,6 +464,7 @@ def build_open_signal_html(sig: Any, outcomes: list[AccountOutcome],
         </tr>
         {''.join(rows)}
       </table>
+      {_rounds_html(orders, str(getattr(sig, "symbol", "")), getattr(sig, "order_time", None))}
       {f'<p style="color:#b45309">{e(note)}</p>' if note else ''}
       <p style="color:#888;font-size:12px">本邮件仅提醒，不影响交易执行；同一笔成交只通知一次。</p>
     </div>
@@ -322,7 +473,8 @@ def build_open_signal_html(sig: Any, outcomes: list[AccountOutcome],
 
 def build_action_digest_html(symbol: str, events: list[OpenSignalEvent],
                              mode: str, window_start: float, window_sec: int,
-                             note: str = "", leader_name: str = "") -> str:
+                             note: str = "", leader_name: str = "",
+                             orders: list[dict[str, Any]] | None = None) -> str:
     """构建「同品种 N 分钟汇总」HTML（2026-12-03 可读性重做）。
 
     用户反馈「完全看不懂」，根因不是排版而是口径缺失：
@@ -426,6 +578,7 @@ def build_action_digest_html(symbol: str, events: list[OpenSignalEvent],
       <p style="font-size:15px;line-height:1.7"><b>{n} 笔操作</b>：{e(summary)}。
         每笔列出成交时间、价格、数量单位和我方跟随结果。</p>
       {''.join(cards)}
+      {_rounds_html(orders, e_symbol, events[0].signal.order_time if events else None)}
       <p style="color:#888;font-size:12px;margin-top:14px;border-top:1px solid #eee;padding-top:10px;line-height:1.8">
         邮件汇总窗口：{e(window_text)}。<b>这是发信窗口，不是成交时间</b>；逐笔成交时间见上方卡片。<br>
         本邮件仅提醒，不影响交易执行；同一品种同一时段只发一封。{e(note) if note else ''}</p>
@@ -462,7 +615,8 @@ class OpenSignalNotifier:
             subject = (f"[跟单][{mode_tag}] {getattr(sig, 'symbol', '')} "
                        f"{_action_zh(getattr(sig, 'action', ''))}（{side}）")
             body = build_open_signal_html(sig, event.outcomes, self.cfg.mode, note,
-                                          leader_name=getattr(self.cfg, "leader_name", ""))
+                                          leader_name=getattr(self.cfg, "leader_name", ""),
+                                          orders=self._symbol_orders(getattr(sig, "symbol", "")))
             ok, info = notifier.send(subject, body, from_name="跟单开仓提醒", to=to)
             self.store.mark_notified(key, "open_signal",
                                      "sent" if ok else "failed", info)
@@ -476,6 +630,19 @@ class OpenSignalNotifier:
             except Exception:  # noqa: BLE001
                 pass
             return False
+
+    def _symbol_orders(self, symbol: str) -> list[dict[str, Any]]:
+        """取单品种历史成交给邮件展示；任何失败都返回空，绝不影响发信/交易。"""
+        if not symbol:
+            return []
+        fn = getattr(self.store, "iter_symbol_orders", None)
+        if fn is None:
+            return []
+        try:
+            return fn(symbol)
+        except Exception as ex:  # noqa: BLE001
+            self.log(f"⚠ [邮件] 仓位历史查询失败 {symbol}: {type(ex).__name__}")
+            return []
 
     def send_digest(self, symbol: str, events: list[OpenSignalEvent],
                     window_start: float, window_sec: int) -> bool:
@@ -499,7 +666,8 @@ class OpenSignalNotifier:
             subject = f"[跟单][{mode_tag}] {symbol} 操作汇总 {len(events)} 笔"
             body = build_action_digest_html(symbol, events, self.cfg.mode,
                                             window_start, window_sec,
-                                            leader_name=getattr(self.cfg, "leader_name", ""))
+                                            leader_name=getattr(self.cfg, "leader_name", ""),
+                                            orders=self._symbol_orders(symbol))
             ok, info = notifier.send(subject, body, from_name="跟单操作汇总", to=to)
             self.store.mark_notified(key, "action_digest",
                                      "sent" if ok else "failed", info)

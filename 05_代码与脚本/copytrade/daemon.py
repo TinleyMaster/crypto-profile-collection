@@ -36,6 +36,12 @@ def make_logger(quiet: bool = False):
     return log
 
 
+# 资金低于此值时打低资金告警（100U 测试档会命中，1000U 推荐档静默）。
+# 依据：274 笔真实回放中，100U 下 115 笔被 MIN_NOTIONAL 拒、53 笔减仓无仓可平；
+# 1000U 是满跟随率拐点（见 04_架构与代码方案/分析_熬鹰仓位管理…_2026-12-07.md）。
+LOW_CAPITAL_WARN_UNDER = 1000.0
+
+
 def mirror_status(net_qty: float) -> str:
     """镜像仓位状态：净持仓归零即已平仓。
 
@@ -97,6 +103,26 @@ class CopyTradeDaemon:
         # 窗口按 CT_EMAIL_DIGEST_WINDOW_SEC（默认300s）切片；跨轮累积到窗口关闭
         # 或下次轮次发现过期窗口时发出，确保"交易员停手后"残留事件也能落地。
         self._digest_buf: dict[tuple[str, int], list[OpenSignalEvent]] = {}
+        # 低资金告警（2026-12-07）：100U 测试档下大量小额信号被 MIN_NOTIONAL 拒，
+        # 减仓信号又因「无持仓可平」被跳过——这是预期行为，不是 bug。
+        # 不显式告知，用户会误判「有信号没执行 = 系统坏了」。只在启动时提示一次，
+        # 并落 meta 供服务端 SELECT 查证（不因每轮刷屏）。
+        self._warn_low_capital()
+
+    def _warn_low_capital(self) -> None:
+        """资金 < 推荐档时打一条明确告警 + 落 meta；推荐档及以上静默。"""
+        threshold = LOW_CAPITAL_WARN_UNDER
+        low = {name: cap for name, cap in self.account_capital.items() if cap < threshold}
+        if not low:
+            return
+        detail = "; ".join(f"{n}={c:.0f}U" for n, c in low.items())
+        self.log(f"⚠ [低资金] {detail} < 推荐 {threshold:.0f}U："
+                 f"小额信号会被 MIN_NOTIONAL({self.cfg.risk.min_notional_floor:.1f}U) 拒绝、"
+                 f"部分减仓因无持仓跳过——这是预期行为，非故障。跑顺后可调高资金。")
+        try:
+            self.store.set_meta("low_capital_warning", detail)
+        except Exception:  # noqa: BLE001 — 告警落库失败绝不阻断启动
+            self.log("⚠ [低资金] 告警写入 meta 失败（不影响交易）")
 
     def _startup_catchup(self) -> None:
         """进程启动后补回停机期间漏采的成交（停机漏采修复，事件驱动非持续）。
@@ -238,7 +264,11 @@ class CopyTradeDaemon:
                 self.log(f"  交易员 AUM = {aum:.2f}")
 
         order = results.get("order")
-        stats = {"fetched": 0, "signal": 0, "ready": 0, "approved": 0, "executed": 0, "hold": 0}
+        # 诊断计数（2026-12-07）：把「为什么不跟」显式暴露，低资金档尤其关键——
+        # skipped_micro=被 MIN_NOTIONAL 拒的微单，no_position=无持仓可平的减仓，
+        # 二者都是预期行为，不是 bug。用户可在 --once 输出里直接看到。
+        stats = {"fetched": 0, "signal": 0, "ready": 0, "approved": 0, "executed": 0,
+                 "hold": 0, "skipped_micro": 0, "no_position": 0}
 
         # 冷启动：只把全量历史成交落库建立基线（不生成执行信号、不下单），
         # 然后从落库数据重建镜像仓位，标记 bootstrap_done。下一轮起才进入正常增量。
@@ -360,6 +390,8 @@ class CopyTradeDaemon:
                         ).fetchone()
                     dec.signal_id = int(sid["id"]) if sid else None
                     if not dec.approved:
+                        if dec.reject_code == "MIN_NOTIONAL":
+                            stats["skipped_micro"] += 1
                         self.log(f"  ✗ 拒单 [{acct}] {sig.symbol} {sig.action}: {dec.reason}")
                         continue
 
@@ -371,6 +403,7 @@ class CopyTradeDaemon:
                         available = self._my_position(sig.symbol, sig.position_side,
                                                       pos_direction, acct)
                         if available <= 1e-9:
+                            stats["no_position"] += 1
                             self.log(f"  ✗ 拒单 [{acct}] {sig.symbol} {sig.action}: 该账户无持仓，跳过减仓")
                             continue
                         if dec.qty > available + 1e-9:

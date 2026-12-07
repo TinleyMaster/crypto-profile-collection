@@ -84,7 +84,10 @@ class RiskGates:
     max_single_notional_ratio: float = 0.10   # 单笔 ≤ 分配资金 10%
     max_total_exposure_ratio: float = 0.60    # 总敞口 ≤ 分配资金 60%
     max_symbol_concentration: float = 0.30    # 单品种 ≤ 30%
-    max_leverage: float = 3.0                 # 杠杆上限（C3 降级跟随）
+    # 杠杆上限：当前不生效——交易员杠杆字段未接入决策层，实际固定 1x
+    # （见 decision.py 的 lev=1.0）。此值保留仅为将来接真实杠杆时备用，
+    # 现在调它不会改变任何下单行为，勿误以为能「放大跟随」。
+    max_leverage: float = 3.0
     reconcile_tolerance: float = 0.05         # 对账偏差 > 5% 告警+暂停新单
     leader_idle_alert_hours: float = 24.0     # 交易员停摆告警（非故障）
     # MIN_NOTIONAL 保守下限（USDT）：币安 U 本位多数合约为 5 USDT。

@@ -34,12 +34,18 @@ class Decision:
 
 class DecisionEngine:
     def __init__(self, cfg: Config, leader_aum: float | None = None,
-                 allocated_capital: float | None = None):
+                 allocated_capital: float | None = None,
+                 follow_leverage: float | None = None):
         self.cfg = cfg
         self.leader_aum = leader_aum  # 来自 position-history/detail；None 时无法用 B2，降级拒单
         self.gates = cfg.risk
         # 多账户：每账户用各自分配资金做 B2 映射；None 时回退全局（单账户兼容）
         self.capital = allocated_capital if allocated_capital is not None else cfg.allocated_capital
+        # 【2026-12-08】杠杆放大跟随：名义 = 资金 × B2权重 × 倍数。
+        # 硬上限 CT_MAX_LEVERAGE，防止误配 99x 爆仓。显式传参优先（测试/多账户）。
+        raw_lev = follow_leverage if follow_leverage is not None else getattr(
+            cfg, "follow_leverage", 1.0)
+        self.follow_leverage = max(1.0, min(float(raw_lev), float(self.gates.max_leverage)))
 
     def decide(self, sig: FollowSignal, current_exposure: float, symbol_exposure: float,
                kill_switch: bool = False, reconciliation_bad: bool = False) -> Decision:
@@ -66,9 +72,14 @@ class DecisionEngine:
         #    会造成巨量平仓单（我方仓位远小于对方）。
         if not self.leader_aum or self.leader_aum <= 0:
             return Decision(False, sig, reason="缺少交易员 AUM，B2 比例映射无法计算 → 拒单")
+        # 【2026-12-08】杠杆放大跟随：名义放大 = 资金 × 权重 × 倍数。
+        # 保证金占用 = 名义/倍数 = 资金×权重（不变），所以杠杆本身不放大本金风险；
+        # 但名义绝对值放大 = 盈亏绝对额放大，必须配合止损。
+        lev = self.follow_leverage
+        eff_capital = self.capital * lev
         leader_notional = sig.qty * sig.price
         weight = leader_notional / self.leader_aum
-        target_notional = self.capital * weight
+        target_notional = eff_capital * weight
         mapped_qty = target_notional / sig.price if sig.price > 0 else 0.0
 
         if sig.action.startswith("CLOSE") or sig.action.startswith("REDUCE"):
@@ -76,12 +87,13 @@ class DecisionEngine:
             # 但数量必须按 B2 同比例映射，且不得超过我方镜像持仓（execution 层再 clamp）
             if mapped_qty <= 0:
                 return Decision(False, sig, reason="减仓映射数量 ≤ 0（价格为 0？）")
-            return Decision(True, sig, qty=mapped_qty, leverage=1.0, notional=target_notional,
-                            reason=f"减仓/平仓直通（按 B2 映射 {sig.qty}→{mapped_qty:.6f}，不受开仓闸限制）")
+            return Decision(True, sig, qty=mapped_qty, leverage=lev, notional=target_notional,
+                            reason=(f"减仓/平仓直通（按 B2 映射 {sig.qty}→{mapped_qty:.6f}，"
+                                    f"含 {lev}x 放大，不受开仓闸限制）"))
 
 
-        # 2. 单笔上限
-        cap_single = self.capital * self.gates.max_single_notional_ratio
+        # 2. 单笔上限（基数用放大后资金，与名义口径一致，否则放大的名义必被截尾）
+        cap_single = eff_capital * self.gates.max_single_notional_ratio
         if target_notional > cap_single:
             target_notional = cap_single
             reason_note = f"单笔超限截尾至 {cap_single:.2f}"
@@ -89,7 +101,7 @@ class DecisionEngine:
             reason_note = ""
 
         # 3. 总敞口上限
-        cap_total = self.capital * self.gates.max_total_exposure_ratio
+        cap_total = eff_capital * self.gates.max_total_exposure_ratio
         if current_exposure + target_notional > cap_total:
             room = max(0.0, cap_total - current_exposure)
             if room <= 0:
@@ -98,7 +110,7 @@ class DecisionEngine:
             reason_note += f"；总敞口截尾至 {room:.2f}"
 
         # 4. 单品种集中度
-        cap_symbol = self.capital * self.gates.max_symbol_concentration
+        cap_symbol = eff_capital * self.gates.max_symbol_concentration
         if symbol_exposure + target_notional > cap_symbol:
             room = max(0.0, cap_symbol - symbol_exposure)
             if room <= 0:
@@ -125,13 +137,13 @@ class DecisionEngine:
                 reject_code="MIN_NOTIONAL",
             )
 
-        # 5. 杠杆：交易员杠杆字段未接入（FollowSignal 无 leverage、成交流水也无），
-        #    因此固定 1x——这是安全的保守值，不是「跟随降级」的结果。
-        #    旧代码 `float(sig.direction and 1 or 1)` 恒为 1 却写成「杠杆降级至 1x」，
-        #    加上 CT_MAX_LEVERAGE=3.0 从无调用点，让人误以为跟了 3x 或做了降级。
-        #    2026-12-07 显式化：行为不变（仍 1x），但 reason 讲清真相，消除配置误导。
-        lev = 1.0
-        lev_note = "杠杆固定1x（交易员杠杆未接入，CT_MAX_LEVERAGE 暂不生效）"
+        # 5. 杠杆【2026-12-08 用户拍板改为生效】：名义放大倍数即真实交易所杠杆。
+        #    保证金占用 = 名义/倍数 = 资金×权重（未放大），故本金风险不因杠杆放大；
+        #    但名义/盈亏绝对额同步放大，必须配合 stop_loss_pct 价格止损。
+        #    执行层 _set_leverage 若设置失败会 fail-closed 拒单（防止带 1x 保证金下 3x 名义）。
+        lev_note = (f"杠杆放大 {lev}x（名义 {target_notional:.2f}U / 保证金 "
+                    f"{target_notional/lev:.2f}U）" if lev > 1.0
+                    else "杠杆固定 1x（未放大，默认保守）")
 
         qty = target_notional / sig.price if sig.price > 0 else 0
         if qty <= 0:

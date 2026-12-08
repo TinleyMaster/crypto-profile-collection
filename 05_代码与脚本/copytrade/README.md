@@ -120,7 +120,12 @@ CT_ACCOUNT_2_CAPITAL=1000
 ```
 
 - **完全隔离**：每账户独立资金映射（B2 用各自 `CAPITAL`）、独立敞口/持仓、独立 `client_order_id`（含账户名）、独立 `follow_signal`（dedup_key 带账户前缀）。A 账户的仓位绝不会被 B 账户占用。
-- **复用系统开仓客户端**：live 模式用 `scripts/src/crypto_research/clients/binance_futures.py::BinanceFuturesClient`（HMAC 签名+时间校准+LOT_SIZE 精度+双开检测），不另造轮子、不挂额外止损止盈（跟单镜像交易员仓位，交易员平仓才平）。
+- **复用系统开仓客户端**：live 模式用 `scripts/src/crypto_research/clients/binance_futures.py::BinanceFuturesClient`（HMAC 签名+时间校准+LOT_SIZE 精度+双开检测），不另造轮子。
+- **【2026-12-08 用户拍板，推翻原「不挂止损」设计】杠杆放大 + 价格止损**：
+  - `CT_FOLLOW_LEVERAGE=3`（默认 1）：名义 = 资金 × B2权重 × 倍数，保证金占用不变、但名义/盈亏放大 3 倍。实测 100U 档 MIN_NOTIONAL 拒单 113→62、可执行 159→210 笔。上限受 `CT_MAX_LEVERAGE=3` 硬约束。
+  - `CT_STOP_LOSS_PCT=0.08`（默认 8%，0=关闭）：每轮扫我方持仓，浮亏达阈值自动生成 `CLOSE_*` reduceOnly 平仓单（不再等交易员平仓）。幂等按持仓去重，加仓后可重新触发。
+  - **安全联动**：放大名义后若 `set_leverage` 失败会 fail-closed 拒单（防止 1x 保证金下 3x 名义爆仓）；币安 -4028「已是该杠杆」视为成功。
+  - 代价：止损平仓后我方已空仓，交易员随后再减仓会被「无持仓可平」跳过——属预期，非故障。
 - **凭证安全**：`.env` 已被根 `.gitignore` 覆盖，绝不入库、程序不输出密钥；日志/DB 只显示账户名。
 - **启用实盘**：先 paper 验证无误后，把 `CT_MODE=paper` 改为 `CT_MODE=live`。启用前须自行确认 ①凭证权限（只开合约、不开提现）②策略期望收益 ③资金规模。AI 不代开实盘、不测连接。
 

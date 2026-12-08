@@ -4,8 +4,10 @@
   - 默认 paper，绝不因配置缺失静默转 live
   - live 必须 CT_MODE=live 且凭证齐全（Config.validate 已校验）
   - clientOrderId 幂等键含账户名，双账户不冲突
-  - 不挂额外止损止盈：跟单是镜像交易员仓位，交易员平仓我们才平，
-    额外挂 SL/TP 会偏离镜像语义（与策略开仓 open_position 不同）
+  - 【2026-12-08 用户拍板】交易所侧不挂 SL/TP 单（避免偏离市价单路径）；
+    价格止损由 daemon 每轮扫描持仓、浮亏达阈值时主动发 reduceOnly 平仓单实现（stoploss.py）。
+  - 杠杆放大 fail-closed：CT_FOLLOW_LEVERAGE>1 时名义按倍数放大，
+    若 set_leverage 失败必须拒单，否则 1x 保证金下 3x 名义 → 爆仓。
 
 关键：不另造轮子——直接复用
   scripts/src/crypto_research/clients/binance_futures.py::BinanceFuturesClient
@@ -190,16 +192,32 @@ class LiveExecutor(BaseExecutor):
             self.client = BinanceFuturesClient(acct.api_key, acct.api_secret)
         self._leverage_set: set[str] = set()
 
-    def _set_leverage(self, symbol: str, leverage: int) -> None:
-        """每品种只设一次杠杆（降级后的值，≤ CT_MAX_LEVERAGE）。"""
+    def _set_leverage(self, symbol: str, leverage: int) -> bool:
+        """每品种只设一次杠杆，返回是否成功。
+
+        【2026-12-08 P0】fail-closed：名义按杠杆放大后，若杠杆没真正设上
+        （停在 1x）就下单，保证金占用会是预期的 N 倍 → 爆仓风险。
+        故设置失败必须拒单，绝不能像旧版只记日志放行。
+        币安 -4028「No need to change leverage」= 已是目标杠杆，视为成功。
+        """
+        leverage = int(leverage)
         if symbol in self._leverage_set:
-            return
+            return True
         try:
-            self.client.set_leverage(symbol, int(leverage))
+            self.client.set_leverage(symbol, leverage)
             self._leverage_set.add(symbol)
             self.log(f"[LIVE/{self.account}] 设置 {symbol} 杠杆 {leverage}x")
-        except Exception as e:  # noqa: BLE001 已设置过/接口不支持不阻断
-            self.log(f"[LIVE/{self.account}] 设置杠杆失败 {symbol}: {type(e).__name__}: {str(e)[:80]}")
+            return True
+        except Exception as e:  # noqa: BLE001
+            msg = str(e)
+            # 币安重复设置同一杠杆返回 -4028，属"已达目标"，不是失败
+            if "-4028" in msg or "No need to change" in msg.lower():
+                self._leverage_set.add(symbol)
+                self.log(f"[LIVE/{self.account}] {symbol} 杠杆已是 {leverage}x（-4028，跳过）")
+                return True
+            self.log(f"[LIVE/{self.account}] ✗ 设置杠杆失败 {symbol}: "
+                     f"{type(e).__name__}: {msg[:80]}（fail-closed，拒单）")
+            return False
 
     def execute(self, dec: Decision) -> ExecResult:
         cid = self.client_order_id(dec)
@@ -221,7 +239,19 @@ class LiveExecutor(BaseExecutor):
                 return ExecResult(False, cid, "rejected_symbol_not_listed", reason=why)
 
             params = build_order_params(dec, cid)
-            self._set_leverage(symbol, int(dec.leverage or 1))
+            # 【2026-12-08 P0】fail-closed：名义已按杠杆放大，杠杆必须设成功才能下单。
+            # 否则订单以 1x 保证金占用下出 N 倍名义 → 保证金瞬间变 N 倍 → 爆仓。
+            if not self._set_leverage(symbol, int(dec.leverage or 1)):
+                self.log(f"[LIVE/{self.account}] ✗ 拒单 {symbol} {dec.signal.action}: "
+                         f"杠杆设置失败（{dec.leverage}x），不放行放大名义订单")
+                self.store.insert_exec_order({
+                    "client_order_id": cid, "account": self.account,
+                    "signal_id": dec.signal_id,
+                    "status": "rejected_leverage_setup_failed",
+                    "filled_qty": 0, "avg_price": None,
+                })
+                return ExecResult(False, cid, "rejected_leverage_setup_failed",
+                                  reason="杠杆设置失败，拒绝放大名义订单（fail-closed）")
             # direction 是成交方向（+1 BUY / -1 SELL）；平多=SELL、平空=BUY，直接用
             side = "BUY" if dec.signal.direction > 0 else "SELL"
             pos_side = params.get("positionSide")  # LONG/SHORT 或 None(BOTH)

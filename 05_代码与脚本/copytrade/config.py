@@ -175,6 +175,16 @@ class Config:
     allocated_capital: float = 1000.0
     # D5 部署位置由用户定，代码只提供入口
 
+    # 【2026-12-08 用户拍板】杠杆放大跟随倍数：名义 = 资金 × B2权重 × 本倍数。
+    # 目的：100U 测试档下小额信号（3~4U）越过 MIN_NOTIONAL(5U) 门槛，避免拒单。
+    # 保证金占用 = 名义 / 本倍数 = 未放大的基础映射 → 杠杆本身不放大保证金风险。
+    # 但名义放大 = 盈亏绝对额放大，故必须配合 stop_loss_pct 使用。
+    # 默认 1.0 保持旧行为；实际生效值被 CT_MAX_LEVERAGE 硬上限 clamp。
+    follow_leverage: float = 1.0
+    # 【2026-12-08 用户拍板】价格止损：浮亏达此比例自动生成 reduceOnly 平仓信号。
+    # 0.0/负数 = 关闭。默认 0.08（8%）。推翻原 README「不挂止损」设计——用户明确要求。
+    stop_loss_pct: float = 0.08
+
     # 模式开关：paper 默认，live 必须显式开启且凭证齐全
     mode: str = "paper"  # paper | live
     api_key: str = ""       # 单账户回退（无 CT_ACCOUNT_N_* 时）
@@ -240,6 +250,8 @@ class Config:
             catchup_enabled=_bool("CT_CATCHUP_ENABLED", True),
             catchup_max_pages=_int("CT_CATCHUP_MAX_PAGES", 20),
             allocated_capital=_float("CT_ALLOCATED_CAPITAL", 1000.0),
+            follow_leverage=_float("CT_FOLLOW_LEVERAGE", 1.0),
+            stop_loss_pct=_float("CT_STOP_LOSS_PCT", 0.08),
             mode=_env("CT_MODE", "paper").lower(),
             api_key=_env("CT_API_KEY", ""),
             api_secret=_env("CT_API_SECRET", ""),
@@ -269,6 +281,8 @@ class Config:
                     raise ValueError(f"账户 {a.name} allocated_capital 必须 > 0")
         if self.risk.max_leverage <= 0:
             raise ValueError("CT_MAX_LEVERAGE 必须 > 0")
+        if self.follow_leverage < 0:
+            raise ValueError("CT_FOLLOW_LEVERAGE 不能为负")
         if self.risk.min_notional_floor < 0:
             raise ValueError("CT_MIN_NOTIONAL_FLOOR 不能为负")
 

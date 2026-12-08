@@ -21,11 +21,14 @@ from typing import Any
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from config import Config  # noqa: E402
-from decision import DecisionEngine  # noqa: E402
+from decision import Decision, DecisionEngine  # noqa: E402
 from executor import build_account_executors, build_executor  # noqa: E402
 from notifier import AccountOutcome, OpenSignalEvent, OpenSignalNotifier  # noqa: E402
 from source import BinanceCopySource, ReplaySource  # noqa: E402
-from state_machine import PositionStateMachine, SignalStatus  # noqa: E402
+from state_machine import (  # noqa: E402
+    Confidence, FollowSignal, PositionStateMachine, SignalStatus,
+)
+from stoploss import Position, StopLossGuard  # noqa: E402
 from store import Store  # noqa: E402
 
 
@@ -103,6 +106,12 @@ class CopyTradeDaemon:
         # 窗口按 CT_EMAIL_DIGEST_WINDOW_SEC（默认300s）切片；跨轮累积到窗口关闭
         # 或下次轮次发现过期窗口时发出，确保"交易员停手后"残留事件也能落地。
         self._digest_buf: dict[tuple[str, int], list[OpenSignalEvent]] = {}
+        # 【2026-12-08 用户拍板】价格止损：每账户独立 guard（幂等按持仓去重）。
+        # stop_loss_pct<=0 表示关闭，guard 内部 scan 会直接跳过。
+        self.stop_loss_guards: dict[str, StopLossGuard] = {
+            name: StopLossGuard(float(getattr(cfg, "stop_loss_pct", 0.0)), self.log)
+            for name in self.account_names
+        }
         # 低资金告警（2026-12-07）：100U 测试档下大量小额信号被 MIN_NOTIONAL 拒，
         # 减仓信号又因「无持仓可平」被跳过——这是预期行为，不是 bug。
         # 不显式告知，用户会误判「有信号没执行 = 系统坏了」。只在启动时提示一次，
@@ -427,6 +436,18 @@ class CopyTradeDaemon:
                     else:
                         self.log(f"  ✗ 执行失败 [{acct}] {sig.symbol}: {res.reason}")
 
+        # 【2026-12-08】价格止损：成交处理完后扫描各账户持仓。
+        # 放在对账/镜像落库之前，让本轮止损平仓直接进入镜像快照。
+        # 异常隔离：止损模块出任何错都不能打断跟单主循环。
+        try:
+            n_sl = self._check_stop_loss(results)
+            stats["stop_loss"] = n_sl
+            if n_sl:
+                self.log(f"🛑 本轮触发 {n_sl} 笔价格止损平仓")
+        except Exception as ex:  # noqa: BLE001
+            stats["stop_loss"] = 0
+            self.log(f"✗ [止损] 扫描异常（不影响跟单）: {type(ex).__name__}: {str(ex)[:160]}")
+
         # 每日 A2 对账（position-history 校准镜像）
         today = time.strftime("%Y-%m-%d", time.gmtime())
         pos = results.get("position")
@@ -547,6 +568,128 @@ class CopyTradeDaemon:
                 qty = -qty
             net += qty
         return max(0.0, net)
+
+    def _positions_with_cost(self, account: str) -> list[Position]:
+        """查该账户当前持仓及加权成本（供价格止损用）。
+
+        与 _my_position 同源（exec_order + follow_signal），但额外取 avg_price
+        做数量加权平均。只返回净持仓 >0 的方向，已平仓的不参与止损判断。
+        """
+        with self.store._db() as c:
+            rows = c.execute(
+                "SELECT e.filled_qty, e.avg_price, f.action, f.symbol "
+                "FROM exec_order e LEFT JOIN follow_signal f ON e.signal_id=f.id "
+                "WHERE e.status IN ('paper_filled','live_submitted') AND e.account=?",
+                (account,),
+            ).fetchall()
+        buckets: dict[tuple[str, str], list[tuple[float, float]]] = {}
+        for r in rows:
+            act = (r["action"] or "")
+            sym = r["symbol"]
+            qty = float(r["filled_qty"] or 0)
+            if qty <= 0 or not sym:
+                continue
+            if act.endswith("_LONG"):
+                side = "LONG"
+            elif act.endswith("_SHORT"):
+                side = "SHORT"
+            else:
+                continue
+            signed = -qty if act.startswith(("CLOSE", "REDUCE")) else qty
+            buckets.setdefault((sym, side), []).append((signed, float(r["avg_price"] or 0)))
+
+        out: list[Position] = []
+        for (sym, side), lots in buckets.items():
+            net = sum(q for q, _ in lots)
+            if net <= 1e-9:
+                continue
+            # 成本按开仓量加权；平仓单（负量）不参与均价，保留原开仓成本口径
+            opens = [(q, p) for q, p in lots if q > 0 and p > 0]
+            entry = (sum(q * p for q, p in opens) / sum(q for q, _ in opens)) if opens else 0.0
+            out.append(Position(sym, side, net, entry))
+        return out
+
+    def _stop_loss_price(self, account: str, symbol: str,
+                         order_rows: list[dict[str, Any]] | None = None) -> float | None:
+        """当前价：live 用交易所公开行情，paper 用本轮最新成交价近似。
+
+        live 取价失败不 fallback 到陈旧成交价——那会用旧价做止损判断，
+        可能错过真实亏损；返回 None 让 guard 跳过，下轮再试。
+        """
+        ex = self.executors.get(account)
+        client = getattr(ex, "client", None)
+        getter = getattr(client, "get_price", None)
+        if callable(getter):
+            try:
+                p = float(getter(symbol))
+                return p if p > 0 else None
+            except Exception as ex_err:  # noqa: BLE001
+                self.log(f"[止损] live 取价失败 {symbol}: {type(ex_err).__name__}，本轮跳过")
+                return None
+        # paper：无实时行情，用本轮成交行里该品种最新价（按 orderTime 取最大）
+        best: float | None = None
+        best_ts = -1
+        for r in (order_rows or []):
+            if r.get("symbol") != symbol:
+                continue
+            ts = int(r.get("orderTime") or 0)
+            p = float(r.get("price") or 0)
+            if p > 0 and ts >= best_ts:
+                best, best_ts = p, ts
+        return best
+
+    def _check_stop_loss(self, results: dict[str, Any]) -> int:
+        """每轮扫描各账户持仓，触发的止损自动 reduceOnly 平仓。返回平仓笔数。"""
+        order_rows = []
+        order_res = results.get("order")
+        if order_res and getattr(order_res, "rows", None):
+            order_rows = order_res.rows
+        fired = 0
+        for acct in self.account_names:
+            guard = self.stop_loss_guards.get(acct)
+            if guard is None or guard.threshold_pct <= 0:
+                continue
+            positions = self._positions_with_cost(acct)
+            if not positions:
+                continue
+
+            def price_getter(sym: str, _a: str = acct) -> float | None:
+                return self._stop_loss_price(_a, sym, order_rows)
+
+            events = guard.scan(positions, price_getter)
+            for ev in events:
+                # 用实际持仓量直接构造平仓决策，不再走 B2 映射（否则数量被缩小平不掉）
+                action = f"CLOSE_{ev.side}"
+                close_sig = FollowSignal(
+                    symbol=ev.symbol, position_side=ev.side, action=action,
+                    qty=ev.qty, direction=(1 if ev.side == "LONG" else -1),
+                    price=ev.current_price, order_time=int(time.time() * 1000),
+                    confidence=Confidence.HIGH, status=SignalStatus.READY,
+                    reason=ev.reason, rule="stop_loss",
+                    dedup_key=f"stoploss:{acct}:{ev.symbol}:{ev.side}:{int(time.time())}",
+                )
+                self.store.insert_signal({
+                    "dedup_key": close_sig.dedup_key, "account": acct,
+                    "order_time": close_sig.order_time, "symbol": ev.symbol,
+                    "action": action, "target_notional": ev.qty * ev.current_price,
+                    "confidence": "high", "status": "approved", "reason": ev.reason,
+                })
+                with self.store._db() as c:
+                    sid = c.execute("SELECT id FROM follow_signal WHERE dedup_key=?",
+                                    (close_sig.dedup_key,)).fetchone()
+                dec = Decision(True, close_sig, qty=ev.qty, leverage=1.0,
+                               notional=ev.qty * ev.current_price, reason=ev.reason,
+                               signal_id=int(sid["id"]) if sid else None)
+                res = self.executors[acct].execute(dec)
+                if res.ok:
+                    fired += 1
+                    self.log(f"🛑 [止损执行] [{acct}] {ev.symbol} {ev.side} "
+                             f"qty={ev.qty:.6f} @ {ev.current_price:.8g} 已发平仓单")
+                else:
+                    self.log(f"✗ [止损执行失败] [{acct}] {ev.symbol} {ev.side}: {res.reason}")
+        if fired:
+            self.store.set_meta("last_stop_loss_at", time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()))
+        return fired
 
     def _exposure(self, symbol: str, account: str | None = None) -> tuple[float, float]:
         """从该账户已批准信号估算敞口（双账户隔离）。

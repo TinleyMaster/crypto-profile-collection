@@ -4,8 +4,10 @@
   - 默认 paper，绝不因配置缺失静默转 live
   - live 必须 CT_MODE=live 且凭证齐全（Config.validate 已校验）
   - clientOrderId 幂等键含账户名，双账户不冲突
-  - 【2026-12-08 用户拍板】交易所侧不挂 SL/TP 单（避免偏离市价单路径）；
-    价格止损由 daemon 每轮扫描持仓、浮亏达阈值时主动发 reduceOnly 平仓单实现（stoploss.py）。
+  - 【2026-12-08 用户拍板】live 开/加仓后，在**交易所侧**挂 STOP_MARKET
+    （closePosition=true）做保护：进程崩溃/断网时仓位仍由币安执行止损。
+    进程内止损（stoploss.py，每 15 秒扫一遍）保留为第二道。
+    触发价 = 成本 × (1∓CT_STOP_LOSS_PCT)，与进程内止损同口径。
   - 杠杆放大 fail-closed：CT_FOLLOW_LEVERAGE>1 时名义按倍数放大，
     若 set_leverage 失败必须拒单，否则 1x 保证金下 3x 名义 → 爆仓。
 
@@ -24,6 +26,7 @@ from typing import Any, Callable
 
 from config import AccountConfig, Config
 from decision import Decision
+import protective
 
 # 复用系统已有开仓客户端（经多个实盘事故修复的成熟实现）
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts" / "src"))
@@ -220,6 +223,123 @@ class LiveExecutor(BaseExecutor):
                      f"{type(e).__name__}: {msg[:80]}（fail-closed，拒单）")
             return False
 
+    def _cancel_protective(self, symbol: str, position_side: str) -> bool:
+        """撤掉该方向已有的保护性止损单。
+
+        用 clientAlgoId 幂等撤单：不存在（-2011/-2013）视为已撤，返回 True。
+        其他错误返回 False——调用方据此决定是否继续挂新单（旧单还在，仍有保护）。
+        """
+        cid = protective.client_algo_id(self.account, symbol, position_side)
+        try:
+            self.client.cancel_algo_order(client_algo_id=cid)
+            self.log(f"[LIVE/{self.account}] 已撤保护止损 {symbol} {position_side}")
+            return True
+        except Exception as e:  # noqa: BLE001
+            msg = str(e)
+            if any(k in msg for k in ("-2011", "-2013", "Unknown order", "unknown order")):
+                return True
+            self.log(f"[LIVE/{self.account}] ⚠ 撤保护止损失败 {symbol} {position_side}: "
+                     f"{type(e).__name__}: {msg[:100]}")
+            return False
+
+    def _sync_protective_stop(self, symbol: str, position_side: str) -> bool:
+        """按交易所真实持仓挂/刷新保护性止损（STOP_MARKET + closePosition）。
+
+        为什么必须查真实持仓而不信 dec.qty：加仓后成本变了，止损触发价必须跟着变；
+        closePosition=true 由交易所按「触发时的实际持仓」全平，天然适配加减仓，
+        所以数量不用我们管，只需要触发价正确。
+
+        返回是否处于「有保护」状态（无持仓时撤掉即算成功）。
+        """
+        try:
+            risk = self.client.get_position_risk(symbol)
+        except Exception as e:  # noqa: BLE001 查不到就不动，下轮自愈
+            self.log(f"[LIVE/{self.account}] ⚠ 查持仓失败，保护止损本轮跳过 {symbol}: "
+                     f"{type(e).__name__}")
+            return False
+
+        amt = 0.0
+        entry = 0.0
+        for p in risk:
+            if p.get("symbol") != symbol:
+                continue
+            ps = str(p.get("positionSide") or "").upper()
+            # 单向模式 positionSide 返回 BOTH，不能按 LONG/SHORT 过滤掉
+            if position_side in ("LONG", "SHORT") and ps not in ("", "BOTH", position_side):
+                continue
+            a = float(p.get("positionAmt") or 0)
+            if abs(a) > 1e-12:
+                amt, entry = abs(a), float(p.get("entryPrice") or 0)
+                break
+
+        if amt <= 0 or entry <= 0:
+            self._cancel_protective(symbol, position_side)
+            return True
+
+        pct = float(getattr(self.cfg, "stop_loss_pct", 0) or 0)
+        if pct <= 0:
+            self.log(f"[LIVE/{self.account}] 止损已关闭（stop_loss_pct<=0），不挂保护单")
+            return True
+
+        trig = protective.trigger_price(entry, position_side, pct)
+        try:
+            cur = float(self.client.get_price(symbol))
+        except Exception:  # noqa: BLE001 取不到现价就不判断越位，照常挂
+            cur = None
+        if cur is not None and protective.would_trigger_immediately(trig, cur, position_side):
+            # 已越过止损位：挂单会被 -2021 拒，交给进程内止损立即平仓
+            self.log(f"[LIVE/{self.account}] ⚠ {symbol} {position_side} 现价 {cur:.8g} "
+                     f"已越过止损 {trig:.8g}，不挂单（进程内止损将立即平仓）")
+            return False
+
+        # 先撤旧再挂新：同一 clientAlgoId 重复挂会 -4130 冲突。
+        # 撤失败且旧单可能仍在 → 不挂新（保留旧的保护，避免两边都没有）。
+        if not self._cancel_protective(symbol, position_side):
+            self.log(f"[LIVE/{self.account}] ⚠ 旧止损未确认撤掉，本轮不挂新单 "
+                     f"{symbol} {position_side}（沿用旧保护）")
+            return False
+
+        mode = self.client.get_position_mode()
+        algo_id = None
+        last_err: Exception | None = None
+        # 挂失败重试一次：旧单已撤，此刻无交易所侧保护，不能只试一次就放弃
+        for attempt in (1, 2):
+            try:
+                r = self.client.place_algo_order(
+                    symbol=symbol,
+                    side=protective.close_side(position_side),
+                    order_type="STOP_MARKET",
+                    close_position=True,
+                    stop_price=trig,
+                    position_side=position_side if mode == "dual" else None,
+                    new_client_order_id=protective.client_algo_id(
+                        self.account, symbol, position_side),
+                )
+                algo_id = r.get("algoId")
+                last_err = None
+                break
+            except Exception as e:  # noqa: BLE001
+                last_err = e
+                if attempt == 1:
+                    self.log(f"[LIVE/{self.account}] 挂保护止损失败，立即重试一次 "
+                             f"{symbol} {position_side}: {type(e).__name__}")
+                    time.sleep(0.5)
+
+        if last_err is None:
+            self.log(f"[LIVE/{self.account}] 🛡 保护止损已挂 {symbol} {position_side} "
+                     f"触发 {trig:.8g}（成本 {entry:.8g} {pct*100:.1f}%）algoId={algo_id}")
+            return True
+
+        # 挂单失败必须响亮记录：仓位此刻无交易所侧保护，只能靠进程内止损
+        self.log(f"[LIVE/{self.account}] ✗✗ 挂保护止损失败（已重试）{symbol} {position_side} "
+                 f"触发 {trig:.8g}: {type(last_err).__name__}: {str(last_err)[:140]}"
+                 f"（仓位暂时只靠进程内止损，下轮会重试）")
+        return False
+
+    def cancel_protective(self, symbol: str, position_side: str) -> bool:
+        """对外入口：清仓后撤保护单（daemon 止损平仓后调用）。"""
+        return self._cancel_protective(symbol, position_side)
+
     def execute(self, dec: Decision) -> ExecResult:
         cid = self.client_order_id(dec)
         try:
@@ -283,7 +403,6 @@ class LiveExecutor(BaseExecutor):
                          f"{symbol} {dec.signal.action}: {why}")
 
             # ✅ 走系统已有的 place_order：自动 LOT_SIZE 精度规整 + 双开模式检测
-            # 不挂 SL/TP：跟单镜像交易员仓位，交易员平仓我们才平
             order = self.client.place_order(
                 symbol=symbol, side=side, order_type="MARKET",
                 quantity=dec.qty, position_side=pos_side,
@@ -309,6 +428,22 @@ class LiveExecutor(BaseExecutor):
             })
             self.log(f"[LIVE/{self.account}] 提交 {symbol} {side} qty={filled_qty:.6f} "
                      f"@ {avg_price} reduceOnly={bool(params.get('reduceOnly'))}")
+
+            # 🛡 交易所侧保护止损：按真实持仓重新同步（开/加仓刷新触发价，
+            # 清仓则撤单）。失败只告警不回头改订单——订单已成交，
+            # 这里再报失败也挽不回，下一轮 sweep 会自愈。
+            # 方向取自 action 后缀（OPEN_LONG/CLOSE_SHORT…），这是全库统一口径；
+            # 不能用 position_side（单向模式常为空），也不能用成交方向（平仓时相反）。
+            act = (dec.signal.action or "").upper()
+            ps_for_sl = "LONG" if act.endswith("_LONG") else (
+                "SHORT" if act.endswith("_SHORT") else "")
+            if ps_for_sl:
+                try:
+                    self._sync_protective_stop(symbol, ps_for_sl)
+                except Exception as sl_err:  # noqa: BLE001 保护单异常不得影响下单结果
+                    self.log(f"[LIVE/{self.account}] ⚠ 保护止损同步异常 {symbol}: "
+                             f"{type(sl_err).__name__}: {str(sl_err)[:120]}")
+
             return ExecResult(True, cid, "live_submitted", filled_qty, avg_price, oid,
                               "live 已提交")
         except Exception as e:  # noqa: BLE001

@@ -21,6 +21,7 @@ from typing import Any
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from config import Config  # noqa: E402
+from config import _int  # noqa: E402  # 仅用于巡检间隔环境变量
 from decision import Decision, DecisionEngine  # noqa: E402
 from executor import build_account_executors, build_executor  # noqa: E402
 from notifier import AccountOutcome, OpenSignalEvent, OpenSignalNotifier  # noqa: E402
@@ -94,6 +95,9 @@ class CopyTradeDaemon:
         self.kill_switch = False
         self.last_reconcile_day = ""
         self.round_no = 0
+        # 保护单巡检节流：上次运行时间 / 最小间隔（秒）
+        self.last_protective_sweep = 0.0
+        self.protective_sweep_sec = float(_int("CT_PROTECTIVE_SWEEP_SEC", 60))
         # 冷启动标志：meta 表 bootstrap_done。回放模式是离线验证，跳过回填阶段。
         self.bootstrapped = (cfg.replay_mode or self.store.get_meta("bootstrap_done") == "1") \
             and not cfg.force_bootstrap
@@ -450,6 +454,16 @@ class CopyTradeDaemon:
             stats["stop_loss"] = 0
             self.log(f"✗ [止损] 扫描异常（不影响跟单）: {type(ex).__name__}: {str(ex)[:160]}")
 
+        # 【2026-12-08】保护单巡检：保证 live 下每个真实仓位都有交易所侧止损。
+        # 处理「挂单当时失败」「停机期间已存在仓位」「手工开仓」三类漏挂。
+        # 节流在函数内部（默认 60 秒一次），异常一律不影响主循环。
+        try:
+            n_sweep = self._sweep_protective_stops()
+            if n_sweep:
+                stats["protective_sweep"] = n_sweep
+        except Exception as ex:  # noqa: BLE001
+            self.log(f"✗ [保护单巡检] 异常（不影响跟单）: {type(ex).__name__}: {str(ex)[:160]}")
+
         # 每日 A2 对账（position-history 校准镜像）
         today = time.strftime("%Y-%m-%d", time.gmtime())
         pos = results.get("position")
@@ -703,6 +717,64 @@ class CopyTradeDaemon:
                 best, best_ts = p, ts
         return best
 
+    def _sweep_protective_stops(self) -> int:
+        """定期校验各账户真实持仓的交易所侧保护单，缺失则补挂。真自愈。
+
+        为什么必须有这一轮：executor 只在本程序自己下单成功后才挂保护单。
+        以下情况都会漏挂，且不会自己好：
+          - 挂单当时网络/接口报错（代码里重试一次仍失败）
+          - 程序停机期间仓位已在交易所存在（重启后没人给他挂）
+          - 手工在交易所开了仓
+        所以对账要用**交易所真实持仓**，而不是我们自己的 exec_order。
+
+        限频：至少间隔 protective_sweep_sec 秒跑一次（默认 60）。
+        每账户每品种每方向一个 API 调用，间隔太短会打爆权重。
+        返回本轮新挂/刷新的保护单数量。
+        """
+        if not self.cfg.is_live:
+            return 0  # paper 无真实仓位，不炒作
+        now = time.time()
+        if now - self.last_protective_sweep < self.protective_sweep_sec:
+            return 0
+        self.last_protective_sweep = now
+
+        fixed = 0
+        for acct in self.account_names:
+            ex = self.executors.get(acct)
+            syncer = getattr(ex, "_sync_protective_stop", None)
+            client = getattr(ex, "client", None)
+            if not callable(syncer) or client is None:
+                continue
+            try:
+                risk = client.get_position_risk()  # 不带 symbol = 全部持仓
+            except Exception as e:  # noqa: BLE001 查不到就下轮再试
+                self.log(f"⚠ [保护单巡检] {acct} 查持仓失败: {type(e).__name__}")
+                continue
+            seen: set[str] = set()
+            for p in risk or []:
+                sym = str(p.get("symbol") or "")
+                if not sym or sym in seen:
+                    continue
+                amt = abs(float(p.get("positionAmt") or 0))
+                if amt <= 1e-12:
+                    continue
+                ps = str(p.get("positionSide") or "").upper()
+                # 单向模式返回 BOTH，需用 positionAmt 符号判方向
+                if ps in ("LONG", "SHORT"):
+                    side = ps
+                else:
+                    side = "LONG" if float(p.get("positionAmt") or 0) > 0 else "SHORT"
+                seen.add(sym)
+                try:
+                    if syncer(sym, side):
+                        fixed += 1
+                except Exception as e:  # noqa: BLE001 单个品种失败不影响其他
+                    self.log(f"⚠ [保护单巡检] {acct} {sym} {side} 失败: "
+                             f"{type(e).__name__}: {str(e)[:100]}")
+        if fixed:
+            self.log(f"🛡 [保护单巡检] 本轮新增/刷新 {fixed} 张交易所侧止损")
+        return fixed
+
     def _check_stop_loss(self, results: dict[str, Any]) -> int:
         """每轮扫描各账户持仓，触发的止损自动 reduceOnly 平仓。返回平仓笔数。"""
         order_rows = []
@@ -750,6 +822,15 @@ class CopyTradeDaemon:
                     fired += 1
                     self.log(f"🛑 [止损执行] [{acct}] {ev.symbol} {ev.side} "
                              f"qty={ev.qty:.6f} @ {ev.current_price:.8g} 已发平仓单")
+                    # 进程内止损已把仓平掉，交易所侧那张保护单必须跟着撤，
+                    # 否则残留一张 closePosition 单会在下次开仓时立刻误触发。
+                    canceller = getattr(self.executors[acct], "cancel_protective", None)
+                    if callable(canceller):
+                        try:
+                            canceller(ev.symbol, ev.side)
+                        except Exception as ce:  # noqa: BLE001 撤单失败不影响主流程
+                            self.log(f"⚠ [止损] 撤保护单失败 [{acct}] {ev.symbol}: "
+                                     f"{type(ce).__name__}")
                 else:
                     self.log(f"✗ [止损执行失败] [{acct}] {ev.symbol} {ev.side}: {res.reason}")
         if fired:
@@ -803,7 +884,16 @@ class CopyTradeDaemon:
                 break
             except Exception as e:  # noqa: BLE001
                 self.log(f"✗ 轮次异常 {type(e).__name__}: {str(e)[:200]}")
-                self.store.mark_fetch_fail("daemon", f"{type(e).__name__}: {str(e)[:200]}")
+                # 【2026-12-08 修复】旧实现这里直接调 store.mark_fetch_fail，
+                # 一旦 DB 本身出问题（磁盘满/文件被删/权限），第二次异常会从 except
+                # 里抛出 → run_loop 退出 → 进程死。2026-12-01 的 err log 就是这条：
+                # "sqlite3.OperationalError: unable to open database file"。
+                # 告警写入是尽力而为，失败也绝不能中断常驻循环。
+                try:
+                    self.store.mark_fetch_fail("daemon", f"{type(e).__name__}: {str(e)[:200]}")
+                except Exception as db_err:  # noqa: BLE001
+                    self.log(f"✗ [兜底] 记录轮次异常失败（忽略，继续常驻）: "
+                             f"{type(db_err).__name__}: {str(db_err)[:160]}")
             time.sleep(self.cfg.health.poll_interval_sec)
         # 退出前把未关闭窗口的汇总发出，避免最后几笔通知丢失
         self.flush_all_digests()

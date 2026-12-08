@@ -113,3 +113,8 @@ runtime/
 05_代码与脚本/workbench/*.pid
 05_代码与脚本/workbench/output/
 05_代码与脚本/workbench/data_external/
+
+# 本地备份/取证产物，绝不入仓（2026-12-08 梳理时补：*.bak 系列漏了 .bak-<时间戳> 后缀，
+# 且 backup/ 目录里 281MB 的 pg_dump 会随 git add -A 一并提交）
+backup/
+*.bak-*

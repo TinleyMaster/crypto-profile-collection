@@ -26,7 +26,23 @@ with get_connection(s.database_url) as conn:
 | `persist_doc_summary(conn, asset_id, symbol, name, md_text, source_pages)` | `doc_whitepaper_summary` | 自动确保 `doc_asset` | 走 LLM，慢 |
 | `persist_contract_security(conn, asset_id, chain, contract, ...)` | `asset_contract_security` | `(asset_id, chain, contract)` | — |
 | `persist_holder_snapshot(conn, asset_id, chain, contract, snapshot_date, ...)` | `onchain_holder_snapshot/rank` | 快照日 | 先删后插 |
-| `persist_research_report(conn, asset_id, symbol, report, report_md, ...)` | `research_report` + `thesis_forward_track` | `(asset_id, report_sha256)` | 建仓行 `thesis_forward_track` 的 `price_at` 取 `asset_market_daily` 最近收盘价，取不到留 NULL |
+| `persist_research_report(conn, asset_id, symbol, report, report_md, ...)` | `research_report` + `thesis_forward_track` | `(asset_id, report_sha256)` | 建仓行 `thesis_forward_track` 的 `price_at` 取 `asset_market_daily` 最近收盘价，取不到留 NULL；**`tracking` 必填且必须五键**（见下） |
+
+### `report["tracking"]` 的五键契约（落库前必须过）
+
+```python
+# 每项固定 {freq, watch, where, signal, action}；signal 可为 null，但键必须在
+tp = report.get("tracking")
+assert isinstance(tp, list) and tp, "tracking 不能为空"
+for i, t in enumerate(tp):
+    assert isinstance(t, dict) and set(t) == {"freq","watch","where","signal","action"}, \
+        f"tracking[{i}] 键不齐/多余：{sorted(t)}"
+    assert t["freq"] in {"daily","weekly","event"}
+```
+
+**历史教训（2026-10-22 实测）**：63 份报告的 `tracking_json` 无一份为空，但**无一份符合五键结构**——53 份是自由文本字符串数组（`["日频: 价格/OI"]`），10 份是 object。
+「写了跟踪」与「落库了可执行的跟踪」是两件事：自由文本做不了到期提醒，也做不了阈值告警。
+
 
 ### `asset_related.relation_type` 合法值（库内 `ck_asset_related_type`）
 
@@ -54,6 +70,27 @@ article_id = "rm_" + sha1(seed).hexdigest()[:24]
 SELECT report_id, stance, score, confidence, length(report_md) md_len,
        report_sha256, email_status, generated_at
 FROM biz.research_report WHERE asset_id = :aid ORDER BY created_at DESC LIMIT 1;
+
+-- 跟踪项结构（五键齐备才合格）
+-- ⚠️ tracking_json 历史上出现过 object 形态（10/63），直接 jsonb_array_elements
+--    会 ERROR: cannot extract elements from an object。必须先用 MATERIALIZED CTE 挡一层。
+WITH latest AS MATERIALIZED (
+  SELECT report_id, tracking_json FROM biz.research_report
+  WHERE asset_id = :aid ORDER BY created_at DESC LIMIT 1
+), arr AS (
+  SELECT tracking_json FROM latest WHERE jsonb_typeof(tracking_json) = 'array'
+)
+SELECT
+  (SELECT jsonb_typeof(tracking_json) FROM latest) 形态,
+  (SELECT jsonb_array_length(tracking_json)
+     FROM arr) 总项,
+  (SELECT count(*) FROM arr, jsonb_array_elements(arr.tracking_json) j
+     WHERE jsonb_typeof(j) = 'object'
+       AND j ?& ARRAY['freq','watch','where','signal','action']) 合格,
+  (SELECT count(*) FROM arr, jsonb_array_elements(arr.tracking_json) j
+     WHERE NOT (jsonb_typeof(j) = 'object'
+                AND j ?& ARRAY['freq','watch','where','signal','action'])) 不合格;
+-- 判定：形态必须是 array；合格 = 总项，且不合格 = 0。否则带病入库，回补第 12 节重落。
 
 -- 前向跟踪
 SELECT asset_id, as_of, price_at FROM biz.thesis_forward_track

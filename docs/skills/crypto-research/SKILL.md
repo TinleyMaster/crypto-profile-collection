@@ -24,7 +24,7 @@ cd /opt/crypto-research/05_代码与脚本/scripts   # 宿主机
 `import crypto_research` 已通过 `pyproject.toml` 可编辑安装，**无需设 PYTHONPATH**。
 
 > ⚠️ `crawl4ai_client` 设计为「失败静默返回 None」。若 `Crawl4AIClient(...).is_available()` 为 False，
-> P1.5 缺口补强会全部落到空值而脚本仍报成功 —— 先跑一次可用性检查再开始。
+> P1.5 缺口补强会全部落到空值而脚本仍报成功 —— **P1 之前必须先跑可用性检查**（规则 #16）。
 
 ---
 
@@ -47,9 +47,27 @@ cd /opt/crypto-research/05_代码与脚本/scripts   # 宿主机
    缺任一 → 只能输出 中性/机会有限/存在重大风险。**关键数据域为 🔴 红区（筹码/链上/合约安全缺口）直接取消该标签并下调置信度。**
 10. **收尾必做 P6**：报告落库 + **回查数据库复验**（不看脚本返回值）+ 清理临时文件。
 11. **跟踪导向**：报告必须写清「接下来盯什么、看到什么该做什么」。
-12. **对外发信需确认**：邮件内容与收件人先给用户看，得到同意再发（原始文档写「默认发送」，改为需确认）。
+12. **投研报告必发邮件**：每份报告收尾时**自动发送**到 `settings.research_report_to`（回退 `smtp_to`），无需逐份求确认——用户已长期授权。
+    - 发送前仍需核对：收件人非空、HTML 渲染含表格、主题符合 `{名称}({符号}) 日期｜结论 评分/10（置信度%）`。
+    - 发送后用返回值写入 `email_status` / `email_error`，并**回查库里确实落到了状态**。
+    - **除投研报告以外的对外邮件**（告警、通知、测试件）仍需先给用户看并征得同意。
+    - 收件人配置在 `scripts/.env` 的 `RESEARCH_REPORT_TO`（逗号分隔）。注意：容器 env 启动时注入，**改 `.env` 里已有键需重建容器才生效**，新增键靠 `setdefault` 即时生效。
 13. **SQL 必带 asset_id**：`biz.coin_basic` 有 **2,079 个重复 symbol**（BTC×16 / ETH×15 / PEPE×18）。任何按 symbol 过滤的查询都会乘数放大，必须 `WHERE asset_id = ?` 或先解析再约束。
 14. **多重检验警示**：`asset_screen --top 400` 对 400 币各判 `|z|≥1.96`，α=0.05 下期望约 **20 个假阳性**。批量筛出的「显著」需视为候选而非结论；单币深研不受影响。
+15. **写 SQL 前必查列名清单**：`references/schema-columns.md` 是从线上库 `information_schema` 实查生成的 40 表精确清单（含关联键陷阱）。**禁止凭记忆猜列名**——猜错一次就是一整轮完整上下文往返，实测单币投研因此多耗约 50% token。
+    - 先 `grep -A40 'biz.asset_unlock_event' references/schema-columns.md` 拿真实列名，再写查询。
+    - 该文件与库不一致时以实查为准，并顺手更新文件。
+    - 新建/补写的 SQL 若引用了清单外的表，先确认列名存在再执行，不要试错。
+16. **P1 之前先验证补强工具链可用**（不可跳过）：
+    ```bash
+    sudo docker exec crypto-app sh -lc 'cd /app/scripts && python -c "import sys;sys.path.insert(0,\"src\");\
+    from crypto_research.config import get_settings;from crypto_research.clients.crawl4ai_client import Crawl4AIClient;\
+    print(Crawl4AIClient(get_settings(require_database=False)).is_available())"'
+    ```
+    - 返回 `False` → **立刻停止**，先修工具链（容器缺 `crawl4ai`/`patchright` 时 P1.5 会静默全落空而脚本仍报成功）。
+    - 装包不等于可用：装完必须**真抓一次**（`crawl('https://docs.<项目域名>/')` 返回非 None）才算通过。
+    - 容器依赖来自镜像而非 `requirements.txt` 文件本身；改了 `requirements.txt` 必须重建镜像才生效（`docker compose up -d --no-build app`，重建前确认 `biz.v2_trade_log` 无 `close_ts IS NULL` 的未平仓持仓）。
+17. **红区必须区分「数据不可得」与「工具/流程失误」**：报告里写「数据缺口」前，逐项确认是源站无此项（如 ETF 流对非 ETF 标的是结构性缺失、DefiLlama 对非 DeFi 协议 TVL 为 null、GoPlus `not_cached`），还是自己没执行补强。**后者不得写进「已知局限」，必须去补**。把执行失误包装成数据局限会虚低置信度，是比缺数据更严重的错误。
 
 ---
 
@@ -85,8 +103,35 @@ python bin/run_research.py --symbol {SYM} --crawl 2 --search 2 --search-crawl 1 
 | 催化剂/新闻 | 系统流（币安广场/公告/OKX/Bitget/Bybit）+ 补抓项目公告 | `persist_catalysts` → `asset_catalyst` |
 | 融资 | DefiLlama raises | `persist_raises` → `asset_raises` |
 | 社交热度 | Crawl4AI 抓 `x.com/{handle}` | 报告正文 |
+| **治理 / 提案进展** | **Discourse**（ARFC / TEMP CHECK 讨论在这）+ **Snapshot**（信号投票/快照票在这）<br>① 论坛：`https://<dao 治理论坛域名>/search.json?q=<关键词>`<br>② Snapshot：`POST https://hub.snapshot.org/graphql` | 报告正文 |
 
 **DefiLlama slug 陷阱**：`watch_json`/`doc_source_entry` 里的 slug 可能是脏的（实测 `aerodrome` 实为 `aerodrome-v1`、`ondo` 实为 `ondo-yield-assets`）。直连 400 时反查 `/protocols` 列表，多候选**不要自动选**（合并多个池会算错 TVL），改为标注歧义。
+
+#### ⚠️ P1.5 的触发例外：治理不在体检矩阵里
+
+上面整张表的触发条件是「体检矩阵中的 🔴 数据域」。但**治理/提案进展不是体检项**——实测 `data_health.py` 的矩阵共 **27 个数据域**（K线/合约/资金费率/多空比/爆仓/ETF/恐贪/稳定币/宏观/交易所净流/链上/文档入口/文档资产/白皮书/GitHub/代币经济学/解锁事件/解锁总览/社交/催化剂/融资/合约安全/流动性/风险标签/ATH…），**没有任何一行是治理**。
+
+后果：治理永远不会变 🔴，那张表里写它也**永远不会被触发**——写了等于没写。
+
+所以治理走**意图触发**，不走颜色触发：
+
+> 只要你打算写治理类结论——第 12 节要写治理跟踪项、或催化剂章节要判断 fee switch / 回购 / 增发 / 参数调整这类**制度性变更**——就**必须现场查**，与体检颜色无关。
+> 查不到就写「未核实（已查论坛 + Snapshot，截至 YYYY-MM-DD）」，**不许用记忆或常识补**。
+
+**实测接口行为（2026-10-23，本机实测，勿当成理论值）**：
+
+| 源 | 情况 | 怎么用 |
+|---|---|---|
+| Snapshot GraphQL | ✅ 可用。注意 `ProposalWhere` **没有 `search` 字段**（传了报 `Field "search" is not defined`） | 只能拉列表后**本地过滤标题**：`{proposals(first:1000, where:{space_in:["aavedao.eth"]}, orderBy:"created", orderDirection:desc){title state created}}` → 再筛 `ARFC`/`TEMP CHECK` |
+| Discourse `search.json` | ⚠️ 本机实测 **HTTP 403**（`Your IP has been temporarily restricted`），且**多 DAO 一致、连首页也 403** → 是 Discourse 侧对本机出口 IP 的封禁，不是路径写错 | 403 时**不要**断定「论坛没有该提案」。改用 `web_search` 或 `browser` 访问论坛页面；仍拿不到就在报告里如实写「论坛不可达（403），已用 Snapshot 单一源」 |
+
+> 另一条实测反例（重要）：过去曾把「Snapshot 查不到」当成「ARFC 未发起」。实测 `aavedao.eth` 拉 990 条提案，**标题含 ARFC 的有 543 条**——ARFC/TEMP CHECK 在 Snapshot 上同样存在信号投票。所以**任何一个单源「查不到」都不能推出「不存在」**。
+
+**P1.5 治理红线（报告复核时逐条勾）**：
+
+- [ ] 写了治理类结论，就一定查过两个源（论坛 + Snapshot）；只查一个源就写结论 → 不合格
+- [ ] 「未查到 / 未发起 / 已废弃 / 已通过」四类措辞，旁边必须有 **核验日期 + 源**；缺一个 → 不合格
+- [ ] 论坛 403 / 超时导致只用了单一源，**必须写明「论坛不可达」**，不得默默当成「查过了」
 
 ### P1.6 价格弹性（利好到底值不值钱？）
 ```bash
@@ -192,6 +237,20 @@ persist_related_assets(conn, asset_id, relations)
 ### P6 收尾（不可省略）
 1. **落库**：`persist_research_report(conn, asset_id, symbol, report, report_md, name=, report_path=, subject=, email_status=, meta=)` → `biz.research_report`（幂等键 `asset_id+report_sha256`）+ 自动写 `biz.thesis_forward_track` 建仓行 → 既有日级任务回填 T+7/30/90。
    同轮还要落：`persist_protocol_tvl` / `persist_catalysts` / `persist_raises` / `persist_related_assets` / 三条 `--persist`。
+
+   **`tracking` 是策略上唯一不许留空的字段**。注意这是流程约束，不是库约束——`tracking_json` 在库里 `可空`（实测 `is_nullable=YES`），所以**没有任何东西会替你拦住空值**，只能靠落库前自检：不通过就**停止落库、回补第 12 节**，不许带病入库。
+
+   ```python
+   tp = report.get("tracking")
+   assert isinstance(tp, list) and tp, "tracking 不能为空：第 12 节跟踪清单未结构化"
+   for i, t in enumerate(tp):
+       assert isinstance(t, dict), f"tracking[{i}] 不是对象"
+       assert set(t) == {"freq", "watch", "where", "signal", "action"}, \
+           f"tracking[{i}] 键不齐/多余：{sorted(t)}"
+       assert t["freq"] in {"daily", "weekly", "event"}, \
+           f"tracking[{i}].freq 非法：{t['freq']}"
+   ```
+   `signal` 允许 `null`（并在正文标注「需人工确认」），但**键必须存在**——省掉键等于没写。
 2. **回查复验**（**绝不只看返回值**）：见 `references/persist-guide.md` 的核对表，逐项 SQL 查表确认。
 3. **清理**：删除一次性脚本/中间产物，`{out_dir}` 只留 `research_data.md` + `research.json` + `supplement*.md` + `{SYM}_投研报告_最终.md`。
    **删除范围严格限制在该 out_dir 内**，禁止对 `scripts/` 或其它目录做通配删除。
@@ -242,4 +301,9 @@ persist_related_assets(conn, asset_id, relations)
 3. 不确定写「—」或不写，绝不估算填充
 4. 判断和结论是你的责任，不允许含糊或推给脚本
 5. 坏数据不下结论
-6. 本报告为研究参考，非交易建议；结尾保留此声明
+6. **跟踪项不按五字段落库 = 没写**：正文里写了「接下来盯什么」，但 `tracking` 没按 `{freq, watch, where, signal, action}` 落库，等价于没交付——下游做不了提醒，也接不进阈值告警。
+7. **状态型事实必须带核验来源和日期**：写「已通过 / 未发起 / 已废弃 / 已上线」这类状态判断时，必须写明**何时、在哪个源核验**（如「截至 2026-10-23，Snapshot `aavedao.eth` 检索到该提案为 active」）。
+   > 反面案例（2026-10-22，AAVE）：把「Snapshot 某次查询没查到」直接当成「ARFC 未发起」，据此把正确结论判成了错的。
+   > 实测（2026-10-23 复核）：`aavedao.eth` 共 990 条提案，**标题含 ARFC 的 543 条**——ARFC/TEMP CHECK 在 Snapshot 上同样有信号投票，并不只存在于 Discourse。
+   > 教训：**单一源「查不到」≠ 事实不存在**。要么两源（Discourse + Snapshot）都查完，要么如实写「未核实」并注明已查范围与日期，二选一，不许拿单源空结果当否定证据。
+8. 本报告为研究参考，非交易建议；结尾保留此声明

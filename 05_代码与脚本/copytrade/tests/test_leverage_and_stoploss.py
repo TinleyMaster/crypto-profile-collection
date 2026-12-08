@@ -93,13 +93,39 @@ class TestLeverageAmplify:
         eng = _eng(capital=100.0, leverage=99.0)
         assert eng.follow_leverage == 3.0
 
-    def test_default_leverage_is_one(self):
-        """不配置时保持 1x 旧行为，不改动既有测试语义。"""
-        eng = _eng(capital=100.0, leverage=None)
-        assert eng.follow_leverage == 1.0
+    def test_default_config_is_10x_and_5pct(self, monkeypatch, tmp_path):
+        """用户 2026-12-08 拍板：部署默认 10x 杠杆 + 5% 价格止损，三者必须自洽。"""
+        for k in ("CT_FOLLOW_LEVERAGE", "CT_STOP_LOSS_PCT", "CT_MAX_LEVERAGE"):
+            monkeypatch.delenv(k, raising=False)
+        cfg = Config.load(base_dir=tmp_path)
+        assert cfg.follow_leverage == 10.0
+        assert cfg.stop_loss_pct == 0.05
+        assert cfg.risk.max_leverage == 10.0  # 否则 10x 会被 clamp 回 3
+        eng = DecisionEngine(cfg, leader_aum=1_000_000.0, allocated_capital=100.0)
+        assert eng.follow_leverage == 10.0
         dec = eng.decide(_sig(), 0.0, 0.0)
-        assert dec.leverage == 1.0
-        assert dec.notional == pytest.approx(1.0)
+        assert dec.leverage == 10.0
+        # qty=100@100=1万/100万=1% → 100U×1%×10 = 10U 名义
+        assert dec.notional == pytest.approx(10.0)
+
+    def test_load_defaults_from_empty_env(self, monkeypatch, tmp_path):
+        """服务端实际路径 Config.load() 从空环境读到的默认值须为 10x/5%/上限10。"""
+        for k in ("CT_FOLLOW_LEVERAGE", "CT_STOP_LOSS_PCT", "CT_MAX_LEVERAGE"):
+            monkeypatch.delenv(k, raising=False)
+        cfg = Config.load(base_dir=tmp_path)  # tmp_path 下无 .env，纯默认值
+        assert cfg.follow_leverage == 10.0
+        assert cfg.stop_loss_pct == 0.05
+        assert cfg.risk.max_leverage == 10.0
+
+    def test_explicit_env_overrides_defaults(self, monkeypatch, tmp_path):
+        """显式环境变量仍优先，用户可随时改回保守参数。"""
+        monkeypatch.setenv("CT_FOLLOW_LEVERAGE", "2")
+        monkeypatch.setenv("CT_STOP_LOSS_PCT", "0.01")
+        monkeypatch.setenv("CT_MAX_LEVERAGE", "5")
+        cfg = Config.load(base_dir=tmp_path)
+        assert cfg.follow_leverage == 2.0
+        assert cfg.stop_loss_pct == 0.01
+        assert cfg.risk.max_leverage == 5.0
 
     def test_live_set_leverage_failure_is_fail_closed(self):
         """放大名义但杠杆没设上 = 保证金变 3 倍 → 必须拒单，不能盲下。"""

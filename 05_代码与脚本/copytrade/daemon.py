@@ -686,6 +686,17 @@ class CopyTradeDaemon:
         for acct in self.account_names:
             try:
                 rows = self.store.iter_account_fills(acct)
+                # 只保留有交易员真实成交背书的记录。2026-12-08 实测：测试/脚本
+                # 往生产库灌了 6 条伪造成交，邮件因此多出一个不存在的 ETH 空仓。
+                # 这里静默丢弃会让问题隐身，所以丢弃时明确告警。
+                orphans = [r for r in rows if not r.get("backed")]
+                if orphans:
+                    self.log(
+                        f"⚠ [持仓] {acct} 排除 {len(orphans)} 条无交易员成交背书的孤儿成交："
+                        + ", ".join(sorted({"%s/%s" % (r.get("symbol"), r.get("action"))
+                                             for r in orphans}))
+                    )
+                rows = [r for r in rows if r.get("backed")]
                 fills = [
                     Fill(symbol=str(r.get("symbol") or ""),
                          action=str(r.get("action") or ""),

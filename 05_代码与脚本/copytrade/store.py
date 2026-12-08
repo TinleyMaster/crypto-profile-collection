@@ -382,7 +382,14 @@ class Store:
         """
         with self._lock, self._db() as c:
             rows = c.execute(
-                "SELECT e.filled_qty,e.avg_price,e.leverage,e.created_at,f.action,f.symbol "
+                "SELECT e.filled_qty,e.avg_price,e.leverage,e.created_at,f.action,f.symbol, "
+                # backed：该成交能否在 raw_order 里找到交易员对应那一笔。
+                # 2026-12-08 实测：测试/脚本把 6 条伪造成交直接灌进了生产库
+                # （order_time=1700000xxx，2023 年，价格 42000/2300 这种整数），
+                # 结果邮件里多出一个根本不存在的 ETH 空仓，已实现盈亏也偏了。
+                # 持仓重建只认交易员真实成交背书，孤儿成交一律排除并告警。
+                "EXISTS(SELECT 1 FROM raw_order r "
+                "       WHERE r.order_time=f.order_time AND r.symbol=f.symbol) AS backed "
                 "FROM exec_order e LEFT JOIN follow_signal f ON e.signal_id=f.id "
                 "WHERE e.status IN ('paper_filled','live_submitted') "
                 "AND e.account=? AND e.filled_qty>0 "

@@ -420,12 +420,31 @@ class CopyTradeDaemon:
                         if available <= 1e-9:
                             stats["no_position"] += 1
                             self.log(f"  ✗ 拒单 [{acct}] {sig.symbol} {sig.action}: 该账户无持仓，跳过减仓")
+                            # ⚠ 邮件口径修正：此前 outcome 已按 approved=True 入队，
+                            # 这里 continue 后没人回填，邮件就显示「✓ 已批准 · 1.1151 张」，
+                            # 而实际一张都没减（2026-12-08 实拍：第二笔 CLOSE_SHORT 即如此）。
+                            # 必须改成未跟随 + 数量归零，否则收件人以为仓位已平。
+                            if key in open_events:
+                                last = open_events[key].outcomes[-1]
+                                last.approved = False
+                                last.qty = 0.0
+                                last.notional = 0.0
+                                last.reason = "该账户无持仓，跳过减仓（未执行任何操作）"
                             continue
                         if dec.qty > available + 1e-9:
                             self.log(f"  ⚠ 减仓 clamp [{acct}] {sig.symbol}: "
                                      f"{dec.qty:.6f} → {available:.6f}（该账户持仓上限）")
                             dec.qty = available
                             dec.notional = available * sig.price
+
+                    # ⚠ 邮件口径修正（2026-12-08）：outcome 是在 clamp **之前**用
+                    # dec.qty 建的，而减仓 clamp 会把 1.115147 压到 0.079454（持仓上限）。
+                    # 不同步的话邮件仍报 clamp 前的量 —— 实测虚报 14 倍。
+                    # 这里统一以最终 dec 为准，确保邮件显示的就是真正下单的量和名义。
+                    if key in open_events:
+                        last = open_events[key].outcomes[-1]
+                        last.qty = dec.qty
+                        last.notional = dec.notional
 
                     stats["approved"] += 1
                     # L4：该账户自己的执行器（含自己凭证/幂等键）

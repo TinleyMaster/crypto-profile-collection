@@ -6,22 +6,23 @@
 # ═══════════════════════════════════════════════════════════
 
 # ─── 研究系统主站 ──────────────────────────────────────────
-# 把 crypto-profile-collection.zeabur.app 替换成你在腾讯云买/续的域名
-# 或者先临时用服务器 IP + http（不走 HTTPS）调试
-crypto-profile-collection.zeabur.app {
-    reverse_proxy app:9999
-    encode zstd gzip
-    
-    # WebSocket 支持（如果有实时推送）
-    header {
-        X-Real-IP {remote}
-        X-Forwarded-For {remote}
-        X-Forwarded-Proto {scheme}
-    }
-}
+# 域名 crypto-profile-collection.zeabur.app 已作废（解析到 43.166.198.83，
+# 旧 Zeabur 实例，80/443 均不通），故不再配置该域名，避免 Caddy 反复
+# 申请证书失败刷屏。应用本体仍在运行：docker 服务 crypto-app:9999。
+# 如需恢复域名访问，把新域名 A 记录指向 43.165.185.221 后加站点块即可。
 
 # ─── 临时调试（IP 直接访问，不推荐生产用）─────────────────────
 # 如果你还没配域名，用 http://43.165.185.221 先访问：
 :80 {
     reverse_proxy app:9999
+}
+
+# ─── K线刻意练习平台（本机 systemd :8787，经 docker 网关访问）─────────
+# 走 80 端口 + nip.io/sslip.io 通配 DNS，避免非标准端口被浏览器/微信拦截。
+# 云侧 443 已放通 => 启用自动 HTTPS（Let's Encrypt，HTTP-01 挑战走 80）。
+kkline.club, www.kkline.club, kline.43.165.185.221.nip.io, 43-165-185-221.sslip.io {
+    reverse_proxy 172.18.0.1:8787 {
+        header_up Host {host}
+    }
+    encode gzip
 }

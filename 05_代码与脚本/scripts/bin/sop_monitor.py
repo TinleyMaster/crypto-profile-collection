@@ -14,12 +14,24 @@
     {"logic":"and","conds":[{"metric":"RSI","op":"<","val":35},
                              {"metric":"PX","op":">","ref":"MA20"}]}
 
-已覆盖的 metric（实测词表，全库仅此 5 个）：
-    RSI / PX / MA20 / MA50 / LSR / FUND / TVL
+已覆盖的 metric：
     · PX/RSI/MA20/MA50 ← binance_kline
     · LSR              ← binance_lsr
     · FUND             ← binance_funding
     · TVL              ← defillama_tvl
+    · OI               ← binance_oi / coinglass_oi
+    · LIQ24H/LONG_LIQ24H/SHORT_LIQ24H ← coinglass_liquidation
+    · FEE24H/FEE7D/FEE30D ← defillama_fees
+    · FNG              ← alternative_fng
+    · COMMITS52W/STARS/PUSH_AGE_D ← github
+    · NEXT_UNLOCK_PCT/DAYS_TO_UNLOCK ← unlock_next
+    · BURN_MECH/EMISSION ← tokenomics_burn
+    · CATALYST30D      ← catalyst_gov
+
+**触发条件与数据源是两件事**（实测 2026-10-22）：
+全库 136 开关中仅 37 条有 `trigger_json`，那 9 个扩展 kind 的 33 条**全部没有**。
+因此本脚本对「无 trigger 但有 data_kind」的开关**照抓指标、以「人工项·附指标」呈现**——
+只摆事实、不代编阈值（阈值属投资判断，不由脚本臆造）。
 
 **重要**：`pending` / `digest` 只是「值得看一眼」，不是买入信号。
 下单前必须重抓实时价（报告有滞后）。
@@ -217,21 +229,252 @@ def fetch_tvl(slug: str) -> dict:
     return out
 
 
-FETCHERS = {
-    "binance_kline": fetch_kline,
-    "binance_lsr": fetch_lsr,
-    "binance_funding": fetch_funding,
-    "defillama_tvl": fetch_tvl,
+# ═══════════════════════════════════════════════════════════════
+#  库内取数（无需外部 API，直接读已采集表）
+# ═══════════════════════════════════════════════════════════════
+def _strip_usdt(s: str) -> str:
+    s = str(s or "").upper()
+    return s[:-4] if s.endswith("USDT") else s
+
+
+def _asset_id_for_symbol(conn, sym: str) -> tuple[int | None, str | None]:
+    """coin_symbol → asset_id。**coin_basic 有 2,079 个重复 symbol**，
+    所以按「有 cmc_id 且催化剂最多」优先，歧义时在返回说明里报出来。"""
+    bare = _strip_usdt(sym)
+    with conn.cursor() as cur:
+        cur.execute(
+            """SELECT a.asset_id,
+                      (SELECT count(*) FROM biz.asset_catalyst c WHERE c.asset_id=a.asset_id) n
+               FROM biz.coin_basic a WHERE upper(a.coin_symbol)=%s
+               ORDER BY (a.cmc_id IS NOT NULL) DESC, n DESC, a.asset_id""", (bare,))
+        rows = cur.fetchall()
+    if not rows:
+        return None, "coin_basic 无 symbol=%s" % bare
+    if len(rows) > 1:
+        return rows[0][0], "symbol %s 有 %d 个 asset_id，取 %s（其余跳过）" % (
+            bare, len(rows), rows[0][0])
+    return rows[0][0], None
+
+
+def fetch_binance_oi(sym: str, conn=None) -> dict:
+    """单一交易所（Binance）持仓量，读 biz.oi_cvd_snapshot。"""
+    with conn.cursor() as cur:
+        cur.execute(
+            """SELECT oi_usd, ts FROM biz.oi_cvd_snapshot
+               WHERE symbol=%s ORDER BY ts DESC LIMIT 1""", (sym,))
+        r = cur.fetchone()
+    if not r or r[0] is None:
+        return {"OI": None, "_n": 0, "_reason": "oi_cvd_snapshot 无 %s 数据" % sym}
+    age_h = (datetime.now(timezone.utc) - r[1]).total_seconds() / 3600.0
+    out = {"OI": float(r[0]), "_n": 1, "_ts": r[1].isoformat()}
+    if age_h > 24:
+        out["_note"] = "OI 数据已 %.1f 小时未更新" % age_h
+    return out
+
+
+def fetch_coinglass_oi(sym: str, conn=None) -> dict:
+    """跨所聚合 OI，读 biz.cg_oi_hist（表本身可能长期断更，必须如实标注）。"""
+    with conn.cursor() as cur:
+        cur.execute(
+            """SELECT oi_close, ts FROM biz.cg_oi_hist
+               WHERE symbol=%s AND interval='4h' ORDER BY ts DESC LIMIT 1""", (sym,))
+        r = cur.fetchone()
+    if not r or r[0] is None:
+        return {"OI": None, "_n": 0, "_reason": "cg_oi_hist 无 %s 数据" % sym}
+    age_d = (datetime.now(timezone.utc) - r[1]).total_seconds() / 86400.0
+    out = {"OI": float(r[0]), "_n": 1, "_ts": r[1].isoformat(), "_age_d": round(age_d, 1)}
+    if age_d > 2:
+        out["_note"] = "⚠️ 跨所 OI 已断更 %.0f 天（表 cg_oi_hist 无定时采集），数值仅作历史参考" % age_d
+    return out
+
+
+def fetch_liquidation(sym: str, conn=None) -> dict:
+    """24h 多/空清算额，读 biz.liquidation_snapshot。"""
+    with conn.cursor() as cur:
+        cur.execute(
+            """SELECT liq_usd_24h, long_liq_usd_24h, short_liq_usd_24h, ts
+               FROM biz.liquidation_snapshot WHERE symbol=%s
+               ORDER BY ts DESC LIMIT 1""", (sym,))
+        r = cur.fetchone()
+    if not r:
+        return {"LIQ24H": None, "_n": 0, "_reason": "liquidation_snapshot 无 %s" % sym}
+    age_h = (datetime.now(timezone.utc) - r[3]).total_seconds() / 3600.0
+    out = {
+        "LIQ24H": float(r[0]) if r[0] is not None else None,
+        "LONG_LIQ24H": float(r[1]) if r[1] is not None else None,
+        "SHORT_LIQ24H": float(r[2]) if r[2] is not None else None,
+        "_n": 1, "_ts": r[3].isoformat(),
+    }
+    if out["LIQ24H"] is None:
+        out["_reason"] = "liq_usd_24h 为空"
+    if age_h > 24:
+        out["_note"] = "清算快照已 %.1f 小时未更新" % age_h
+    return out
+
+
+def fetch_fng(_ref: str = "", conn=None) -> dict:
+    """恐贪指数（全市场，不区分币），读 biz.fear_greed_daily。"""
+    with conn.cursor() as cur:
+        cur.execute(
+            """SELECT metric_date, value, coalesce(value_classification,value_class)
+               FROM biz.fear_greed_daily ORDER BY metric_date DESC LIMIT 1""")
+        r = cur.fetchone()
+    if not r or r[1] is None:
+        return {"FNG": None, "_n": 0, "_reason": "fear_greed_daily 无数据"}
+    age_d = (datetime.now(timezone.utc).date() - r[0]).days
+    out = {"FNG": float(r[1]), "FNG_CLASS": r[2], "_n": 1, "_date": r[0].isoformat()}
+    if age_d > 2:
+        out["_note"] = "恐贪指数已 %d 天未更新" % age_d
+    return out
+
+
+def fetch_github(repo: str, conn=None) -> dict:
+    """仓库活跃度，读 biz.github_repo_activity（owner/repo 直连，无需反查 asset）。"""
+    owner, _, name = str(repo or "").partition("/")
+    if not owner or not name:
+        return {"COMMITS52W": None, "_n": 0, "_reason": "repo 格式应为 owner/name，实际 %r" % repo}
+    with conn.cursor() as cur:
+        cur.execute(
+            """SELECT total_commits_52w, stars_count, pushed_at, fetched_at
+               FROM biz.github_repo_activity WHERE owner_login=%s AND repo_name=%s""",
+            (owner, name))
+        r = cur.fetchone()
+    if not r:
+        return {"COMMITS52W": None, "_n": 0, "_reason": "github_repo_activity 无 %s" % repo}
+    now = datetime.now(timezone.utc)
+    push_age = (now - r[2]).days if r[2] else None
+    fetch_age = (now - r[3]).days if r[3] else None
+    out = {
+        "COMMITS52W": int(r[0]) if r[0] is not None else None,
+        "STARS": int(r[1]) if r[1] is not None else None,
+        "PUSH_AGE_D": push_age,
+        "_n": 1,
+    }
+    if fetch_age is not None and fetch_age > 30:
+        out["_note"] = "GitHub 数据已 %d 天未刷新（fetched_at），提交数可能滞后" % fetch_age
+    return out
+
+
+def fetch_unlock_next(sym: str, conn=None) -> dict:
+    """下次解锁日程，读 biz.asset_unlock_next_cmc（symbol 为裸代号，如 STRK）。"""
+    bare = _strip_usdt(sym)
+    with conn.cursor() as cur:
+        cur.execute(
+            """SELECT next_unlock_date, next_unlock_pct_supply, next_unlock_usd, as_of
+               FROM biz.asset_unlock_next_cmc WHERE upper(symbol)=%s
+               ORDER BY as_of DESC LIMIT 1""", (bare,))
+        r = cur.fetchone()
+    if not r:
+        return {"NEXT_UNLOCK_PCT": None, "_n": 0, "_reason": "asset_unlock_next_cmc 无 %s" % bare}
+    if r[0] is None:
+        return {"NEXT_UNLOCK_PCT": None, "_n": 0, "_reason": "%s 无已知下次解锁" % bare}
+    days = (r[0] - datetime.now(timezone.utc).date()).days
+    return {
+        "NEXT_UNLOCK_PCT": float(r[1]) if r[1] is not None else None,
+        "NEXT_UNLOCK_USD": float(r[2]) if r[2] is not None else None,
+        "DAYS_TO_UNLOCK": days,
+        "_n": 1, "_date": r[0].isoformat(),
+    }
+
+
+def fetch_tokenomics_burn(sym: str, conn=None) -> dict:
+    """销毁/回购机制，读 biz.asset_tokenomics。机制为文本，做「有无」判定。"""
+    aid, note = _asset_id_for_symbol(conn, sym)
+    if aid is None:
+        return {"BURN_MECH": None, "_n": 0, "_reason": note}
+    with conn.cursor() as cur:
+        cur.execute(
+            """SELECT burn_info, emission_schedule FROM biz.asset_tokenomics
+               WHERE asset_id=%s ORDER BY id DESC LIMIT 1""", (aid,))
+        r = cur.fetchone()
+    if not r:
+        return {"BURN_MECH": None, "_n": 0, "_reason": "asset_tokenomics 无 asset_id=%s" % aid}
+    burn = (r[0] or "").strip()
+    out = {"BURN_MECH": 1 if burn else 0, "_n": 1, "asset_id": aid}
+    if burn:
+        out["_burn_text"] = burn[:80]
+    else:
+        out["_reason"] = "burn_info 为空（tokenomics 未抽取到销毁/回购条款）"
+    if note:
+        out["_note"] = note
+    return out
+
+
+def fetch_catalyst_gov(sym: str, conn=None) -> dict:
+    """近 30d 催化剂条数，读 biz.asset_catalyst。"""
+    aid, note = _asset_id_for_symbol(conn, sym)
+    if aid is None:
+        return {"CATALYST30D": None, "_n": 0, "_reason": note}
+    with conn.cursor() as cur:
+        cur.execute(
+            """SELECT count(*) FROM biz.asset_catalyst
+               WHERE asset_id=%s AND published_at >= now()-interval '30 days'
+                 AND published_at <= now()""", (aid,))
+        n = cur.fetchone()[0]
+    out = {"CATALYST30D": int(n), "_n": 1, "asset_id": aid}
+    if note:
+        out["_note"] = note
+    return out
+
+
+def fetch_fees(slug: str, conn=None) -> dict:
+    """协议费用，走 DefiLlama 公开端点（无需 API key，实测可用）。"""
+    try:
+        r = _session.get(f"{LLAMA}/summary/fees/{slug}",
+                         params={"dataType": "dailyFees"}, timeout=25)
+        if r.status_code in (400, 404):
+            real, note = _resolve_tvl_slug(slug)
+            if not real:
+                return {"FEE24H": None, "_n": 0, "_reason": note}
+            r = _session.get(f"{LLAMA}/summary/fees/{real}",
+                             params={"dataType": "dailyFees"}, timeout=25)
+        r.raise_for_status()
+        d = r.json()
+    except Exception as e:  # noqa: BLE001
+        return {"FEE24H": None, "_n": 0,
+                "_reason": "抓取失败 %s: %s" % (type(e).__name__, e)}
+    v24 = d.get("total24h")
+    out = {
+        "FEE24H": float(v24) if v24 is not None else None,
+        "FEE7D": float(d["total7d"]) if d.get("total7d") is not None else None,
+        "FEE30D": float(d["total30d"]) if d.get("total30d") is not None else None,
+        "_n": 1,
+    }
+    if out["FEE24H"] is None:
+        out["_reason"] = "该协议 DefiLlama 无 fees 数据（可能非费用型协议）"
+    return out
+
+
+# 统一签名 fn(ref, conn)；网络型 fetcher 忽略 conn
+NET_FETCHERS = {
+    "binance_kline": lambda ref, conn: fetch_kline(ref),
+    "binance_lsr": lambda ref, conn: fetch_lsr(ref),
+    "binance_funding": lambda ref, conn: fetch_funding(ref),
+    "defillama_tvl": lambda ref, conn: fetch_tvl(ref),
+    "defillama_fees": lambda ref, conn: fetch_fees(ref, conn),
 }
 
-# 有 fetcher 但本脚本未实现取数的（如实标注，绝不静默跳过）
-UNSUPPORTED = {
-    "binance_oi", "coinglass_oi", "coinglass_liquidation", "defillama_fees",
-    "alternative_fng", "github", "unlock_next", "tokenomics_burn", "catalyst_gov",
+DB_FETCHERS = {
+    "binance_oi": fetch_binance_oi,
+    "coinglass_oi": fetch_coinglass_oi,
+    "coinglass_liquidation": fetch_liquidation,
+    "alternative_fng": fetch_fng,
+    "github": fetch_github,
+    "unlock_next": fetch_unlock_next,
+    "tokenomics_burn": fetch_tokenomics_burn,
+    "catalyst_gov": fetch_catalyst_gov,
 }
 
+FETCHERS = {**NET_FETCHERS, **DB_FETCHERS}
 
-def fetch_all(watches: list[dict]) -> tuple[dict, dict, dict]:
+# 这些 kind 的 watch 项不带 ref（全市场指标）
+NO_REF_KINDS = {"alternative_fng"}
+
+# 仍未实现取数的 kind（当前为空；保留机制，绝不静默跳过）
+UNSUPPORTED: set[str] = set()
+
+
+def fetch_all(watches: list[dict], conn) -> tuple[dict, dict, dict]:
     """按 watch_json 批量取数。返回 (metrics, errors, notes)。"""
     metrics: dict[str, dict] = {}
     errors: dict[str, str] = {}
@@ -240,15 +483,15 @@ def fetch_all(watches: list[dict]) -> tuple[dict, dict, dict]:
         kind = w.get("kind")
         if kind not in FETCHERS:
             continue
-        ref = w.get("symbol") or w.get("slug")
-        if not ref:
+        ref = w.get("symbol") or w.get("slug") or w.get("repo") or ""
+        if not ref and kind not in NO_REF_KINDS:
             continue
         key = f"{kind}:{ref}"
         if key in metrics or key in errors:
             continue
         fn = FETCHERS[kind]
         try:
-            got = fn(ref)
+            got = fn(ref, conn)
             metrics[key] = got
             # _reason 表示「取到了但没数据/无法解析」，与 errors（异常）分开记
             if got.get("_reason"):
@@ -402,35 +645,54 @@ def run(conn, token: str | None, dry_run: bool) -> dict:
     if dry_run:
         metrics, errors, notes = {}, {}, {}
     else:
-        metrics, errors, notes = fetch_all(watches)
+        metrics, errors, notes = fetch_all(watches, conn)
 
     triggered, pending, not_trig, no_data, manual, unsupported = [], [], [], [], [], []
 
-    for sw in switches:
-        trig = sw["trigger"]
-        if trig is None:
-            # 无结构化条件 → 人工/半自动项，进日历
-            manual.append(sw)
-            continue
-
-        kind = sw.get("data_kind")
-        if kind in UNSUPPORTED:
-            unsupported.append(sw)
-            continue
-
-        # 汇总该开关的指标
+    def gather(sw: dict) -> dict:
+        """汇总该开关所有 watch 源的非内部指标（_ts/_reason 等不参与）。"""
         m: dict = {}
         for w in sw["watches"]:
             k = w.get("kind")
-            ref = w.get("symbol") or w.get("slug")
+            ref = w.get("symbol") or w.get("slug") or w.get("repo") or ""
             got = metrics.get(f"{k}:{ref}")
             if got:
                 for mk, mv in got.items():
                     if not mk.startswith("_"):
                         m.setdefault(mk, mv)
+        return m
 
-        res = evaluate(trig, m)
+    for sw in switches:
+        trig = sw["trigger"]
+        kind = sw.get("data_kind")
         sw = dict(sw)
+
+        if trig is None:
+            # 无结构化条件 → 人工/事件项。若该开关有可用数据源，仍然抓数并附上，
+            # 只摆事实、不代编阈值（实测 33/33 个扩展 kind 都落在这个分支）。
+            m = gather(sw)
+            sw["metrics"] = m
+            # 只有「至少一个非空值」才算有数据：全 null 的指标集不能算
+            # （实例：AAVE-UL1 抓到了 field 但值为 null，曾误计入有数据）
+            sw["has_data"] = any(v is not None for v in m.values())
+            sw["all_null"] = bool(m) and not sw["has_data"]
+            why = []
+            for w in sw["watches"]:
+                k = w.get("kind")
+                ref = w.get("symbol") or w.get("slug") or w.get("repo") or ""
+                r = notes.get(f"{k}:{ref}")
+                if r:
+                    why.append(r)
+            sw["data_notes"] = why
+            manual.append(sw)
+            continue
+
+        if kind and kind not in FETCHERS:
+            unsupported.append(sw)
+            continue
+
+        m = gather(sw)
+        res = evaluate(trig, m)
         sw["eval"] = res
         sw["metrics"] = {k: v for k, v in m.items()}
         state = res["state"]
@@ -444,6 +706,7 @@ def run(conn, token: str | None, dry_run: bool) -> dict:
             "total": len(switches), "triggered": len(triggered),
             "pending": len(pending), "not_triggered": len(not_trig),
             "no_data": len(no_data), "manual": len(manual),
+            "manual_with_data": sum(1 for s in manual if s.get("has_data")),
             "unsupported": len(unsupported),
         },
         "triggered": triggered, "pending": pending,
@@ -465,6 +728,35 @@ def fm(v, digits=2):
             return f"{v:.6f}"
         return f"{v:,.{digits}f}"
     return str(v)
+
+
+def fmt_metrics(m: dict | None) -> str:
+    """把指标字典渲染成人读的一行（大数字转 M/B，天数带单位）。"""
+    if not m:
+        return "—"
+    parts = []
+    for k, v in m.items():
+        if v is None:
+            continue
+        if isinstance(v, float):
+            if k.endswith("_USD") or k in ("OI", "LIQ24H", "LONG_LIQ24H", "SHORT_LIQ24H",
+                                            "TVL", "FEE24H", "FEE7D", "FEE30D",
+                                            "NEXT_UNLOCK_USD"):
+                if abs(v) >= 1e9:
+                    parts.append(f"{k} {v/1e9:.2f}B")
+                elif abs(v) >= 1e6:
+                    parts.append(f"{k} {v/1e6:.2f}M")
+                elif abs(v) >= 1e3:
+                    parts.append(f"{k} {v/1e3:.1f}K")
+                else:
+                    parts.append(f"{k} {v:.0f}")
+            else:
+                parts.append(f"{k} {v:g}")
+        elif isinstance(v, int):
+            parts.append(f"{k} {v}")
+        else:
+            parts.append(f"{k} {v}")
+    return " ｜ ".join(parts) if parts else "—"
 
 
 def fmt_conds(sw: dict) -> str:
@@ -535,14 +827,38 @@ def render_md(res: dict) -> str:
         L.append("")
 
     if res["manual"]:
-        L.append(f"## 📅 人工/事件项（{len(res['manual'])} 条，需自己盯日历）")
-        L.append("")
-        L.append("| 开关 | 币 | 频率 | 触发条件 |")
-        L.append("|---|---|---|---|")
-        for sw in res["manual"]:
-            L.append(f"| {sw['switch_id']} | {sw['token']} | {sw['freq'] or '—'} "
-                     f"| {sw['threshold'] or '—'} |")
-        L.append("")
+        with_data = [s for s in res["manual"] if s.get("has_data")]
+        without = [s for s in res["manual"] if not s.get("has_data")]
+        if with_data:
+            L.append(f"## 📊 人工/事件项·已附指标（{len(with_data)} 条）")
+            L.append("")
+            L.append("> 这些开关**没有 `trigger_json`**，阈值属投资判断，脚本不代你定。")
+            L.append("> 但数据已经抓好摆在这里，不用再去别处翻。")
+            L.append("")
+            L.append("| 开关 | 币 | 实时指标 | 触发条件（人读） |")
+            L.append("|---|---|---|---|")
+            for sw in with_data:
+                L.append(f"| {sw['switch_id']} | {sw['token']} "
+                         f"| {fmt_metrics(sw.get('metrics'))} "
+                         f"| {sw['threshold'] or '—'} |")
+            L.append("")
+            notes = [(s["switch_id"], n) for s in with_data for n in (s.get("data_notes") or [])]
+            if notes:
+                L.append("**数据备注：**")
+                L.append("")
+                for sid, n in notes[:15]:
+                    L.append(f"- `{sid}` — {n}")
+                L.append("")
+
+        if without:
+            L.append(f"## 📅 人工/事件项·无数据源（{len(without)} 条，需自己盯日历）")
+            L.append("")
+            L.append("| 开关 | 币 | 频率 | 触发条件 |")
+            L.append("|---|---|---|---|")
+            for sw in without:
+                L.append(f"| {sw['switch_id']} | {sw['token']} | {sw['freq'] or '—'} "
+                         f"| {sw['threshold'] or '—'} |")
+            L.append("")
 
     if res["unsupported"]:
         kinds = sorted({sw.get("data_kind") for sw in res["unsupported"] if sw.get("data_kind")})

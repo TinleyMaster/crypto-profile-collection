@@ -54,6 +54,8 @@ class Settings:
     smtp_from: str | None = None
     # 系统维护告警专用收件人（仅发管理员）
     admin_email: str | None = None
+    # 投研报告默认收件人（留空则回退 SMTP_TO）
+    research_report_to: str | None = None
     # ── KOL 信号自动交易（币胜操盘手日记 → 币安子账户）──
     # IMAP 收信（默认复用 SMTP_USER / SMTP_PASS，QQ 授权码通用）
     imap_host: str = "imap.qq.com"
@@ -162,6 +164,7 @@ def get_settings(require_database: bool = True) -> Settings:
         smtp_to=os.getenv("SMTP_TO", "").strip() or None,
         smtp_from=os.getenv("SMTP_FROM", "").strip() or None,
         admin_email=os.getenv("ADMIN_EMAIL", "").strip() or None,
+        research_report_to=os.getenv("RESEARCH_REPORT_TO", "").strip() or None,
         imap_host=os.getenv("IMAP_HOST", "imap.qq.com").strip() or "imap.qq.com",
         imap_port=int(os.getenv("IMAP_PORT", "993") or 993),
         imap_user=os.getenv("IMAP_USER", "").strip() or None,

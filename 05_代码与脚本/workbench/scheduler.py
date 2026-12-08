@@ -501,6 +501,14 @@ SCHEDULE: list[tuple[str, str, str, list[str], str, str]] = [
      "CMC 下次解锁抓取（每日 21:50，P1.7 补强 → biz.asset_unlock_next_cmc，reaction 前）", "core"),
     ("asset_unlock_reaction_batch", "55 21 * * *", "asset_unlock_reaction.py", ["--batch"],
      "解锁表现批量物化（每日 21:55，P1.7 → biz.asset_unlock_reaction）", "core"),
+    # 跨所 OI 采集（2026-10-22 补链）：与 OFI 完全同型的断更事故——
+    #   biz.cg_oi_hist 有 92 万行、ts 覆盖整一年，但 fetched_at 全在 10-06 07:28
+    #   ~ 10-07 06:11 这 8 小时内，仓库里**没有任何写入方**。表停在 10-07，
+    #   7 个 sop 开关（coinglass_oi）拿到的是两周前的 OI。
+    #   排 20:00 而非跟 cg_taker 挤在 21 点：两个都要 CoinGlass 额度，
+    #   524 币 × 2.5s ≈ 22 min，20:00 跑完不影响 21:15 的 OFI 采集。
+    ("cg_oi_ingest", "0 20 * * *", "ingest_cg_oi.py", [],
+     "跨所聚合 OI 采集（每日 20:00 → biz.cg_oi_hist，供 sop coinglass_oi 开关）", "core"),
     # OFI 采集（P1.8 补链）：asset_flow_factor 的资金流分有 40% 权重来自
     #   biz.cg_taker_volume_hist，但该表此前**无任何定时写入方**（2026-10-22 审计：
     #   919k 行全在一次 8 小时历史回填中写入，此后断更 15 天，因子静默用旧数据打分）。

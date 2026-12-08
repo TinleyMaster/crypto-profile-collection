@@ -137,6 +137,12 @@ class Store:
             cols = {r["name"] for r in c.execute(f"PRAGMA table_info({table})")}
             if "account" not in cols:
                 c.execute(f"ALTER TABLE {table} ADD COLUMN account TEXT")
+        # exec_order.leverage：成交当时的实际杠杆倍数（2026-12-08）。
+        # 不存这个就只能拿「当前配置」倒推，而配置会被改（1x → 10x 已发生一次），
+        # 历史成交的保证金/收益率就会算错。NULL = 该功能上线前的旧行，按 1x 处理。
+        exec_cols = {r["name"] for r in c.execute("PRAGMA table_info(exec_order)")}
+        if "leverage" not in exec_cols:
+            c.execute("ALTER TABLE exec_order ADD COLUMN leverage REAL")
         c.execute("CREATE INDEX IF NOT EXISTS idx_exec_order_account ON exec_order(account)")
         c.execute("CREATE INDEX IF NOT EXISTS idx_signal_account ON follow_signal(account)")
 
@@ -205,7 +211,10 @@ class Store:
             ):
                 d = json.loads(row["payload"])
                 out.append({
+                    "symbol": symbol,
                     "order_time": int(row["order_time"] or 0),
+                    # orderTime 与 order_time 同值：下游（止损取价/展示）两种键名都在用
+                    "orderTime": int(row["order_time"] or 0),
                     "side": str(d.get("side") or "").upper(),
                     "position_side": str(d.get("positionSide") or "").upper(),
                     "qty": float(d.get("executedQty") or 0),
@@ -328,12 +337,13 @@ class Store:
         with self._lock, self._db() as c:
             try:
                 c.execute(
-                    "INSERT INTO exec_order(client_order_id,account,signal_id,exchange_order_id,status,filled_qty,avg_price,created_at)"
-                    " VALUES(?,?,?,?,?,?,?,?)",
+                    "INSERT INTO exec_order(client_order_id,account,signal_id,exchange_order_id,status,filled_qty,avg_price,leverage,created_at)"
+                    " VALUES(?,?,?,?,?,?,?,?,?)",
                     (
                         order["client_order_id"], order.get("account", "default"),
                         order.get("signal_id"), order.get("exchange_order_id"),
-                        order["status"], order.get("filled_qty", 0), order.get("avg_price"), _now_iso(),
+                        order["status"], order.get("filled_qty", 0), order.get("avg_price"),
+                        order.get("leverage"), _now_iso(),
                     ),
                 )
                 return True
@@ -360,6 +370,25 @@ class Store:
                     "WHERE e.status IN ('paper_filled','live_submitted') AND e.account=?",
                     (account,),
                 ).fetchall()
+            return [dict(r) for r in rows]
+
+    def iter_account_fills(self, account: str) -> list[dict[str, Any]]:
+        """单账户全部已成交明细（含价格与时间），供持仓/盈亏重建。
+
+        与 iter_exec_orders 的区别：这里额外带 avg_price 与 created_at。
+        iter_exec_orders 是敞口估算用（只要数量/方向），不能算成本；
+        重建持仓必须有成交价，否则无法算浮盈与已实现盈亏。
+        按时间升序返回，FIFO 配对依赖这个顺序。
+        """
+        with self._lock, self._db() as c:
+            rows = c.execute(
+                "SELECT e.filled_qty,e.avg_price,e.leverage,e.created_at,f.action,f.symbol "
+                "FROM exec_order e LEFT JOIN follow_signal f ON e.signal_id=f.id "
+                "WHERE e.status IN ('paper_filled','live_submitted') "
+                "AND e.account=? AND e.filled_qty>0 "
+                "ORDER BY e.created_at, e.rowid",
+                (account,),
+            ).fetchall()
             return [dict(r) for r in rows]
 
     # ---------- 通知幂等 ----------

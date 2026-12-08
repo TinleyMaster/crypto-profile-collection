@@ -140,6 +140,7 @@ class PaperExecutor(BaseExecutor):
             "status": "paper_filled",
             "filled_qty": dec.qty,
             "avg_price": dec.signal.price,
+            "leverage": float(getattr(dec, "leverage", 1.0) or 1.0),
         })
         self.log(f"[PAPER/{self.account}] {dec.signal.symbol} {dec.signal.action} "
                  f"qty={dec.qty:.6f} @ {dec.signal.price} lev={dec.leverage}x | {dec.reason}")
@@ -304,6 +305,7 @@ class LiveExecutor(BaseExecutor):
                 "signal_id": dec.signal_id, "exchange_order_id": oid,
                 "status": "live_submitted", "filled_qty": filled_qty,
                 "avg_price": avg_price,
+                "leverage": float(getattr(dec, "leverage", 1.0) or 1.0),
             })
             self.log(f"[LIVE/{self.account}] 提交 {symbol} {side} qty={filled_qty:.6f} "
                      f"@ {avg_price} reduceOnly={bool(params.get('reduceOnly'))}")

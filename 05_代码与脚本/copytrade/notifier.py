@@ -376,10 +376,131 @@ def _rounds_html(orders: list[dict[str, Any]] | None, symbol: str,
     )
 
 
+def _money(v: float | None, sign: bool = True) -> str:
+    """金额展示：None 必须是「—」而不是 0，否则会被读成"不赚不亏"。"""
+    if v is None:
+        return "—"
+    return f"{v:+,.2f}" if sign else f"{v:,.2f}"
+
+
+def _pnl_color(v: float | None) -> str:
+    if v is None:
+        return "#6b7280"
+    return "#dc2626" if v > 0 else ("#16a34a" if v < 0 else "#6b7280")
+
+
+def _portfolio_html(portfolios: list[Any] | None, mode: str = "paper") -> str:
+    """各账户当前持仓与盈亏（按我方成交口径 FIFO 重建）。
+
+    为什么必须按账户分开：sub1/sub2 资金、成交、幂等键全独立，
+    合并成一个数字会让用户误判「两个账户加起来赚了多少」。
+    为什么盈亏不直接取 mirror_position：那是交易员的千万级口径。
+    """
+    if not portfolios:
+        return ""
+    e = html.escape
+    blocks: list[str] = []
+    for pf in portfolios:
+        acct_label = _acct_cn(getattr(pf, "account", ""))
+        un = getattr(pf, "unrealized_pnl", None)
+        realized = float(getattr(pf, "realized_pnl", 0.0) or 0.0)
+        lev = float(getattr(pf, "leverage", 1.0) or 1.0)
+        # 展示实际敞口杠杆（持仓建仓名义/占用保证金），而不是配置里的目标杠杆：
+        # 配置从 1x 改到 10x 时存量仓位仍是 1x，写 10x 会与保证金数字自相矛盾。
+        eff_lev = float(getattr(pf, "effective_leverage", lev) or lev)
+        rows: list[str] = []
+        for p in getattr(pf, "positions", []):
+            side_zh = "做多" if p.side == "LONG" else "做空"
+            side_color = "#dc2626" if p.side == "LONG" else "#16a34a"
+            if p.mark_price is not None:
+                price_txt = f"{p.mark_price:,.6g}"
+                ts = getattr(p, "mark_ts", None)
+                if ts:
+                    # paper 无行情：现价只是最近一笔成交价，必须标截止时间
+                    try:
+                        bj = timezone(timedelta(hours=8))
+                        label = datetime.fromtimestamp(float(ts) / 1000, tz=timezone.utc) \
+                            .astimezone(bj).strftime("%m-%d %H:%M")
+                        price_txt += (f"<div style='font-size:10px;color:#b45309'>"
+                                      f"近似价·截至 {label}</div>")
+                    except (ValueError, TypeError, OSError, OverflowError):
+                        price_txt += "<div style='font-size:10px;color:#b45309'>近似价</div>"
+            else:
+                price_txt = "<span style='color:#b45309'>取价失败</span>"
+            pos_lev = float(getattr(p, "leverage", 1.0) or 1.0)
+            rows.append(
+                "<tr>"
+                f"<td style='padding:5px 8px;border:1px solid #eee'><b>{e(str(p.symbol))}</b></td>"
+                f"<td style='padding:5px 8px;border:1px solid #eee;color:{side_color}'>"
+                f"<b>{side_zh}</b></td>"
+                f"<td style='padding:5px 8px;border:1px solid #eee'>{_qty_with_unit(p.qty, str(p.symbol))}</td>"
+                f"<td style='padding:5px 8px;border:1px solid #eee'>{p.avg_entry:,.6g}</td>"
+                f"<td style='padding:5px 8px;border:1px solid #eee'>{price_txt}</td>"
+                f"<td style='padding:5px 8px;border:1px solid #eee'>{_money(p.unrealized)}</td>"
+                f"<td style='padding:5px 8px;border:1px solid #eee;color:{_pnl_color(p.unrealized)}'>"
+                f"{('%.2f%%' % p.unrealized_pct) if p.unrealized_pct is not None else '—'}</td>"
+                "</tr>"
+            )
+        if not rows:
+            body = ("<div style='font-size:13px;color:#6b7280;padding:6px 2px'>"
+                    "当前无持仓（已全部平仓）</div>")
+        else:
+            body = (
+                "<table style='border-collapse:collapse;width:100%;font-size:12px'>"
+                "<tr style='background:#f5f5f5'>"
+                "<th style='padding:5px 8px;border:1px solid #eee'>品种</th>"
+                "<th style='padding:5px 8px;border:1px solid #eee'>方向</th>"
+                "<th style='padding:5px 8px;border:1px solid #eee'>持仓量</th>"
+                "<th style='padding:5px 8px;border:1px solid #eee'>成本价</th>"
+                "<th style='padding:5px 8px;border:1px solid #eee'>现价</th>"
+                "<th style='padding:5px 8px;border:1px solid #eee'>浮动盈亏</th>"
+                "<th style='padding:5px 8px;border:1px solid #eee'>保证金收益率</th>"
+                "</tr>" + "".join(rows) + "</table>"
+            )
+        missing = getattr(pf, "missing_price", []) or []
+        missing_note = ("" if not missing else
+                        f"<div style='font-size:11px;color:#b45309;margin-top:4px'>"
+                        f"⚠ 以下品种取不到现价，浮动盈亏不参与合计："
+                        f"{e('、'.join(missing))}</div>")
+        equity = getattr(pf, "equity", None)
+        body += (
+            "<div style='font-size:12px;color:#374151;margin-top:6px;line-height:1.9'>"
+            f"已实现盈亏 <b style='color:{_pnl_color(realized)}'>{_money(realized)} USDT</b>"
+            f" · 浮动盈亏 <b style='color:{_pnl_color(un)}'>{_money(un)} USDT</b><br>"
+            f"占用保证金 {_money(float(getattr(pf, 'margin_used', 0) or 0), sign=False)} USDT"
+            f" · 持仓名义 {_money(float(getattr(pf, 'open_notional', 0) or 0), sign=False)} USDT"
+            f" · 实际杠杆 {eff_lev:.2f}x"
+            + (f"<br>权益估算 {_money(equity, sign=False)} USDT"
+               f"（分配资金 {_money(float(getattr(pf, 'allocated_capital', 0) or 0), sign=False)}"
+               f" + 已实现 + 浮动）" if equity is not None else "")
+            + "</div>"
+            + missing_note
+        )
+        blocks.append(
+            "<div style='border:1px solid #dbeafe;border-radius:8px;padding:10px 12px;"
+            "margin:10px 0;background:#f8fafc'>"
+            f"<div style='font-size:14px;font-weight:bold;margin-bottom:6px'>"
+            f"💼 {e(acct_label)} 当前持仓</div>"
+            + body + "</div>"
+        )
+    mode_note = ("模拟盘按我方模拟成交价重建" if str(mode).strip().lower() == "paper"
+                 else "实盘按我方真实成交价重建")
+    return (
+        "<div style='margin-top:18px;padding-top:12px;border-top:2px solid #e5e7eb'>"
+        "<div style='font-size:15px;font-weight:bold;margin-bottom:2px'>"
+        "📊 账户当前持仓与盈亏</div>"
+        f"<div style='font-size:11px;color:#6b7280;margin-bottom:4px'>"
+        f"{mode_note}（FIFO 配对，单位 USDT）；持仓量已含杠杆放大，盈亏不再乘倍数。</div>"
+        + "".join(blocks) +
+        "</div>"
+    )
+
+
 def build_open_signal_html(sig: Any, outcomes: list[AccountOutcome],
                            mode: str, note: str = "",
                            leader_name: str = "",
-                           orders: list[dict[str, Any]] | None = None) -> str:
+                           orders: list[dict[str, Any]] | None = None,
+                           portfolios: list[Any] | None = None) -> str:
     """构建开仓信号提醒 HTML（所有外部字段转义，防注入/破版）。"""
     e = html.escape
     side = "开多" if getattr(sig, "direction", 0) > 0 else "开空"
@@ -464,6 +585,7 @@ def build_open_signal_html(sig: Any, outcomes: list[AccountOutcome],
         </tr>
         {''.join(rows)}
       </table>
+      {_portfolio_html(portfolios, mode)}
       {_rounds_html(orders, str(getattr(sig, "symbol", "")), getattr(sig, "order_time", None))}
       {f'<p style="color:#b45309">{e(note)}</p>' if note else ''}
       <p style="color:#888;font-size:12px">本邮件仅提醒，不影响交易执行；同一笔成交只通知一次。</p>
@@ -474,7 +596,8 @@ def build_open_signal_html(sig: Any, outcomes: list[AccountOutcome],
 def build_action_digest_html(symbol: str, events: list[OpenSignalEvent],
                              mode: str, window_start: float, window_sec: int,
                              note: str = "", leader_name: str = "",
-                             orders: list[dict[str, Any]] | None = None) -> str:
+                             orders: list[dict[str, Any]] | None = None,
+                             portfolios: list[Any] | None = None) -> str:
     """构建「同品种 N 分钟汇总」HTML（2026-12-03 可读性重做）。
 
     用户反馈「完全看不懂」，根因不是排版而是口径缺失：
@@ -578,6 +701,7 @@ def build_action_digest_html(symbol: str, events: list[OpenSignalEvent],
       <p style="font-size:15px;line-height:1.7"><b>{n} 笔操作</b>：{e(summary)}。
         每笔列出成交时间、价格、数量单位和我方跟随结果。</p>
       {''.join(cards)}
+      {_portfolio_html(portfolios, mode)}
       {_rounds_html(orders, e_symbol, events[0].signal.order_time if events else None)}
       <p style="color:#888;font-size:12px;margin-top:14px;border-top:1px solid #eee;padding-top:10px;line-height:1.8">
         邮件汇总窗口：{e(window_text)}。<b>这是发信窗口，不是成交时间</b>；逐笔成交时间见上方卡片。<br>
@@ -589,10 +713,14 @@ def build_action_digest_html(symbol: str, events: list[OpenSignalEvent],
 class OpenSignalNotifier:
     """开仓信号通知器：开关 → 去重 → 发信 → 记状态，全程异常隔离。"""
 
-    def __init__(self, cfg: Config, store: Any, log: Callable[[str], None]):
+    def __init__(self, cfg: Config, store: Any, log: Callable[[str], None],
+                 portfolio_provider: Callable[[], list[Any]] | None = None):
         self.cfg = cfg
         self.store = store
         self.log = log
+        # 持仓/盈亏提供者（daemon 注入：它才知道账户列表、分配资金与现价来源）。
+        # 为 None 时不展示该段——宁可少一块，也不在邮件里编造持仓。
+        self.portfolio_provider = portfolio_provider
 
     def send(self, event: OpenSignalEvent, note: str = "") -> bool:
         """返回是否真正发出了邮件。任何异常都吞掉，绝不打断交易。"""
@@ -616,7 +744,8 @@ class OpenSignalNotifier:
                        f"{_action_zh(getattr(sig, 'action', ''))}（{side}）")
             body = build_open_signal_html(sig, event.outcomes, self.cfg.mode, note,
                                           leader_name=getattr(self.cfg, "leader_name", ""),
-                                          orders=self._symbol_orders(getattr(sig, "symbol", "")))
+                                          orders=self._symbol_orders(getattr(sig, "symbol", "")),
+                                          portfolios=self._portfolios())
             ok, info = notifier.send(subject, body, from_name="跟单开仓提醒", to=to)
             self.store.mark_notified(key, "open_signal",
                                      "sent" if ok else "failed", info)
@@ -630,6 +759,17 @@ class OpenSignalNotifier:
             except Exception:  # noqa: BLE001
                 pass
             return False
+
+    def _portfolios(self) -> list[Any]:
+        """各账户当前持仓/盈亏；取不到就返回空列表（邮件少一段，绝不报错）。"""
+        fn = self.portfolio_provider
+        if fn is None:
+            return []
+        try:
+            return fn() or []
+        except Exception as ex:  # noqa: BLE001
+            self.log(f"⚠ [邮件] 持仓重建失败: {type(ex).__name__}: {str(ex)[:120]}")
+            return []
 
     def _symbol_orders(self, symbol: str) -> list[dict[str, Any]]:
         """取单品种历史成交给邮件展示；任何失败都返回空，绝不影响发信/交易。"""
@@ -667,7 +807,8 @@ class OpenSignalNotifier:
             body = build_action_digest_html(symbol, events, self.cfg.mode,
                                             window_start, window_sec,
                                             leader_name=getattr(self.cfg, "leader_name", ""),
-                                            orders=self._symbol_orders(symbol))
+                                            orders=self._symbol_orders(symbol),
+                                            portfolios=self._portfolios())
             ok, info = notifier.send(subject, body, from_name="跟单操作汇总", to=to)
             self.store.mark_notified(key, "action_digest",
                                      "sent" if ok else "failed", info)

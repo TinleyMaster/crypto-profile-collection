@@ -24,6 +24,7 @@ from config import Config  # noqa: E402
 from decision import Decision, DecisionEngine  # noqa: E402
 from executor import build_account_executors, build_executor  # noqa: E402
 from notifier import AccountOutcome, OpenSignalEvent, OpenSignalNotifier  # noqa: E402
+from portfolio import Fill, build_portfolio  # noqa: E402
 from source import BinanceCopySource, ReplaySource  # noqa: E402
 from state_machine import (  # noqa: E402
     Confidence, FollowSignal, PositionStateMachine, SignalStatus,
@@ -66,7 +67,8 @@ class CopyTradeDaemon:
                            db_name="replay.sqlite" if cfg.replay_mode else "copytrade.sqlite")
         self.sm = PositionStateMachine(self.log)
         # 邮件通知：默认用真实通知器（开关关闭时是 no-op）；测试可注入 fake
-        self.notifier = notifier or OpenSignalNotifier(cfg, self.store, self.log)
+        self.notifier = notifier or OpenSignalNotifier(
+            cfg, self.store, self.log, portfolio_provider=self.build_portfolios)
         if cfg.replay_mode:
             self.source: Any = ReplaySource(cfg, self.store, self.log)
         else:
@@ -607,6 +609,69 @@ class CopyTradeDaemon:
             opens = [(q, p) for q, p in lots if q > 0 and p > 0]
             entry = (sum(q * p for q, p in opens) / sum(q for q, _ in opens)) if opens else 0.0
             out.append(Position(sym, side, net, entry))
+        return out
+
+    def build_portfolios(self) -> list[Any]:
+        """各账户当前持仓与盈亏（邮件展示用，按我方成交口径 FIFO 重建）。
+
+        只读：不动任何交易状态。任何单个账户失败都不能影响其他账户与发信，
+        因此逐账户 try/except，坏一个就跳过那一个。
+        取价走 _stop_loss_price：live 用交易所公开行情，paper 用最新成交价近似；
+        取不到就是 None → 邮件显示「取价失败」而不是 0。
+        """
+        out: list[Any] = []
+        # 缓存两种形态：实时价 float / 近似价 (price, ts_ms)
+        cached_prices: dict[str, Any] = {}
+
+        def price_of(account: str, symbol: str):
+            """同品种本轮只查一次（持仓表会反复问同一个 symbol）。
+
+            live：返回实时价（float）；paper：返回 (最新成交价, 该成交时间戳)。
+            后者供邮件标「近似价 · 截至 X」，不让人把旧成交价当当前价。
+            """
+            if symbol not in cached_prices:
+                try:
+                    rows = self.store.iter_symbol_orders(symbol)
+                except Exception as ex:  # noqa: BLE001
+                    self.log(f"⚠ [持仓] 取价失败 {symbol}: {type(ex).__name__}")
+                    rows = []
+                client = getattr(self.executors.get(account), "client", None)
+                if callable(getattr(client, "get_price", None)):
+                    cached_prices[symbol] = self._stop_loss_price(account, symbol, rows)
+                else:
+                    # paper：取该品种最新一笔成交（order_time 最大）及时间
+                    best_px, best_ts = None, None
+                    for r in rows:
+                        ts = int(r.get("orderTime") or r.get("order_time") or 0)
+                        px = float(r.get("price") or 0)
+                        if px > 0 and (best_ts is None or ts >= best_ts):
+                            best_px, best_ts = px, ts
+                    cached_prices[symbol] = ((best_px, best_ts)
+                                              if best_px is not None else None)
+            return cached_prices[symbol]
+
+        for acct in self.account_names:
+            try:
+                rows = self.store.iter_account_fills(acct)
+                fills = [
+                    Fill(symbol=str(r.get("symbol") or ""),
+                         action=str(r.get("action") or ""),
+                         qty=float(r.get("filled_qty") or 0),
+                         price=float(r.get("avg_price") or 0),
+                         created_at=str(r.get("created_at") or ""),
+                         # 老成交（leverage 列为 NULL）发生在杠杆功能上线前，按 1x 处理，
+                         # 绝不能拿当前配置的 10x 倒推，否则历史保证金被低估。
+                         leverage=float(r.get("leverage") or 1.0))
+                    for r in rows
+                ]
+                out.append(build_portfolio(
+                    account=acct, fills=fills,
+                    price_lookup=lambda sym, _a=acct: price_of(_a, sym),
+                    allocated_capital=float(self.account_capital.get(acct, 0) or 0),
+                    leverage=float(getattr(self.cfg, "follow_leverage", 1.0) or 1.0),
+                ))
+            except Exception as ex:  # noqa: BLE001 单账户失败不影响其他账户
+                self.log(f"⚠ [持仓] {acct} 重建失败: {type(ex).__name__}: {str(ex)[:120]}")
         return out
 
     def _stop_loss_price(self, account: str, symbol: str,

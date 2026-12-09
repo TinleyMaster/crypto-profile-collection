@@ -290,13 +290,36 @@ def _holds_text(ms: float) -> str:
     return f"{hours / 24.0:.1f} 天"
 
 
+def _mark_price_for_symbol(portfolios: list[Any] | None, symbol: str) -> float | None:
+    """从「当前持仓」里取该品种现价，供仓位历史估算未平仓浮盈亏。
+
+    取不到就返回 None——渲染层会显示「—（未结算）」，绝不用已平部分的实现
+    盈亏冒充当前浮盈亏（2026-12-08 实拍 bug）。
+    """
+    for pf in portfolios or []:
+        for pos in getattr(pf, "positions", []) or []:
+            if str(getattr(pos, "symbol", "")) != symbol:
+                continue
+            try:
+                v = float(getattr(pos, "mark_price", None))
+            except (TypeError, ValueError):
+                return None
+            return v if v > 0 else None
+    return None
+
+
 def _rounds_html(orders: list[dict[str, Any]] | None, symbol: str,
-                 cur_order_time: Any = None, max_rounds: int = 3) -> str:
+                 cur_order_time: Any = None, max_rounds: int = 3,
+                 mark_price: float | None = None) -> str:
     """该品种仓位历史（币安 App 时间线口径）：标出本单所在轮次。
 
     用户要求「再加上此单的仓位历史」——单看一笔开仓看不出后来赚了还是亏了，
     只有把同品种的完整轮次摆出来，才能判断这笔跟单值不值得跟。
     只展示最近 max_rounds 轮，避免邮件过长。
+
+    ⚠ 盈亏口径（2026-12-08 修正）：`pnl` 来自平仓单 totalPnl，只在【平仓】时累加，
+    未平仓轮次的它只代表「已平部分的实现盈亏」，绝不能当当前盈亏显示。
+    未平仓轮次有现价时按现价 × 剩余张数算浮盈亏，无现价则显示「—（未结算）」。
     """
     rounds = _reconstruct_rounds(orders)
     if not rounds:
@@ -336,9 +359,34 @@ def _rounds_html(orders: list[dict[str, Any]] | None, symbol: str,
         close_qty = sum(float(o.get("qty") or 0) for o in r["closes"])
         close_px, _ = _wavg(r["closes"])
         closed = abs(r["net"]) < 1e-8 and bool(r["closes"])
-        pnl = r["pnl"]
-        pnl_color = "#dc2626" if pnl > 0 else ("#16a34a" if pnl < 0 else "#6b7280")
-        pnl_text = f"{pnl:+,.2f} USDT" if abs(pnl) > 1e-12 else "—（未平仓）"
+        # pnl 只在平仓单出现时累加 ⇒ 对未平仓轮次它只是「已平部分的实现盈亏」。
+        realized = float(r["pnl"] or 0)
+        remaining = abs(float(r["net"] or 0))
+
+        if closed:
+            pnl_label = "对方盈亏"
+            pnl_text = (f"{realized:+,.2f} USDT" if abs(realized) > 1e-12
+                        else "—（未平仓）")
+            pnl_color = ("#dc2626" if realized > 0
+                         else ("#16a34a" if realized < 0 else "#6b7280"))
+        else:
+            # 🔴 2026-12-08 实拍 bug：做多开仓 134.9891 / 现价 132.938，
+            # 邮件却显示「对方盈亏 +35,285.55」——那是已平部分实现盈亏，
+            # 被当成当前浮盈亏，方向都反了。主数字必须按现价 × 剩余张数重算。
+            mp = float(mark_price) if mark_price else 0.0
+            if mp > 0 and open_px > 0 and remaining > 1e-9:
+                cur_pnl = (mp - open_px) * remaining * (1 if long_side else -1)
+                pnl_label = (f"对方浮盈亏（现价 {mp:,.4f} × 剩余 "
+                             f"{remaining:,.2f} 张）")
+                pnl_text = f"{cur_pnl:+,.2f} USDT"
+                pnl_color = ("#dc2626" if cur_pnl > 0
+                             else ("#16a34a" if cur_pnl < 0 else "#6b7280"))
+            else:
+                pnl_label = "对方盈亏"
+                pnl_text = "—（未结算）"
+                pnl_color = "#6b7280"
+            if abs(realized) > 1e-12:
+                pnl_text += f"；已平部分实现 {realized:+,.2f} USDT"
 
         border = "#f59e0b" if is_cur else "#e5e7eb"
         bg = "#fffbeb" if is_cur else "#fff"
@@ -346,6 +394,10 @@ def _rounds_html(orders: list[dict[str, Any]] | None, symbol: str,
                  "padding:1px 6px;border-radius:9px;margin-left:6px'>本单</span>"
                  if is_cur else "")
 
+        open_line = f"开仓 {_fmt_qty(open_qty)} 张 @ {open_px:,.4f}"
+        if not closed and close_qty > 1e-9:
+            open_line += (f"（累计；已平 {_fmt_qty(close_qty)} 张，"
+                          f"剩余 {_fmt_qty(remaining)} 张）")
         close_line = (f"平仓 {_fmt_qty(close_qty)} 张 @ {close_px:,.4f}"
                       if closed else "<b style='color:#b45309'>持仓中</b>（尚未平仓）")
         cards.append(
@@ -359,9 +411,9 @@ def _rounds_html(orders: list[dict[str, Any]] | None, symbol: str,
                if closed else "")
             + "</span></div>"
             "<div style='font-size:12px;color:#374151;line-height:1.85;margin-top:4px'>"
-            f"开仓 {_fmt_qty(open_qty)} 张 @ {open_px:,.4f}<br>"
+            f"{open_line}<br>"
             f"{close_line}<br>"
-            f"对方盈亏 <b style='color:{pnl_color}'>{e(pnl_text)}</b>"
+            f"{pnl_label} <b style='color:{pnl_color}'>{e(pnl_text)}</b>"
             "</div></div>"
         )
 
@@ -370,7 +422,8 @@ def _rounds_html(orders: list[dict[str, Any]] | None, symbol: str,
         "<div style='font-size:14px;font-weight:bold;margin-bottom:2px'>"
         f"📊 {e(str(symbol))} 仓位历史</div>"
         f"<div style='font-size:11px;color:#6b7280;margin-bottom:6px'>{e(head_note)}；"
-        "每轮 = 从建仓到清仓的完整过程，盈亏为对方实际结果。</div>"
+        "已平轮次为对方实际盈亏；持仓中轮次按现价估算浮盈亏，"
+        "并单列已平部分实现盈亏。</div>"
         + "".join(cards) +
         "</div>"
     )
@@ -586,7 +639,10 @@ def build_open_signal_html(sig: Any, outcomes: list[AccountOutcome],
         {''.join(rows)}
       </table>
       {_portfolio_html(portfolios, mode)}
-      {_rounds_html(orders, str(getattr(sig, "symbol", "")), getattr(sig, "order_time", None))}
+      {_rounds_html(orders, str(getattr(sig, "symbol", "")),
+                    getattr(sig, "order_time", None),
+                    mark_price=_mark_price_for_symbol(
+                        portfolios, str(getattr(sig, "symbol", ""))))}
       {f'<p style="color:#b45309">{e(note)}</p>' if note else ''}
       <p style="color:#888;font-size:12px">本邮件仅提醒，不影响交易执行；同一笔成交只通知一次。</p>
     </div>
@@ -702,7 +758,9 @@ def build_action_digest_html(symbol: str, events: list[OpenSignalEvent],
         每笔列出成交时间、价格、数量单位和我方跟随结果。</p>
       {''.join(cards)}
       {_portfolio_html(portfolios, mode)}
-      {_rounds_html(orders, e_symbol, events[0].signal.order_time if events else None)}
+      {_rounds_html(orders, e_symbol,
+                    events[0].signal.order_time if events else None,
+                    mark_price=_mark_price_for_symbol(portfolios, str(symbol)))}
       <p style="color:#888;font-size:12px;margin-top:14px;border-top:1px solid #eee;padding-top:10px;line-height:1.8">
         邮件汇总窗口：{e(window_text)}。<b>这是发信窗口，不是成交时间</b>；逐笔成交时间见上方卡片。<br>
         本邮件仅提醒，不影响交易执行；同一品种同一时段只发一封。{e(note) if note else ''}</p>

@@ -21,6 +21,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from notifier import (  # noqa: E402
     _holds_text,
+    _mark_price_for_symbol,
     _reconstruct_rounds,
     _rounds_html,
     _wavg,
@@ -178,3 +179,98 @@ def test_history_absent_when_no_orders():
     ev = OpenSignalEvent(_sig(), [])
     body = build_action_digest_html("BTCUSDT", [ev], "paper", 2999.0, 300)
     assert "仓位历史" not in body
+
+
+# ───────────── 2026-12-08 实拍 bug：未平仓轮次盈亏口径 ─────────────
+# 邮件：做多开仓 134.9891 / 现价 132.938，却显示「对方盈亏 +35,285.55」。
+# 根因：pnl 只在平仓单累加，未平仓轮次的它是「已平部分实现盈亏」，
+#       渲染层却当当前盈亏显示，方向与数值都与现价矛盾。
+
+def test_unclosed_round_uses_mark_price_not_realized_pnl():
+    """持仓中轮次必须按现价×剩余张数算浮盈亏，已平部分只能作附注。"""
+    orders = [
+        _o(1_000_000, "BUY", "LONG", 30000.0, 134.99),
+        _o(2_000_000, "BUY", "LONG", 6132.42, 134.98),
+        _o(3_000_000, "SELL", "LONG", 5000.0, 135.0, 35285.55),
+    ]
+    html = _rounds_html(orders, "NVDAUSDT", mark_price=132.938)
+    assert "对方浮盈亏" in html, html
+    assert "已平部分实现 +35,285.55 USDT" in html, html
+    assert "持仓中" in html
+    assert "剩余" in html and "累计" in html
+    # 现价 132.938 < 均价约 134.988 ⇒ 必须显示负浮亏，不能再是 +35,285
+    assert "-63," in html or "-64," in html, html
+
+
+def test_unclosed_round_without_mark_price_shows_unsettled():
+    """拿不到现价就显示未结算，绝不拿已平实现盈亏冒充当前盈亏。"""
+    orders = [
+        _o(1_000_000, "BUY", "LONG", 2.0, 100.0),
+        _o(2_000_000, "SELL", "LONG", 1.0, 110.0, 10.0),
+    ]
+    html = _rounds_html(orders, "BTCUSDT")
+    assert "—（未结算）" in html
+    assert "已平部分实现 +10.00 USDT" in html
+    assert "对方浮盈亏" not in html
+
+
+def test_closed_round_keeps_actual_pnl_label():
+    """已平仓轮次行为不变：仍显示对方实际盈亏，不受现价影响。"""
+    orders = [
+        _o(1_000_000, "BUY", "LONG", 1.0, 100.0),
+        _o(2_000_000, "SELL", "LONG", 1.0, 110.0, 10.0),
+    ]
+    html = _rounds_html(orders, "BTCUSDT", mark_price=120.0)
+    assert "对方盈亏" in html
+    assert "+10.00 USDT" in html
+    assert "对方浮盈亏" not in html
+    assert "已平部分实现 +" not in html  # 已平轮次不显示附注（头注说明不算）
+
+
+def test_short_unclosed_round_sign_is_inverted():
+    """空头未平仓：现价高于开仓价才是浮亏，方向不能反。"""
+    orders = [
+        _o(1_000_000, "SELL", "SHORT", 3.0, 100.0),
+        _o(2_000_000, "BUY", "SHORT", 1.0, 90.0, 10.0),
+    ]
+    html = _rounds_html(orders, "ETHUSDT", mark_price=110.0)
+    # 剩余 2 张，现价 110 > 100 ⇒ 空头浮亏 -20
+    assert "对方浮盈亏" in html
+    assert "-20.00 USDT" in html, html
+    assert "已平部分实现 +10.00 USDT" in html
+
+
+def test_mark_price_for_symbol_lookup():
+    """现价从当前持仓取；取不到返回 None，不误用别的品种。"""
+    from types import SimpleNamespace
+    pfs = [SimpleNamespace(positions=[
+        SimpleNamespace(symbol="BTCUSDT", mark_price=132.938),
+    ])]
+    assert _mark_price_for_symbol(pfs, "BTCUSDT") == pytest.approx(132.938)
+    assert _mark_price_for_symbol(pfs, "ETHUSDT") is None
+    assert _mark_price_for_symbol(None, "BTCUSDT") is None
+    assert _mark_price_for_symbol([SimpleNamespace(positions=[])], "BTCUSDT") is None
+
+
+def test_digest_html_uses_portfolio_mark_price():
+    """汇总邮件把持仓现价传进仓位历史，不能显示已平实现盈亏冒充浮盈。"""
+    from portfolio import AccountPortfolio, PositionView
+    orders = [
+        _o(1_000_000, "BUY", "LONG", 2.0, 100.0),
+        _o(2_000_000, "SELL", "LONG", 1.0, 110.0, 10.0),
+    ]
+    pfs = [AccountPortfolio(
+        account="sub1",
+        positions=[PositionView(symbol="BTCUSDT", side="LONG", qty=1.0,
+                                avg_entry=100.0, mark_price=90.0,
+                                notional=90.0, unrealized=-10.0,
+                                margin=10.0, leverage=10.0)],
+        allocated_capital=1000.0, margin_used=10.0, open_notional=90.0,
+    )]
+    ev = OpenSignalEvent(_sig(), [AccountOutcome("sub1", approved=True, qty=1.0,
+                                                 notional=190.0, executed=True)])
+    body = build_action_digest_html("BTCUSDT", [ev], "paper", 2_999_000.0, 300,
+                                    orders=orders, portfolios=pfs)
+    assert "对方浮盈亏" in body
+    assert "已平部分实现 +10.00 USDT" in body
+    assert "-10.00 USDT" in body  # (90-100)*1 = -10

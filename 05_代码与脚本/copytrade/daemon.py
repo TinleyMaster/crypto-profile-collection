@@ -729,10 +729,11 @@ class CopyTradeDaemon:
 
     def _stop_loss_price(self, account: str, symbol: str,
                          order_rows: list[dict[str, Any]] | None = None) -> float | None:
-        """当前价：live 用交易所公开行情，paper 用本轮最新成交价近似。
+        """当前价：live 用交易所私有接口，paper 用公开行情实时价。
 
         live 取价失败不 fallback 到陈旧成交价——那会用旧价做止损判断，
         可能错过真实亏损；返回 None 让 guard 跳过，下轮再试。
+        paper 只有公开行情拿不到时才回退「本轮最新成交价」。
         """
         ex = self.executors.get(account)
         client = getattr(ex, "client", None)
@@ -744,7 +745,15 @@ class CopyTradeDaemon:
             except Exception as ex_err:  # noqa: BLE001
                 self.log(f"[止损] live 取价失败 {symbol}: {type(ex_err).__name__}，本轮跳过")
                 return None
-        # paper：无实时行情，用本轮成交行里该品种最新价（按 orderTime 取最大）
+        # paper：先取公开行情实时价（2026-12-09 接入）。
+        # 这里必须和展示层用同一个价源，否则止损会拿陈旧成交价做判断：
+        # 实测 NVDA 交易员 11h 未交易，旧成交价一直冻在 132.938（+0.14%），
+        # 而真实价 129.96（-2.10%）—— 若交易员不再交易，价格跌到哪儿止损都不会触发。
+        # 这是安全漏洞，不是显示问题。
+        live = market_price.get_live_price(symbol)
+        if live is not None:
+            return live
+        # 实时价拿不到才回退：取本轮成交行里该品种最新价（按 orderTime 最大）
         best: float | None = None
         best_ts = -1
         for r in (order_rows or []):

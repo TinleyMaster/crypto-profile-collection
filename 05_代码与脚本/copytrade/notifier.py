@@ -481,6 +481,22 @@ def _portfolio_html(portfolios: list[Any] | None, mode: str = "paper") -> str:
             else:
                 price_txt = "<span style='color:#b45309'>取价失败</span>"
             pos_lev = float(getattr(p, "leverage", 1.0) or 1.0)
+            # 止损触发价：只给浮亏百分比，用户不知道「跌到哪儿会被平仓」
+            stop_txt = "<span style='color:#9ca3af'>未启用</span>"
+            sp = getattr(p, "stop_price", None)
+            if sp:
+                spct = float(getattr(p, "stop_pct", 0) or 0)
+                stop_txt = f"{sp:,.6g}"
+                if spct > 0:
+                    stop_txt += (f"<div style='font-size:10px;color:#6b7280'>"
+                                 f"成本{-spct * 100:+.1f}%</div>")
+                if p.mark_price is not None and p.mark_price > 0:
+                    gap = ((p.mark_price - sp) if p.side == "LONG"
+                           else (sp - p.mark_price)) / p.mark_price * 100.0
+                    gap_color = "#dc2626" if gap <= 0.5 else "#6b7280"
+                    gap_word = "已越过" if gap <= 0 else "距"
+                    stop_txt += (f"<div style='font-size:10px;color:{gap_color}'>"
+                                 f"{gap_word}{abs(gap):.2f}%</div>")
             rows.append(
                 "<tr>"
                 f"<td style='padding:5px 8px;border:1px solid #eee'><b>{e(str(p.symbol))}</b></td>"
@@ -489,6 +505,7 @@ def _portfolio_html(portfolios: list[Any] | None, mode: str = "paper") -> str:
                 f"<td style='padding:5px 8px;border:1px solid #eee'>{_qty_with_unit(p.qty, str(p.symbol))}</td>"
                 f"<td style='padding:5px 8px;border:1px solid #eee'>{p.avg_entry:,.6g}</td>"
                 f"<td style='padding:5px 8px;border:1px solid #eee'>{price_txt}</td>"
+                f"<td style='padding:5px 8px;border:1px solid #eee'>{stop_txt}</td>"
                 f"<td style='padding:5px 8px;border:1px solid #eee'>{_money(p.unrealized)}</td>"
                 f"<td style='padding:5px 8px;border:1px solid #eee;color:{_pnl_color(p.unrealized)}'>"
                 f"{('%.2f%%' % p.unrealized_pct) if p.unrealized_pct is not None else '—'}</td>"
@@ -506,6 +523,7 @@ def _portfolio_html(portfolios: list[Any] | None, mode: str = "paper") -> str:
                 "<th style='padding:5px 8px;border:1px solid #eee'>持仓量</th>"
                 "<th style='padding:5px 8px;border:1px solid #eee'>成本价</th>"
                 "<th style='padding:5px 8px;border:1px solid #eee'>现价</th>"
+                "<th style='padding:5px 8px;border:1px solid #eee'>止损价</th>"
                 "<th style='padding:5px 8px;border:1px solid #eee'>浮动盈亏</th>"
                 "<th style='padding:5px 8px;border:1px solid #eee'>保证金收益率</th>"
                 "</tr>" + "".join(rows) + "</table>"

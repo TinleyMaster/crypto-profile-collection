@@ -722,6 +722,8 @@ class CopyTradeDaemon:
                     price_lookup=lambda sym, _a=acct: price_of(_a, sym),
                     allocated_capital=float(self.account_capital.get(acct, 0) or 0),
                     leverage=float(getattr(self.cfg, "follow_leverage", 1.0) or 1.0),
+                    # 止损价随持仓一起展示：只看浮亏百分比看不出「跌到哪儿会被平仓」
+                    stop_loss_pct=float(getattr(self.cfg, "stop_loss_pct", 0.0) or 0.0),
                 ))
             except Exception as ex:  # noqa: BLE001 单账户失败不影响其他账户
                 self.log(f"⚠ [持仓] {acct} 重建失败: {type(ex).__name__}: {str(ex)[:120]}")

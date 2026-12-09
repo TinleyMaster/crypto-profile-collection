@@ -60,6 +60,10 @@ class PositionView:
     mark_ts: float | None = None  # 现价来源时间（毫秒）；None = 实时行情
     lots: int = 1
     opened_at: str = ""
+    # 止损触发价（成本 × (1∓stop_loss_pct)）。0/None = 未启用止损。
+    # 为什么要显示：用户只看到浮亏 -2%，不知道跌到哪儿会被平仓。
+    stop_price: float | None = None
+    stop_pct: float = 0.0
 
     @property
     def price_is_approx(self) -> bool:
@@ -151,6 +155,7 @@ def build_portfolio(
     price_lookup: Callable[[str], float | None] | None = None,
     allocated_capital: float = 0.0,
     leverage: float = 1.0,
+    stop_loss_pct: float = 0.0,
 ) -> AccountPortfolio:
     """构建单账户持仓视图。price_lookup 返回 None 时该品种浮盈留空。"""
     fills = list(fills)
@@ -215,6 +220,12 @@ def build_portfolio(
         if mark_f is not None:
             unrealized = (mark_f - avg_entry) * qty * (1 if side == "LONG" else -1)
             unrealized_pct = (unrealized / margin * 100.0) if margin > 0 else None
+        # 止损触发价：多头在成本下方，空头在上方（与 protective.trigger_price 同口径）
+        stop_pct = max(0.0, float(stop_loss_pct or 0.0))
+        stop_price: float | None = None
+        if stop_pct > 0 and avg_entry > 0:
+            stop_price = (avg_entry * (1.0 - stop_pct) if side == "LONG"
+                          else avg_entry * (1.0 + stop_pct))
         pf.positions.append(PositionView(
             symbol=symbol, side=side, qty=qty, avg_entry=avg_entry,
             mark_price=mark_f, notional=notional, unrealized=unrealized,
@@ -223,6 +234,7 @@ def build_portfolio(
             leverage=(qty * avg_entry / margin) if margin > 0 else lev,
             mark_ts=mark_ts, lots=len(lots),
             opened_at=opened_at.get((symbol, side), ""),
+            stop_price=stop_price, stop_pct=stop_pct,
         ))
         pf.open_notional += notional
         pf.margin_used += margin

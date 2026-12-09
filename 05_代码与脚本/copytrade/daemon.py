@@ -24,6 +24,7 @@ from config import Config  # noqa: E402
 from config import _int  # noqa: E402  # 仅用于巡检间隔环境变量
 from decision import Decision, DecisionEngine  # noqa: E402
 from executor import build_account_executors, build_executor  # noqa: E402
+import market_price  # noqa: E402  公开行情取价（paper 持仓浮盈按现价算）
 from notifier import AccountOutcome, OpenSignalEvent, OpenSignalNotifier  # noqa: E402
 from portfolio import Fill, build_portfolio  # noqa: E402
 from source import BinanceCopySource, ReplaySource  # noqa: E402
@@ -672,7 +673,15 @@ class CopyTradeDaemon:
                 if callable(getattr(client, "get_price", None)):
                     cached_prices[symbol] = self._stop_loss_price(account, symbol, rows)
                 else:
-                    # paper：取该品种最新一笔成交（order_time 最大）及时间
+                    # paper：先取公开行情实时价（2026-12-09 接入）。
+                    # 之前只用最近一笔成交价，NVDA 用 132.938 算出 +4.25 浮盈，
+                    # 而当时真实价 130.02、实为浮亏 61.7 —— 方向都是反的。
+                    # 实时价拿不到才回退「最新成交价 + 时间戳」，邮件会标近似价。
+                    live = market_price.get_live_price(symbol)
+                    if live is not None:
+                        cached_prices[symbol] = live
+                        return cached_prices[symbol]
+                    # 回退：取该品种最新一笔成交（order_time 最大）及时间
                     best_px, best_ts = None, None
                     for r in rows:
                         ts = int(r.get("orderTime") or r.get("order_time") or 0)

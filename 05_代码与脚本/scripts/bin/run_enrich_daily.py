@@ -17,12 +17,16 @@
     3. 日志落盘滚动 —— 每天一个文件，默认保留 14 天。
     4. 结束写 SUMMARY —— 退出码 / 耗时 / 从日志里抓到的新增标签数。
 
-三种模式（同一个脚本、同一把锁，互斥运行）：
+四种模式（同一个脚本、同一把锁，互斥运行）：
     daily（默认）—— 每日全量：清 medium 验证 + 无标签长尾，跑一晚。
     hot          —— 每 30 分钟热跑：只捞最近 4h 窗口内的新地址，把
                     「大额转账出现 → 打上标签」的间隔从最坏近 24h 压到 ~30min。
     backlog      —— 每 30 分钟清积压：不限时间窗，按 whale 候选榜 + 频次从全库
                     长尾里取（每链 --limit 400，约 13 分钟跑完），把历史积压慢慢啃完。
+    holders      —— 每日一次大户标签：从 holder 快照「最近快照」提取持仓大户地址
+                    （每个 asset 取最新一份 top_holders_json），EVM 走 Etherscan 系
+                    爬取、Solana 走 Vybe API。解决截图里「大户持仓变化表大量裸地址
+                    无标签」的问题。与转账队列互补，单独 mode 不挤占 daily 配额。
 
 为什么必须三种模式并存：
     热跑解决了「新转账打标太慢」，但清不掉历史长尾；全量解决了长尾，但一天只跑
@@ -71,6 +75,17 @@
               -ExecutionTimeLimit (New-TimeSpan -Minutes 25)
     Register-ScheduledTask -TaskName "CryptoOnchainEnrichHot" -Action $actH `
              -Trigger $trgH -Settings $setH -Force
+
+    # ③ 大户标签：每日一次 09:40（错开 daily 全量的 09:00，同一把锁互斥）
+    $actHold = New-ScheduledTaskAction -Execute $py `
+              -Argument "-u `"$sc\\bin\\run_enrich_daily.py`" --mode holders" -WorkingDirectory $sc
+    $trgHold = New-ScheduledTaskTrigger -Daily -At 09:40
+    $setHold = New-ScheduledTaskSettingsSet -StartWhenAvailable -AllowStartIfOnBatteries `
+              -DontStopIfGoingOnBatteries -MultipleInstances IgnoreNew `
+              -ExecutionTimeLimit (New-TimeSpan -Minutes 50)
+    Register-ScheduledTask -TaskName "CryptoOnchainEnrichHolders" -Action $actHold `
+             -Trigger $trgHold -Settings $setHold -Force
+    # Solana 大户需先在 scripts/.env 配 VYBE_API_KEY；未配则只跑 EVM 大户（不阻断）
 
 注册为计划任务（macOS / launchd，2026-10-01 移植）：
     本脚本已跨平台：日志目录、进程扫描、存活判断都按 os.name 分支（POSIX 用
@@ -231,7 +246,23 @@ BACKLOG_ARGS = [
     "--delay", "2.0",
 ]
 
-MODE_ARGS = {"daily": DEFAULT_ARGS, "hot": HOT_ARGS, "backlog": BACKLOG_ARGS}
+# 大户标签参数（--mode holders）。与 daily 的差异都是刻意的：
+#   --from-holders：地址源切为 holder 快照「最近快照」的大户地址（非转账队列）
+#   --chain       ：加 bsc/arb——holder 快照里 bsc 28 万 / eth 31 万，是主力；
+#                   base/polygon 快照无数据，不浪费配额
+#   --limit 500   ：每条链每轮上限（大户队列单独计，不与转账长尾抢）
+#   --min-count 1 ：holder 队列不走频次过滤（get_holder_addresses 直接按 pct 取）
+#   --delay 2.0   ：与 daily 同档保守速率，避免 Etherscan 限流
+HOLDERS_ARGS = [
+    "--chain", "eth,bsc,arb",
+    "--from-holders",
+    "--limit", "500",
+    "--concurrency", "2",
+    "--delay", "2.0",
+]
+
+MODE_ARGS = {"daily": DEFAULT_ARGS, "hot": HOT_ARGS,
+             "backlog": BACKLOG_ARGS, "holders": HOLDERS_ARGS}
 
 # 整体运行上限（分钟）。launchd 没有 Windows 计划任务的 ExecutionTimeLimit 等价项：
 # 子进程若卡死（网络黑洞 / explorer 挂起）会永久占锁，之后每一轮都被单实例保护跳过，
@@ -240,7 +271,7 @@ MODE_ARGS = {"daily": DEFAULT_ARGS, "hot": HOT_ARGS, "backlog": BACKLOG_ARGS}
 # daily 收在 3h（Windows 原为 10h）：它持锁期间 30 分钟档全停，3h 后必须把锁还回去。
 # backlog/hot 从 25 收到 15：上限必须明显小于 30 分钟的节拍，否则单轮收尾会顶到
 # 下一拍、导致那一拍被 StartInterval 整拍跳过（详见 BACKLOG_ARGS 上方注释）。
-MAX_RUNTIME_MIN = {"daily": 180, "hot": 15, "backlog": 15}
+MAX_RUNTIME_MIN = {"daily": 180, "hot": 15, "backlog": 15, "holders": 45}
 
 # 每日全量的触发时刻（与上面注册命令保持一致）。热跑在这个时刻前后
 # HOT_DAILY_GUARD_MIN 分钟内直接跳过：两者抢同一把锁，若热跑恰好先拿到锁，
@@ -624,10 +655,12 @@ def main() -> int:
 
     parser = argparse.ArgumentParser(
         description="本地地址标签富化调度启动器（单实例 + 实时日志）")
-    parser.add_argument("--mode", choices=("daily", "hot", "backlog"), default="daily",
+    parser.add_argument("--mode", choices=("daily", "hot", "backlog", "holders"),
+                        default="daily",
                         help="daily=每日全量（清 medium + 长尾）；"
                              "hot=每 30 分钟热跑（只捞最近 4h 新地址）；"
-                             "backlog=每 30 分钟清积压长尾（不限窗口）")
+                             "backlog=每 30 分钟清积压长尾（不限窗口）；"
+                             "holders=每日一次大户标签（holder 最近快照，EVM+Solana）")
     parser.add_argument("--dry-run", action="store_true",
                         help="只打印将要执行的命令，不真正启动")
     parser.add_argument("--force", action="store_true",
@@ -644,7 +677,8 @@ def main() -> int:
         LOCK_FILE = LOG_DIR / "enrich_daily.lock"
 
     mode = args.mode
-    mode_txt = {"hot": "热跑", "backlog": "清积压", "daily": "每日全量"}[mode]
+    mode_txt = {"hot": "热跑", "backlog": "清积压", "daily": "每日全量",
+                "holders": "大户标签"}[mode]
     # 整体运行上限：launchd 无 ExecutionTimeLimit，卡死的子进程会永久占锁
     max_runtime_min = float(os.environ.get(
         "ENRICH_MAX_RUNTIME_MIN", MAX_RUNTIME_MIN.get(mode, 25)))
@@ -663,9 +697,11 @@ def main() -> int:
         _log("  [dry-run] 未实际执行")
         return 0
 
-    # 热跑/清积压避开每日全量的触发时刻：三者共用一把锁，只要 30 分钟档先抢到锁，
-    # 当日全量就会被单实例保护挡掉，medium 验证与长尾就整整一天不跑。
-    if mode != "daily" and not args.force and _in_daily_guard(datetime.now()):
+    # 热跑/清积压避开每日全量的触发时刻：它们与 daily 共用一把锁，若 30 分钟档
+    # 先抢到锁，当日全量就会被单实例保护挡掉。holders 也是每日一次（非 30 分钟
+    # 档），不该被这个 guard 跳过，故与 daily 一起豁免。
+    if mode not in ("daily", "holders") and not args.force \
+            and _in_daily_guard(datetime.now()):
         _log(f"  ⏸ 距每日全量（{DAILY_TRIGGER_HOUR:02d}:00）不足 "
              f"{HOT_DAILY_GUARD_MIN} 分钟，本次{mode_txt}让位跳过")
         return 0
@@ -713,10 +749,10 @@ def main() -> int:
             # （上限 45 分钟，等不到才放弃）；热跑保持立即让位。
             running = find_running_enrich_pids()
             if running and not args.force:
-                if mode == "daily":
+                if mode in ("daily", "holders"):
                     wait_max = 45 * 60
                     waited = 0
-                    emit(f"  ⏳ 全量遇到正在运行的实例 (PID={running})，"
+                    emit(f"  ⏳ {mode_txt}遇到正在运行的实例 (PID={running})，"
                          f"等待其结束再上（最长 45 分钟）")
                     while waited < wait_max:
                         time.sleep(30)
@@ -726,12 +762,12 @@ def main() -> int:
                             break
                     if running:
                         emit(f"  ⛔ 等待 {waited // 60} 分钟仍有实例在跑 (PID={running})，"
-                             f"本次全量放弃")
+                             f"本次{mode_txt}放弃")
                         emit(f"[{datetime.now():%Y-%m-%d %H:%M:%S}] END "
                              f"exit=0 耗时={(time.time() - t0) / 60:.1f}分钟 "
                              f"结果=放弃(等待超时)")
                         return 0
-                    emit(f"  ✅ 占用实例已结束（等了 {waited // 60} 分钟），全量继续")
+                    emit(f"  ✅ 占用实例已结束（等了 {waited // 60} 分钟），{mode_txt}继续")
                 else:
                     emit(f"  ⛔ 检测到 {len(running)} 个正在运行的富化进程 "
                          f"(PID={running})，本次跳过以避免抢配额")
@@ -777,6 +813,48 @@ def main() -> int:
                              f"队列退化为频次序: {(mine.stderr or '')[-200:]}")
                 except Exception as e:
                     emit(f"  ⚠️  候选榜刷新异常（不阻断）: {e}")
+                emit("  ── 预步骤完成 ──")
+
+            # --- 预步骤：Solana 大户标签（仅 holders 模式，非致命）---
+            # EVM 大户由主进程 backfill_enrich_labels.py --from-holders 负责；
+            # Solana 走独立的 backfill_solana_labels.py（Vybe API，全量拉标签
+            # 本地匹配），这里在 EVM 主进程启动前先跑一轮。key 从 scripts/.env
+            # 的 VYBE_API_KEY 读（--api-key 不传时脚本自己读），无 key 则跳过——
+            # 绝不能因为 Solana 缺 key 就阻断 EVM 大户爬取。
+            if mode == "holders":
+                emit("  ── 预步骤：Solana 大户标签（Vybe API，最近快照）──")
+                vybe_key = os.environ.get("VYBE_API_KEY", "").strip()
+                if not vybe_key:
+                    # 子进程会自己 load_local_env_file()，这里仅读 env 判断要不要跳过；
+                    # 若 key 只写在 .env 里而没进 env，也让它去试（脚本内二次判断）。
+                    env_file = SCRIPTS_DIR / ".env"
+                    try:
+                        for line in env_file.read_text(encoding="utf-8").splitlines():
+                            if line.strip().startswith("VYBE_API_KEY="):
+                                vybe_key = line.split("=", 1)[1].strip().strip('"').strip("'")
+                                break
+                    except OSError:
+                        pass
+                if not vybe_key:
+                    emit("  ⚠️  未配置 VYBE_API_KEY，跳过 Solana 大户（EVM 大户照常跑）")
+                else:
+                    sol_cmd = [sys.executable, "-u",
+                               str(SCRIPTS_DIR / "bin" / "backfill_solana_labels.py"),
+                               "--from-holders"]
+                    emit(f"  Solana 命令: {' '.join(sol_cmd)}")
+                    try:
+                        sol = subprocess.run(
+                            sol_cmd, cwd=str(SCRIPTS_DIR), env=env,
+                            capture_output=True, text=True,
+                            encoding="utf-8", errors="replace",
+                            timeout=600)
+                        for ln in (sol.stdout or "").strip().splitlines()[-15:]:
+                            emit(f"  [sol] {ln}")
+                        if sol.returncode != 0:
+                            emit(f"  ⚠️  Solana 大户标签失败 exit={sol.returncode}，"
+                                 f"不影响 EVM: {(sol.stderr or '')[-200:]}")
+                    except Exception as e:
+                        emit(f"  ⚠️  Solana 大户标签异常（不阻断 EVM）: {e}")
                 emit("  ── 预步骤完成 ──")
 
             # 【不要改回 stdout=PIPE 实时读】2026-09-30 实测踩坑：

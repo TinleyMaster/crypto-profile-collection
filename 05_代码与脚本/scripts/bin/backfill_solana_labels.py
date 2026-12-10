@@ -17,13 +17,14 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 import time
 from typing import Any
 
 sys.path.insert(0, 'src')
 
-from crypto_research.config import get_settings
+from crypto_research.config import get_settings, load_local_env_file
 from crypto_research.db.conn import get_connection
 
 
@@ -32,6 +33,61 @@ ENRICH_SOURCE = "vybe_api"
 
 # 高价值标签类型白名单（与 Explorer fetcher 对齐）
 ALLOWED_LABEL_TYPES = {"exchange", "smart_money", "whale", "mev_bot", "market_maker", "dex"}
+
+def get_holder_addresses(conn, chain: str = "solana", limit: int = 0) -> list[str]:
+    """从 holder 快照提取「最近快照」的 Solana 大户地址（每个 asset 取最新一条）。
+
+    口径与 EVM 脚本 backfill_enrich_labels.py 一致：DISTINCT ON (asset_id) ORDER BY
+    snapshot_date DESC，只展开每个资产最新一份 top_holders_json，不做全历史。
+    Solana 地址 Base58 大小写敏感——不做 lower。排除已有标签 + 已尝试地址。
+
+    Args:
+        limit: >0 时截断到前 N 个（按持仓占比 pct 降序）；0=不限。
+    """
+    with conn.cursor() as cur:
+        # SET LOCAL：仅本事务有效，事务结束自动失效——连接池复用不会把超时污染给后续语句
+        cur.execute("SET LOCAL statement_timeout = '60s'")
+        cur.execute("""
+            WITH latest AS (
+                SELECT DISTINCT ON (asset_id) asset_id, top_holders_json
+                FROM biz.onchain_holder_snapshot
+                WHERE chain = ANY(ARRAY['solana']) AND jsonb_typeof(top_holders_json) = 'array'
+                ORDER BY asset_id, snapshot_date DESC
+            ),
+            holders AS (
+                SELECT h->>'address' AS addr, MAX((h->>'pct')::numeric) AS max_pct
+                FROM latest l
+                CROSS JOIN LATERAL jsonb_array_elements(l.top_holders_json) h
+                WHERE h->>'address' IS NOT NULL AND h->>'address' <> ''
+                GROUP BY h->>'address'
+            ),
+            labeled AS (
+                SELECT address AS addr FROM biz.onchain_address_label WHERE chain = 'solana'
+                UNION
+                SELECT address AS addr FROM biz.onchain_exchange_wallet WHERE chain = 'solana'
+            ),
+            attempted AS (
+                SELECT address AS addr FROM biz.onchain_label_fetch_attempt WHERE chain = 'solana'
+            )
+            SELECT h.addr
+            FROM holders h
+            LEFT JOIN labeled lb ON h.addr = lb.addr
+            LEFT JOIN attempted a ON h.addr = a.addr
+            WHERE lb.addr IS NULL AND a.addr IS NULL
+            ORDER BY h.max_pct DESC
+        """)
+        rows = cur.fetchall()
+
+    addresses = []
+    seen = set()
+    for r in rows:
+        a = str(r[0]).strip()
+        if a and a not in seen:
+            seen.add(a)
+            addresses.append(a)
+            if limit > 0 and len(addresses) >= limit:
+                break
+    return addresses
 
 
 def get_unlabeled_addresses(conn, chain: str = "solana") -> list[str]:
@@ -266,31 +322,53 @@ def match_and_write(conn, unlabeled_addrs: list[str],
 
 def main():
     parser = argparse.ArgumentParser(description="Solana 地址标签全量回填（Vybe API）")
-    parser.add_argument("--api-key", type=str, required=True, help="Vybe API key")
+    parser.add_argument("--api-key", type=str, default=None,
+                        help="Vybe API key（缺省从 env VYBE_API_KEY 读取）")
     parser.add_argument("--chain", type=str, default="solana")
     parser.add_argument("--proxy", type=str, default=None, help="代理地址")
+    parser.add_argument("--limit", type=int, default=0,
+                        help="最多匹配多少个地址（0=不限）")
+    parser.add_argument("--from-holders", action="store_true", dest="from_holders",
+                        help="大户地址模式：地址源切为 holder 快照「最近快照」的大户地址"
+                             "（每个 asset 取最新一份 top_holders_json，60s 超时兜底），"
+                             "与 EVM backfill_enrich_labels.py --from-holders 口径一致")
     parser.add_argument("--dry-run", action="store_true", help="只看匹配数，不写库")
     args = parser.parse_args()
 
+    # 加载 scripts/.env（config.py 也读它），key 从 --api-key 或 env VYBE_API_KEY 取
+    load_local_env_file()
+    api_key = args.api_key or os.environ.get("VYBE_API_KEY", "").strip()
+    if not api_key:
+        print("  ❌ 缺少 Vybe API key：用 --api-key 传入，或在 scripts/.env 配置 VYBE_API_KEY")
+        sys.exit(1)
+
     settings = get_settings(require_database=True)
 
+    mode_txt = "最近快照大户" if args.from_holders else "全量转账地址"
     print("=" * 60)
-    print(f"Solana 标签全量回填（Vybe API）")
+    print(f"Solana 标签回填（Vybe API）— {mode_txt}")
     print("=" * 60)
 
     with get_connection(settings.database_url) as conn:
-        # 1. 统计无标签地址
-        total_unlabeled = count_total_unlabeled(conn, args.chain)
-        print(f"\n  无标签地址总数：{total_unlabeled}")
+        # 1. 获取待匹配地址列表
+        if args.from_holders:
+            unlabeled = get_holder_addresses(conn, args.chain, args.limit)
+            total_unlabeled = len(unlabeled)
+            print(f"\n  最近快照大户地址（无标签）：{total_unlabeled} 个")
+        else:
+            total_unlabeled = count_total_unlabeled(conn, args.chain)
+            print(f"\n  无标签地址总数：{total_unlabeled}")
+            if args.limit > 0:
+                print(f"  截断到前 {args.limit} 个")
 
         if total_unlabeled == 0:
-            print("  没有无标签地址，退出。")
+            print("  没有待匹配的地址，退出。")
             return
 
         # 2. 从 Vybe 拉全量
         print()
         try:
-            vybe_labels = fetch_all_vybe_labels(args.api_key, args.proxy)
+            vybe_labels = fetch_all_vybe_labels(api_key, args.proxy)
         except Exception as e:
             print(f"  ❌ 拉取 Vybe 标签失败：{e}")
             sys.exit(1)
@@ -306,8 +384,11 @@ def main():
             type_counts[t] = type_counts.get(t, 0) + 1
         print(f"  标签类型分布：{dict(sorted(type_counts.items(), key=lambda x: -x[1]))}")
 
-        # 3. 获取无标签地址列表
-        unlabeled = get_unlabeled_addresses(conn, args.chain)
+        # 3. 非 holder 模式才需要全量转账地址列表（holder 模式已在上面取好）
+        if not args.from_holders:
+            unlabeled = get_unlabeled_addresses(conn, args.chain)
+            if args.limit > 0:
+                unlabeled = unlabeled[:args.limit]
         print(f"\n  待匹配地址：{len(unlabeled)} 个")
 
         # 4. 本地匹配 + 写库
@@ -317,7 +398,7 @@ def main():
         print(f"\n{'=' * 60}")
         print(f"完成！")
         print(f"  Vybe 标签总数：{len(vybe_labels)}")
-        print(f"  无标签地址数：{total_unlabeled}")
+        print(f"  待匹配地址数：{len(unlabeled)}")
         print(f"  匹配成功：{stats['matched']}")
         if not args.dry_run:
             print(f"  新写入标签：{stats['inserted']}")

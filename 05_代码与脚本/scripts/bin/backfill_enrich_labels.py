@@ -47,12 +47,33 @@ from crypto_research.clients.explorer_label_fetcher import ExplorerLabelFetcher
 from crypto_research.clients.label_enricher import LabelEnricher, ENRICH_SOURCE, ALLOWED_LABEL_TYPES
 from crypto_research.clients.address_label_resolver import AddressLabelResolver
 
-# 支持 HTML 爬取的链（Etherscan 系列）
-ENRICH_SUPPORTED_CHAINS = {"eth", "base", "polygon"}
+# 支持 HTML 爬取的链（Etherscan 系列）。2026-12-10 扩 bsc/arb：
+# fetcher 的 EXPLORER_HOSTS 早就有 bscscan/arbiscan，只是入口允许列表卡住了；
+# holder 快照里 bsc 28 万 / ethereum 31 万 / arbitrum 5 万大户地址，不扩就大半捞不到。
+ENRICH_SUPPORTED_CHAINS = {"eth", "base", "polygon", "bsc", "arb"}
 # 大小写敏感链
 CASE_SENSITIVE_CHAINS = {"solana", "tron", "ton", "sui", "aptos"}
 # 爬取尝试表名
 FETCH_ATTEMPT_TABLE = "biz.onchain_label_fetch_attempt"
+
+# ── 大户地址标签爬取（2026-12-09）──────────────────────────────
+# holder 快照（biz.onchain_holder_snapshot）里的链名 → 标签体系链名
+# 快照用 ethereum/arbitrum，标签表/explorer 用 eth/arb 等，必须映射
+HOLDER_CHAIN_MAP = {
+    "ethereum": "eth",
+    "eth": "eth",
+    "bsc": "bsc",
+    "bnb": "bsc",
+    "arbitrum": "arb",
+    "arb": "arb",
+    "base": "base",
+    "polygon": "polygon",
+    "matic": "polygon",
+}
+# 反查：标签链 → 快照链别名列表（一个标签链可能对应多个快照别名，全部要查）
+# 例：eth ← {ethereum, eth}；arb ← {arbitrum, arb}
+def _holder_aliases(label_chain: str) -> list[str]:
+    return [k for k, v in HOLDER_CHAIN_MAP.items() if v == label_chain] or [label_chain]
 
 # 免 key 公共 JSON-RPC（用于批量判定 EOA/合约），已用真实合约+EOA 地址交叉验证
 # 支持 JSON-RPC batch：N 个地址只发 1 次 HTTP 请求，代价远低于逐个调 Etherscan API
@@ -67,6 +88,11 @@ PUBLIC_RPC = {
              "https://base-mainnet.public.blastapi.io"],
     "polygon": ["https://polygon-bor-rpc.publicnode.com",
                 "https://polygon.rpc.thirdweb.com"],
+    # 2026-12-10 新增：已用真实合约地址 eth_getCode 交叉验证 batch 可用
+    "bsc": ["https://bsc-rpc.publicnode.com",
+            "https://bsc-mainnet.public.blastapi.io"],
+    "arb": ["https://arbitrum-one-rpc.publicnode.com",
+            "https://arbitrum-one-rpc.public.blastapi.io"],
 }
 
 
@@ -294,6 +320,73 @@ def count_total_unlabeled(conn, chain: str, skip_attempted: bool = True,
 
         row = cur.fetchone()
     return row["cnt"] if row else 0
+
+
+def get_holder_addresses(conn, chain: str, limit: int) -> list[str]:
+    """从 holder 快照提取「最近快照」的大户地址（每个 asset 取最新一条快照）。
+
+    口径：DISTINCT ON (asset_id) ORDER BY snapshot_date DESC —— 每个资产只看它
+    最新一份 top_holders_json，不做全历史展开。实测 eth/bsc ~11s、sol ~1s。
+
+    返回：去重、排除已有标签 + 已爬过的大户地址，按持仓占比 pct 降序。
+
+    prod 安全：statement_timeout=60s 兜底，慢查询直接失败而非拖垮 prod。
+    快照链名做映射（ethereum→eth 等）：一个标签链可能对应多个快照别名，全查。
+    """
+    holder_chains = _holder_aliases(chain)
+    case_sensitive = chain in CASE_SENSITIVE_CHAINS
+    norm = (lambda s: s.strip()) if case_sensitive else (lambda s: s.strip().lower())
+    addr_expr = "h.addr" if case_sensitive else "lower(h.addr)"
+
+    with conn.cursor(row_factory=psycopg.rows.dict_row) as cur:
+        # SET LOCAL：仅本事务有效，事务结束自动失效——连接池复用不会把超时
+        # 污染给后续借出连接的 DDL（会话级 SET 会污染池，踩过 lock timeout 的坑）
+        cur.execute("SET LOCAL statement_timeout = '60s'")
+        cur.execute(f"""
+            WITH latest AS (
+                SELECT DISTINCT ON (asset_id) asset_id, top_holders_json
+                FROM biz.onchain_holder_snapshot
+                WHERE chain = ANY(%s)
+                  AND jsonb_typeof(top_holders_json) = 'array'
+                ORDER BY asset_id, snapshot_date DESC
+            ),
+            holders AS (
+                SELECT h->>'address' AS addr,
+                       MAX((h->>'pct')::numeric) AS max_pct
+                FROM latest l
+                CROSS JOIN LATERAL jsonb_array_elements(l.top_holders_json) h
+                WHERE h->>'address' IS NOT NULL
+                GROUP BY h->>'address'
+            ),
+            labeled AS (
+                SELECT address AS addr FROM biz.onchain_address_label WHERE chain = %s
+                UNION
+                SELECT address AS addr FROM biz.onchain_exchange_wallet WHERE chain = %s
+            ),
+            attempted AS (
+                SELECT address AS addr FROM {FETCH_ATTEMPT_TABLE} WHERE chain = %s
+            )
+            SELECT h.addr
+            FROM holders h
+            LEFT JOIN labeled lb ON {addr_expr} =
+                                    {'lb.addr' if case_sensitive else 'lower(lb.addr)'}
+            LEFT JOIN attempted a ON {addr_expr} =
+                                     {'a.addr' if case_sensitive else 'lower(a.addr)'}
+            WHERE lb.addr IS NULL AND a.addr IS NULL
+              AND h.addr <> ''
+            ORDER BY h.max_pct DESC
+            LIMIT %s
+        """, (holder_chains, chain, chain, chain, limit))
+        rows = cur.fetchall()
+
+    addresses = []
+    seen = set()
+    for r in rows:
+        a = norm(str(r["addr"]))
+        if a and a not in seen:
+            seen.add(a)
+            addresses.append(a)
+    return addresses
 
 
 def count_medium_addresses(conn, chain: str, skip_attempted: bool = True,
@@ -551,6 +644,11 @@ def main():
                         help="只捞最近 N 小时内出现的转账地址（默认 0=不限，即全量口径）。"
                              "本机热跑（每 30 分钟一次）应带窗口，例如 --since-hours 4："
                              "否则队列会被陈年长尾占满，新转账地址排不进来，榜单持续漏报")
+    parser.add_argument("--from-holders", action="store_true", dest="from_holders",
+                        help="大户地址模式：从 biz.onchain_holder_snapshot.top_holders_json "
+                             "提取持仓大户地址（最近快照口径：每个 asset 取最新一份快照，"
+                             "statement_timeout=60s 兜底）。与转账地址队列合并去重；"
+                             "链名自动映射（ethereum→eth 等）")
     parser.add_argument("--dry-run", action="store_true",
                         help="预览模式：只统计，不爬取、不写库")
     parser.add_argument("--db-url", type=str, default=None,
@@ -923,21 +1021,26 @@ def _run_for_chains(conn, chains: list[str], args, db_url: str) -> None:
                   + f"，本次计划爬 {min(med_limit, total_medium)} 个")
 
         # ── 队列二：无标签地址（原逻辑）──
+        from_holders = bool(getattr(args, "from_holders", False))
         total_unlabeled = count_total_unlabeled(conn, chain, min_count=min_count,
                                                since_hours=since_hours)
         window_txt = f"，窗口近 {since_hours:g}h" if since_hours > 0 else "，窗口不限"
         print(f"  无标签地址总数（估算, cnt>={min_count}{window_txt}）: {total_unlabeled}")
         effective_limit = args.limit if args.limit > 0 else total_unlabeled
-        print(f"  本次计划爬取: {min(effective_limit, total_unlabeled)} 个")
+        print(f"  本次计划爬取: {min(effective_limit, total_unlabeled)} 个"
+              + ("（+大户地址队列）" if from_holders else ""))
         print(f"  并发数: {args.concurrency}")
         print(f"  合约前置剔除: {'开（只留 EOA）' if exclude_contracts else '关'}"
               f"（medium 验证队列不做剔除）")
 
         if args.dry_run:
+            if from_holders:
+                sample = get_holder_addresses(conn, chain, min(effective_limit, 5))
+                print(f"  [dry-run] 最新快照大户地址样例（{len(sample)}）: {sample}")
             print("  [dry-run] 跳过实际爬取")
             continue
 
-        if total_unlabeled == 0 and total_medium == 0:
+        if total_unlabeled == 0 and total_medium == 0 and not from_holders:
             print("  没有需要富化的地址，跳过")
             continue
 
@@ -967,13 +1070,22 @@ def _run_for_chains(conn, chains: list[str], args, db_url: str) -> None:
                   f"{fstats['dropped_contract']} 个 / 判定失败保留 "
                   f"{fstats['rpc_error'] + fstats['unknown']} 个")
 
-        # 合并队列：medium 优先（交易所副本价值远高于散户长尾）
+        # ── 队列三：大户地址（--from-holders）──
+        # 最新快照口径：每个 asset 只取最新一份 top_holders_json；不做合约剔除
+        # （交易所金库/多签常是合约，剔除等于自废武功，与 medium 同理）。
+        holder_addrs: list[str] = []
+        if from_holders:
+            holder_addrs = get_holder_addresses(conn, chain, effective_limit)
+            print(f"  大户队列: 最新快照捞出 {len(holder_addrs)} 个无标签大户地址")
+
+        # 合并队列：medium / 大户优先（交易所副本与持仓大户价值远高于散户长尾）
         #
-        # medium 队列**不做合约剔除**：这里的地址本来就带着「疑似交易所」标签，
-        # 交易所的多签/金库常常是合约（有字节码），若走 eth_getCode 会被误删；
+        # medium 与大户队列**不做合约剔除**：这两类地址本来就带着「疑似交易所/持仓大户」
+        # 属性，交易所的多签/金库常常是合约（有字节码），若走 eth_getCode 会被误删；
         # 验证的目的正是要确认它们，剔除等于自废武功。
-        merged = list(dict.fromkeys(list(medium_addrs) + list(addresses)))
+        merged = list(dict.fromkeys(list(medium_addrs) + list(holder_addrs) + list(addresses)))
         n_med = len(medium_addrs)
+        n_holder = len(holder_addrs)
         addresses = merged
         if not addresses:
             print("  过滤后无 EOA 地址，跳过")
@@ -990,7 +1102,7 @@ def _run_for_chains(conn, chains: list[str], args, db_url: str) -> None:
             continue
 
         print(f"  合计 {len(addresses)} 个待爬地址"
-              f"（medium 验证 {n_med} + 无标签 {len(addresses) - n_med}）")
+              f"（medium 验证 {n_med} + 大户 {n_holder} + 无标签 {len(addresses) - n_med - n_holder}）")
         print(f"  前 5 个: {addresses[:5]}")
 
         # 初始化 resolver（DB 查询用，单线程安全）

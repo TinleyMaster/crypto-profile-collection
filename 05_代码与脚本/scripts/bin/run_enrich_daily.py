@@ -25,8 +25,10 @@
                     长尾里取（每链 --limit 400，约 13 分钟跑完），把历史积压慢慢啃完。
     holders      —— 每日一次大户标签：从 holder 快照「最近快照」提取持仓大户地址
                     （每个 asset 取最新一份 top_holders_json），EVM 走 Etherscan 系
-                    爬取、Solana 走 Vybe API。解决截图里「大户持仓变化表大量裸地址
-                    无标签」的问题。与转账队列互补，单独 mode 不挤占 daily 配额。
+                    爬取。解决截图里「大户持仓变化表大量裸地址无标签」的问题。与转账
+                    队列互补，单独 mode 不挤占 daily 配额。
+                    Solana 默认挂起（2026-12-10：Vybe 免费档标签端点 403 需付费、
+                    Helius key 全失效，无可用免费数据源）；源就绪后加 --with-solana 开启。
 
 为什么必须三种模式并存：
     热跑解决了「新转账打标太慢」，但清不掉历史长尾；全量解决了长尾，但一天只跑
@@ -660,9 +662,15 @@ def main() -> int:
                         help="daily=每日全量（清 medium + 长尾）；"
                              "hot=每 30 分钟热跑（只捞最近 4h 新地址）；"
                              "backlog=每 30 分钟清积压长尾（不限窗口）；"
-                             "holders=每日一次大户标签（holder 最近快照，EVM+Solana）")
+                             "holders=每日一次大户标签（holder 最近快照，默认仅 EVM；"
+                             "Solana 加 --with-solana 开启）")
     parser.add_argument("--dry-run", action="store_true",
                         help="只打印将要执行的命令，不真正启动")
+    parser.add_argument("--with-solana", action="store_true", dest="with_solana",
+                        help="holders 模式下是否附带跑 Solana 大户标签（默认关闭）。"
+                             "2026-12-10 实测：Vybe 免费档标签端点 403（需 $49/月）、"
+                             "Helius 4 把 key 全额度耗尽/失效，Solana 数据源暂不可用，"
+                             "故默认挂起，只跑 EVM。数据源就绪后加此参数即可恢复")
     parser.add_argument("--force", action="store_true",
                         help="忽略锁文件与进程检测，强制执行")
     parser.add_argument("--extra-args", type=str, default="",
@@ -821,8 +829,12 @@ def main() -> int:
             # 本地匹配），这里在 EVM 主进程启动前先跑一轮。key 从 scripts/.env
             # 的 VYBE_API_KEY 读（--api-key 不传时脚本自己读），无 key 则跳过——
             # 绝不能因为 Solana 缺 key 就阻断 EVM 大户爬取。
-            if mode == "holders":
-                emit("  ── 预步骤：Solana 大户标签（Vybe API，最近快照）──")
+            if mode == "holders" and not args.with_solana:
+                emit("  ── 预步骤：Solana 大户标签【已挂起】──")
+                emit("  2026-12-10 实测 Vybe 免费档标签端点 403 / Helius key 全失效，")
+                emit("  Solana 数据源暂不可用，本次只跑 EVM。恢复：加 --with-solana 参数")
+            elif mode == "holders":
+                emit("  ── 预步骤：Solana 大户标签（Vybe API，最近快照，--with-solana）──")
                 vybe_key = os.environ.get("VYBE_API_KEY", "").strip()
                 if not vybe_key:
                     # 子进程会自己 load_local_env_file()，这里仅读 env 判断要不要跳过；

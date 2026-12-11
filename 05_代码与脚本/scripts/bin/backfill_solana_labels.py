@@ -32,7 +32,7 @@ ENRICH_CONFIDENCE = "high"
 ENRICH_SOURCE = "vybe_api"
 
 # 高价值标签类型白名单（与 Explorer fetcher 对齐）
-ALLOWED_LABEL_TYPES = {"exchange", "smart_money", "whale", "mev_bot", "market_maker", "dex", "token"}
+ALLOWED_LABEL_TYPES = {"exchange", "smart_money", "whale", "mev_bot", "market_maker", "dex", "token", "burn"}
 
 def get_holder_addresses(conn, chain: str = "solana", limit: int = 0) -> list[str]:
     """从 holder 快照提取「最近快照」的 Solana 大户地址（每个 asset 取最新一条）。

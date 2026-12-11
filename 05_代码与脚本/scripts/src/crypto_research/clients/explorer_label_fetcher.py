@@ -106,8 +106,10 @@ EXCHANGE_SPECIAL = [
 #   1. 钱包语境词一票否决 —— 真实金库标签几乎都带 wallet/hot/cold/dep 等词，
 #      命中即保留 exchange，避免误伤 Binance Cold Wallet 等真实地址。
 #   2. 代币语义词 / ticker 括号 / ticker 前缀截断 → 判为交易所自发行资产，
-#      跳过 exchange 分类（返回 None → unclassified，raw_tag 仍落 attempt 表）。
-# 注意：只在「已命中交易所名关键词」之后调用，对非交易所标签零影响。
+#      归 token 类型（is_exchange=False），不写老表。
+#   3. burn 语境（销毁地址）→ 归 burn 类型（is_exchange=False），不写老表。
+#      2026-12-11：LBank: Burn Address 被归 exchange 污染净流入指标。
+# 注意：代币/burn 判断只在「已命中交易所名关键词」之后调用，对非交易所标签零影响。
 
 _WALLET_CONTEXT_RE = re.compile(
     r"\b(?:wallet|walet|hot|cold|dep(?:osit)?|funder|fees?|commerce|"
@@ -121,6 +123,11 @@ _TOKEN_CONTEXT_RE = re.compile(
     r"\b(?:tok|eco|xst|wra[a-z]*)\.\.\.",
     re.I,
 )
+
+# burn 语境（销毁地址/黑洞地址）：LBank: Burn Address / Binance: Burn Address …
+# burn 地址是代币销毁用的黑洞地址，不是交易所金库，不能进 exchange 集合。
+# 用 \bburn\b 词边界匹配，避免误伤含 burn 子串的普通词（如 burnish）。
+_BURN_CONTEXT_RE = re.compile(r"\bburn(?:ing|ed|t)?\b", re.I)
 
 # 括号里是纯字母 ticker：BGB / BTR / cbBTC / kBTC / COINon / ASD …
 _PAREN_TICKER_RE = re.compile(r"\(([A-Za-z]{2,8})\)$")
@@ -677,6 +684,33 @@ class ExplorerLabelFetcher:
         }
 
     @staticmethod
+    def _burn_label(label_text: str) -> dict[str, Any]:
+        """销毁地址（黑洞地址）标签结果：归 burn 类型，非交易所。
+
+        2026-12-11：LBank: Burn Address 被归 exchange 并写进老表，
+        污染净流入指标。burn 地址不进交易所集合。
+        """
+        return {
+            "label_text": label_text,
+            "label_type": "burn",
+            "display_name": label_text,
+            "normalized_name": None,
+            "is_exchange": False,
+        }
+
+    @staticmethod
+    def _is_burn_address(label_text: str) -> bool:
+        """判断含交易所名的标签是否其实是销毁地址（黑洞地址）。
+
+        仅在已命中交易所名关键词后调用。burn 语境词是强语义信号，
+        真金库标签（wallet/hot/cold/dep）几乎不含 burn，靠钱包语境
+        一票否决兜底，避免极端情况误伤。
+        """
+        if _WALLET_CONTEXT_RE.search(label_text):
+            return False
+        return _BURN_CONTEXT_RE.search(label_text) is not None
+
+    @staticmethod
     def _is_exchange_issued_asset(label_text: str) -> bool:
         """判断含交易所名的标签是否其实是「交易所发行的代币/包装资产」。
 
@@ -711,6 +745,10 @@ class ExplorerLabelFetcher:
         # 1. 交易所匹配（精确关键词优先，长词优先）
         for kw, normalized in sorted(EXCHANGE_NAME_MAP.items(), key=lambda x: -len(x[0])):
             if kw in low:
+                # 2026-12-11 P1：销毁地址（LBank: Burn Address）→ burn 类型，
+                # 不是金库，不进 exchange 集合、不写老表。
+                if ExplorerLabelFetcher._is_burn_address(label_text):
+                    return ExplorerLabelFetcher._burn_label(label_text)
                 # 2026-12-11 P1：交易所自发行代币（BMAX (Bitrue...) /
                 # Coinbase Wra...(cbBTC) / BitgetToken (BGB) / OKX: OKB Token）
                 # 含交易所名但不是金库 → 归 token 类型，不进 exchange 集合。
@@ -730,6 +768,8 @@ class ExplorerLabelFetcher:
                 # 检查是否有上下文词支持
                 has_context = any(cw in low for cw in context_words)
                 if has_context:
+                    if ExplorerLabelFetcher._is_burn_address(label_text):
+                        return ExplorerLabelFetcher._burn_label(label_text)
                     if ExplorerLabelFetcher._is_exchange_issued_asset(label_text):
                         return ExplorerLabelFetcher._token_label(label_text)
                     return {

@@ -35,7 +35,7 @@ ENRICH_CONFIDENCE = "high"
 ENRICH_SOURCE = "solscan_manual"
 
 # 高价值标签类型白名单
-ALLOWED_LABEL_TYPES = {"exchange", "smart_money", "whale", "mev_bot", "market_maker", "dex", "token"}
+ALLOWED_LABEL_TYPES = {"exchange", "smart_money", "whale", "mev_bot", "market_maker", "dex", "token", "burn"}
 
 # 交易所名归一化（与 explorer_label_fetcher.py 对齐）
 EXCHANGE_NAME_MAP = {

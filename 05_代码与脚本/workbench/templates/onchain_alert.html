@@ -297,7 +297,16 @@
       font-weight: 600;
     }
 
+    .nm-line {
+      display: flex;
+      align-items: center;
+      gap: 5px;
+      min-width: 0;
+    }
+
     .token .nm {
+      flex: 1;
+      min-width: 0;
       color: var(--muted);
       font-size: 11px;
       overflow: hidden;
@@ -506,9 +515,17 @@
       background: rgba(240, 180, 41, .08);
     }
 
-    /* 涨跌幅 */
+    /* 涨跌幅：独立 badge，不进名字省略区（长名会把 " · -3.06%" 挤出可视区） */
     .chg {
+      flex: none;
+      font-size: 10px;
+      line-height: 15px;
+      padding: 0 4px;
+      border: 1px solid currentColor;
+      border-radius: 3px;
       font-variant-numeric: tabular-nums;
+      white-space: nowrap;
+      opacity: .92;
     }
 
     .chg.pos {
@@ -1092,13 +1109,17 @@
         const rows = j.ranking.map(t => {
           const active = t.asset_id === selectedAssetId ? " class=\"active\"" : "";
           const chgCls = t.change_24h == null ? "na" : t.change_24h > 0 ? "pos" : "neg";
+          const chgTxt = t.change_24h == null ? "— 无行情" : fmtPct(t.change_24h);
+          const chgTip = t.change_24h == null
+            ? "24h 涨跌幅：行情源未提供（代币化股票/稀疏成交标的常见），非页面漏显"
+            : "24h 涨跌幅（行情源）";
           return `<tr${active} data-id="${t.asset_id}" data-sym="${esc(t.symbol)}">
         <td class="rankno">${t.rank}</td>
         <td><div class="token">
           <span class="coin" style="background:${coinBg(t.symbol)}">${esc((t.symbol || "?").slice(0, 1))}</span>
           <div style="min-width:0">
             <div class="sym">${esc(t.symbol)} ${sigBadges(t.signals)}</div>
-            <div class="nm">${esc(t.name || "")} · <span class="chg ${chgCls}">${fmtPct(t.change_24h)}</span></div>
+            <div class="nm-line"><span class="chg ${chgCls}" title="${chgTip}">${chgTxt}</span><span class="nm">${esc(t.name || "")}</span></div>
           </div>
         </div></td>
         <td class="num ${cls(t.value_usd)}">${fmtUsd(t.value_usd)}</td>

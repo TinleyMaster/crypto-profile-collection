@@ -299,7 +299,7 @@
 
     .nm-line {
       display: flex;
-      align-items: center;
+      align-items: flex-start;
       gap: 5px;
       min-width: 0;
     }
@@ -309,9 +309,11 @@
       min-width: 0;
       color: var(--muted);
       font-size: 11px;
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
+      /* 完整显示项目名：固定列宽下币名列仅 ~160px，nowrap+ellipsis 会把
+         Chronos/RedStone 这类短名也裁成 Chron...；改为换行不截断。 */
+      white-space: normal;
+      overflow-wrap: anywhere;
+      line-height: 1.25;
     }
 
     .rankno {
@@ -1159,7 +1161,7 @@
           <span class="coin" style="background:${coinBg(t.symbol)}">${esc((t.symbol || "?").slice(0, 1))}</span>
           <div style="min-width:0">
             <div class="sym">${esc(t.symbol)} ${sigBadges(t.signals)}</div>
-            <div class="nm-line"><span class="chg ${chgCls}" title="${chgTip}">${chgTxt}</span><span class="nm">${esc(t.name || "")}</span></div>
+            <div class="nm-line"><span class="chg ${chgCls}" title="${chgTip}">${chgTxt}</span><span class="nm" title="${esc(t.name || "")}">${esc(t.name || "")}</span></div>
           </div>
         </div></td>
         <td class="num ${cls(t.value_usd)}">${fmtUsd(t.value_usd)}</td>

@@ -442,7 +442,7 @@ def _fetch_scan_signals(cur, asset_ids: list[int], hours: int = SIGNAL_LOOKBACK_
     return out
 
 
-def _fetch_event_watchlist(cur, symbol: str, limit: int = 5) -> list[dict]:
+def _fetch_event_watchlist(cur, symbol: str, limit: int = 100) -> list[dict]:
     """事件预置层共振：解锁 / 链上大额转账观察名单（与 scan_daemon 同口径）。
 
     biz.event_watchlist.symbol 存裸符号（含少数合约符号残留），候选展开匹配；
@@ -512,9 +512,14 @@ def _stable_flow_summary(cur, hours, chain, exchange, limit: int = 5) -> dict | 
     return {"net_inflow_usd": net_total, "per": per}
 
 
-def _fetch_catalyst_direction(cur, asset_id: int, days: int = 7) -> dict:
-    """近 N 天催化剂方向构成（bullish/bearish/neutral 计数 + 最新一条标题）。
+def _fetch_catalyst_direction(cur, asset_id: int, days: int = 7,
+                              limit: int = 200) -> dict:
+    """近 N 天催化剂方向构成 + 全部条目（共振上下文完整展示用）。
 
+    旧字段 days/dirs/latest 保留兼容；新增 items 按发布时间倒序列出该资产窗口内
+    所有有方向判定的催化剂（含标题 / 时间 / 方向 / 原文链接），不再只给 1 条。
+    同一 catalyst_id 可能在 catalyst_impact 有多行（多模型/多次判定），用
+    DISTINCT ON 去重，避免页面重复刷屏；排序在子查询外按发布时间重排。
     剔除 title 为 NULL/空/字面量 'null' 的脏记录（见 _CATALYST_TITLE_OK），
     否则「利好/利空」计数会被无标题帖的方向判定污染、卡片标题会显示成 "null"。
     """
@@ -532,22 +537,41 @@ def _fetch_catalyst_direction(cur, asset_id: int, days: int = 7) -> dict:
         if d in dirs:
             dirs[d] = int(r["cnt"] or 0)
     cur.execute(f"""
-        SELECT ac.title, ac.published_at
-        FROM biz.catalyst_impact ci
-        JOIN biz.asset_catalyst ac ON ac.catalyst_id = ci.catalyst_id
-        WHERE ci.asset_id = %s AND ac.published_at > NOW() - make_interval(days => %s)
-          AND {_CATALYST_TITLE_OK}
-        ORDER BY ac.published_at DESC LIMIT 1
-    """, (asset_id, days))
-    latest = cur.fetchone()
+        SELECT catalyst_id, title, published_at, direction, source_url, body_text
+        FROM (
+            SELECT DISTINCT ON (ac.catalyst_id)
+                   ac.catalyst_id, ac.title, ac.published_at,
+                   ci.impact_direction AS direction, ac.source_url, ac.body_text
+            FROM biz.catalyst_impact ci
+            JOIN biz.asset_catalyst ac ON ac.catalyst_id = ci.catalyst_id
+            WHERE ci.asset_id = %s
+              AND ac.published_at > NOW() - make_interval(days => %s)
+              AND {_CATALYST_TITLE_OK}
+            ORDER BY ac.catalyst_id, ac.published_at DESC NULLS LAST
+        ) x
+        ORDER BY published_at DESC NULLS LAST, catalyst_id DESC
+        LIMIT %s
+    """, (asset_id, days, limit))
+    items = [{
+        "catalyst_id": r["catalyst_id"],
+        "title": r["title"],
+        "published_at": (r["published_at"].isoformat()
+                         if r["published_at"] else None),
+        "direction": ((r["direction"] or "neutral").lower()
+                      if (r["direction"] or "neutral").lower() in dirs else "neutral"),
+        "source_url": r["source_url"],
+        # 标题可能被上游采集截断（截图中的 "U..."），正文保留在库里供展开查看
+        "body_text": r["body_text"],
+    } for r in cur.fetchall()]
+    latest = items[0] if items else None
     return {
         "days": days,
         "dirs": dirs,
         "latest": {
-            "title": latest["title"] if latest else None,
-            "published_at": (latest["published_at"].isoformat()
-                             if latest and latest["published_at"] else None),
+            "title": latest["title"],
+            "published_at": latest["published_at"],
         } if latest else None,
+        "items": items,
     }
 
 

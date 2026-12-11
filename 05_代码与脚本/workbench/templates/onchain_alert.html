@@ -563,6 +563,34 @@
 
     .res-row .body .t {
       font-weight: 600;
+      /* 催化剂标题可能很长：完整换行展示，不截断、不省略 */
+      white-space: normal;
+      overflow-wrap: anywhere;
+      word-break: break-word;
+    }
+
+    .res-row .body .t a {
+      color: inherit;
+      text-decoration: none;
+      border-bottom: 1px dashed var(--border);
+    }
+
+    .res-more {
+      margin-top: 3px;
+      font-size: 11px;
+    }
+
+    .res-more summary {
+      cursor: pointer;
+      color: var(--accent);
+    }
+
+    .res-more .res-full {
+      color: var(--text);
+      line-height: 1.55;
+      margin-top: 4px;
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
     }
 
     .res-row .body .d {
@@ -1096,14 +1124,28 @@
           const dirHtml = ["bullish", "bearish", "neutral"].map(d =>
             `<span class="dir ${d}">${d === "bullish" ? "利好" : d === "bearish" ? "利空" : "中性"} ${c.dirs[d]}</span>`
           ).join("");
-          parts.push(`<div class="res-title">催化剂 · 近 ${c.days} 天 ${total} 条：${dirHtml}</div>`);
-          if (c.latest && c.latest.title) {
+          // 后端 items = 窗口内全部催化剂；旧接口无 items 时降级为仅 latest
+          const items = (Array.isArray(c.items) && c.items.length)
+            ? c.items
+            : (c.latest && c.latest.title ? [c.latest] : []);
+          parts.push(`<div class="res-title">催化剂 · 近 ${c.days} 天 ${total} 条：${dirHtml} <span class="muted">（列出 ${items.length} 条）</span></div>`);
+          const dirName = { bullish: "利好", bearish: "利空", neutral: "中性" };
+          items.forEach((it, idx) => {
+            const d = dirName[it.direction] ? it.direction : "neutral";
+            const color = d === "bearish" ? "var(--outflow)"
+              : d === "bullish" ? "var(--inflow)" : "var(--accent)";
+            const label = idx === 0 ? "最新催化" : dirName[d];
+            const title = it.title || "—";
+            const titleHtml = it.source_url
+              ? `<a href="${esc(it.source_url)}" target="_blank" rel="noopener" title="查看原文">${esc(title)}</a>`
+              : esc(title);
             parts.push(`<div class="res-row">
-              <span class="tag"><i style="background:var(--accent)"></i>最新催化</span>
-              <div class="body"><div class="t">${esc(c.latest.title)}</div>
-              <div class="d">${esc(fmtTime(c.latest.published_at))}</div></div>
+              <span class="tag"><i style="background:${color}"></i>${label}</span>
+              <div class="body"><div class="t">${titleHtml}</div>
+              <div class="d">${dirName[d]} · ${esc(fmtTime(it.published_at))}</div>
+              ${it.body_text ? `<details class="res-more"><summary>展开正文</summary><div class="res-full">${esc(it.body_text)}</div></details>` : ""}</div>
             </div>`);
-          }
+          });
         }
       }
       // 事件预置（解锁/链上大额）

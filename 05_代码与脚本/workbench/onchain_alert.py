@@ -24,7 +24,7 @@ from datetime import datetime, timezone
 from flask import Blueprint, render_template, jsonify, request
 
 try:
-    from task_manager import _get_db  # 复用 app.py 的取连接函数
+    from task_manager import _get_web_db as _get_db  # 独立 Web 池：长窗 API 不抢后台任务连接
 except Exception:  # 兜底：直接走环境变量
     from psycopg import connect as _pg_connect
     from contextlib import contextmanager
@@ -540,6 +540,139 @@ def _stable_flow_summary(cur, hours, chain, exchange, limit: int = 5) -> dict | 
     return {"net_inflow_usd": net_total, "per": per}
 
 
+def _fetch_ranking_bundle(cur, hours, chain, exchange, *, exclude_stable: bool):
+    """一次全窗扫描同时产出：榜单聚合 / 未标注缺口 / 稳定币汇总。
+
+    原 ranking 串行跑 3 次 `_base_cte`（主聚合 + _unlabeled_stats + _stable_flow_summary），
+    30d/全历史下单次 3~20s，三连扫把 Web 池连接占满 → checkout timeout。
+    这里把三份派生挂在同一个 CTE 上，用 JSONB 聚合一次返回。
+
+    ⚠️ 关键性能点（2026-12-11 实测）：**不能复用 `_base_cte`**——它的 tl 用 `src.*`
+    投影出 279 字节/行的宽行（含 from/to_label_names 等 JSONB），PG 物化 j 后
+    agg/unl/stable 三处各扫一遍 37 万×279B ≈ 100MB，30d 实测 >180s 超时。
+    此处自建窄 CTE（只留 7 个必要列，90 字节/行），30d 实测 ~36s。
+
+    口径与原三函数逐字对齐：
+      - unl 取 j 层两端未命中（不受 clean/exchange 影响），按 (tx_hash, asset_id) 去重取 MAX；
+      - agg 沿用 noise_filter（稳定币 + 噪音符号）；
+      - stable 沿用 asset_type='stablecoin' 与 net 降序 LIMIT 5。
+    """
+    conds, params = _window_conds(hours, chain, alias="src")
+    if exchange:
+        in_flag = "(t_ex IS NOT NULL AND t_fam = %s)"
+        out_flag = "(f_ex IS NOT NULL AND f_fam = %s)"
+        clean_conds = [
+            "(f_ex IS NOT NULL OR t_ex IS NOT NULL)",
+            "(f_ex IS NULL OR t_ex IS NULL OR f_fam <> t_fam)",
+            "(f_fam = %s OR t_fam = %s)",
+        ]
+        params = params + [exchange] * 4
+    else:
+        in_flag = "(t_ex IS NOT NULL)"
+        out_flag = "(f_ex IS NOT NULL)"
+        clean_conds = [
+            "(f_ex IS NOT NULL OR t_ex IS NOT NULL)",
+            "(f_ex IS NULL OR t_ex IS NULL OR f_fam <> t_fam)",
+        ]
+    # 占位符顺序按 SQL 文本：tl(conds) → unl(noise) → agg(noise) → stable(LIMIT)
+    params = params + [list(_NOISE_SYMBOLS)]
+    noise_filter = ""
+    if exclude_stable:
+        noise_filter = (
+            "AND asset_id NOT IN (SELECT asset_id FROM core.asset "
+            f"WHERE asset_type = '{_STABLE_ASSET_TYPE}')"
+            " AND asset_id NOT IN (SELECT asset_id FROM core.asset"
+            " WHERE UPPER(canonical_symbol) = ANY(%s))"
+        )
+        params = params + [list(_NOISE_SYMBOLS)]
+    params = params + [5]
+
+    cur.execute(f"""
+        {_exch_cte()},
+        tl AS (
+            SELECT src.asset_id, src.chain, src.value, src.value_usd,
+                   src.from_address, src.to_address, src.tx_hash
+            FROM biz.onchain_transfer_log src
+            WHERE {' AND '.join(conds)}
+        ),
+        j AS (
+            SELECT tl.*,
+                   f.exchange_name AS f_ex, t.exchange_name AS t_ex,
+                   {_FAMILY_SQL.format(col='f.exchange_name')} AS f_fam,
+                   {_FAMILY_SQL.format(col='t.exchange_name')} AS t_fam
+            FROM tl
+            LEFT JOIN exch f ON f.address = tl.from_address AND f.chain = tl.chain
+            LEFT JOIN exch t ON t.address = tl.to_address   AND t.chain = tl.chain
+        ),
+        clean AS (SELECT * FROM j WHERE {' AND '.join(clean_conds)}),
+        flagged AS (SELECT clean.*, {in_flag} AS is_in, {out_flag} AS is_out FROM clean),
+        unl AS (
+            SELECT j.asset_id, j.tx_hash, j.value_usd
+            FROM j
+            JOIN core.asset a ON a.asset_id = j.asset_id
+            WHERE j.f_ex IS NULL AND j.t_ex IS NULL
+              AND a.asset_type <> '{_STABLE_ASSET_TYPE}'
+              AND UPPER(a.canonical_symbol) <> ALL(%s)
+        ),
+        unl_one AS (
+            SELECT tx_hash, asset_id, MAX(value_usd) AS value_usd
+            FROM unl GROUP BY tx_hash, asset_id
+        ),
+        agg AS (
+            SELECT asset_id,
+                   COALESCE(SUM(value_usd) FILTER (WHERE is_in), 0)  AS inflow_usd,
+                   COALESCE(SUM(value)     FILTER (WHERE is_in), 0)  AS inflow_qty,
+                   COALESCE(SUM(value_usd) FILTER (WHERE is_out), 0) AS outflow_usd,
+                   COALESCE(SUM(value)     FILTER (WHERE is_out), 0) AS outflow_qty,
+                   COUNT(*) FILTER (WHERE is_in OR is_out)          AS cnt
+            FROM flagged
+            WHERE asset_id IS NOT NULL {noise_filter}
+            GROUP BY asset_id
+            HAVING COUNT(*) FILTER (WHERE is_in OR is_out) > 0
+        ),
+        stable_agg AS (
+            SELECT a.asset_id, a.canonical_symbol,
+                   COALESCE(SUM(flagged.value_usd) FILTER (WHERE is_in), 0)  AS inflow_usd,
+                   COALESCE(SUM(flagged.value_usd) FILTER (WHERE is_out), 0) AS outflow_usd,
+                   COUNT(*) FILTER (WHERE is_in OR is_out)                   AS cnt
+            FROM flagged
+            JOIN core.asset a ON a.asset_id = flagged.asset_id
+            WHERE a.asset_type = '{_STABLE_ASSET_TYPE}'
+            GROUP BY a.asset_id, a.canonical_symbol
+            HAVING COUNT(*) FILTER (WHERE is_in OR is_out) > 0
+            ORDER BY (COALESCE(SUM(flagged.value_usd) FILTER (WHERE is_in), 0)
+                      - COALESCE(SUM(flagged.value_usd) FILTER (WHERE is_out), 0)) DESC
+            LIMIT %s
+        )
+        SELECT
+          (SELECT COALESCE(jsonb_agg(to_jsonb(x)), '[]'::jsonb) FROM agg x) AS agg_rows,
+          (SELECT to_jsonb(y) FROM (
+              SELECT COUNT(*) AS cnt, COALESCE(SUM(value_usd), 0) AS usd FROM unl_one
+           ) y) AS unl,
+          (SELECT COALESCE(jsonb_agg(to_jsonb(z)), '[]'::jsonb) FROM stable_agg z) AS stable_rows
+    """, params)
+    r = cur.fetchone()
+    rows = r["agg_rows"] or []
+    unl = r["unl"] or {}
+    stable_rows = r["stable_rows"] or []
+    stable_summary = None
+    if stable_rows:
+        net_total = 0.0
+        per = []
+        for s in stable_rows:
+            inf = float(s["inflow_usd"] or 0)
+            outf = float(s["outflow_usd"] or 0)
+            net_total += inf - outf
+            per.append({
+                "symbol": s["canonical_symbol"],
+                "inflow_usd": inf, "outflow_usd": outf, "net_usd": inf - outf,
+                "count": int(s["cnt"] or 0),
+            })
+        stable_summary = {"net_inflow_usd": net_total, "per": per}
+    return rows, {"count": int(unl.get("cnt") or 0),
+                  "value_usd": float(unl.get("usd") or 0)}, stable_summary
+
+
 def _fetch_catalyst_direction(cur, asset_id: int, days: int = 7,
                               limit: int = 500) -> dict:
     """近 N 天催化剂方向构成 + 全部条目（共振上下文完整展示用）。
@@ -621,40 +754,9 @@ def onchain_alert_ranking():
         with _get_db() as conn:
             with conn.cursor(row_factory=psycopg.rows.dict_row) as cur:
                 cur.execute("SET TIME ZONE 'UTC'")
-                cte, params = _base_cte(hours, chain, exchange)
-
-                # 噪音过滤：稳定币默认剔除；可选再剔除封装/质押/LP/合成（asset_type 判定）
-                noise_filter = ""
-                if exclude_stable:
-                    noise_filter = (
-                        "AND asset_id NOT IN (SELECT asset_id FROM core.asset "
-                        f"WHERE asset_type = '{_STABLE_ASSET_TYPE}')"
-                        " AND asset_id NOT IN (SELECT asset_id FROM core.asset"
-                        " WHERE UPPER(canonical_symbol) = ANY(%s))"
-                    )
-                    params = params + [list(_NOISE_SYMBOLS)]
-
-                cur.execute(f"""
-                    {cte}
-                    SELECT asset_id,
-                           COALESCE(SUM(value_usd) FILTER (WHERE is_in), 0)  AS inflow_usd,
-                           COALESCE(SUM(value)     FILTER (WHERE is_in), 0)  AS inflow_qty,
-                           COALESCE(SUM(value_usd) FILTER (WHERE is_out), 0) AS outflow_usd,
-                           COALESCE(SUM(value)     FILTER (WHERE is_out), 0) AS outflow_qty,
-                           COUNT(*) FILTER (WHERE is_in OR is_out)           AS cnt
-                    FROM flagged
-                    WHERE asset_id IS NOT NULL {noise_filter}
-                    GROUP BY asset_id
-                    HAVING COUNT(*) FILTER (WHERE is_in OR is_out) > 0
-                """, params)
-                rows = [dict(r) for r in cur.fetchall()]
-                unlabeled = _unlabeled_stats(cur, hours, chain)
-
-                # 稳定币资金流独立信号：榜单剔除稳定币时，仍汇总「稳定币↔交易所」
-                # 净流入（潜在买盘），避免把这块数据完全藏掉。
-                stable_summary = None
-                if exclude_stable:
-                    stable_summary = _stable_flow_summary(cur, hours, chain, exchange)
+                # 单次全窗扫描产出三份数据（原 3 次 CTE 三连扫把 Web 池占满）
+                rows, unlabeled, stable_summary = _fetch_ranking_bundle(
+                    cur, hours, chain, exchange, exclude_stable=exclude_stable)
 
                 # 按视图派生指标并排序（跨币种数量不可比 → 一律按美元指标排名）
                 ranked = []

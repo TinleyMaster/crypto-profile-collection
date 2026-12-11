@@ -103,44 +103,67 @@ def _kill_proc_tree(proc: subprocess.Popen) -> None:
 # ── 数据库连接池 ────────────────────────────────────────────
 
 _pool: psycopg_pool.ConnectionPool | None = None
+_web_pool: psycopg_pool.ConnectionPool | None = None
+
+# 两池共用底层参数（2026-12-11）：容量 / checkout 超时按用途分离。
+# lock_timeout=30s：sys.task / task_log 写入被锁时快速失败，
+# 避免任务状态/日志写入无限阻塞（2026-09-15 P0 看护误杀同源）
+# 2026-09-29 加固：补 statement_timeout / idle_in_transaction / TCP keepalives。
+# 根因：catalyst_run_all 日志量大，_run_task 逐行 `_append_log` 同步写库；
+# 若某条写入因**远端连接半开**（网络抖动）在协议层挂死，connect_timeout
+# 与 lock_timeout 都覆盖不到 ⇒ 该任务的**日志读取线程**永久卡住 ⇒ 子进程
+# stdout 管道（64KB）填满 ⇒ 子进程一起冻住，且 90min 阶段超时的
+# 「<<< 超时」也写不进去 ⇒ 240min 后被收割为 `stuck: 240分钟无新日志`，
+# 12h cron 的 18h 看护阈值随即告警（catalyst_run_all 反复报警的来源）。
+# keepalives 让半开连接 ~60s 内报错；statement_timeout 兜底慢语句。
+_POOL_KWARGS = {
+    "connect_timeout": 30,
+    "options": "-c lock_timeout=30000 -c statement_timeout=300000 "
+               "-c idle_in_transaction_session_timeout=60000",
+    "keepalives": 1,
+    "keepalives_idle": 30,
+    "keepalives_interval": 10,
+    "keepalives_count": 3,
+}
+
+
+def _make_pool(*, max_size: int, timeout: int) -> psycopg_pool.ConnectionPool:
+    """按用途创建连接池：底层参数一致，容量与 checkout 超时分离。"""
+    from crypto_research.config import get_settings
+
+    settings = get_settings(require_database=True)
+    return psycopg_pool.ConnectionPool(
+        settings.database_url,
+        min_size=0,
+        max_size=max_size,
+        open=True,
+        timeout=timeout,
+        kwargs=_POOL_KWARGS,
+    )
 
 
 def _get_pool() -> psycopg_pool.ConnectionPool:
-    """惰性创建连接池。"""
+    """后台任务连接池：保守容量，不抢占 DB 配额（沿用原 2 / 30s）。"""
     global _pool
     if _pool is None:
-        from crypto_research.config import get_settings
-
-        settings = get_settings(require_database=True)
-        _pool = psycopg_pool.ConnectionPool(
-            settings.database_url,
-            min_size=0,
-            max_size=2,
-            open=True,
-            timeout=30,
-            # lock_timeout=30s：sys.task / task_log 写入被锁时快速失败，
-            # 避免任务状态/日志写入无限阻塞（2026-09-15 P0 看护误杀同源）
-            # 2026-09-29 加固：补 statement_timeout / idle_in_transaction / TCP keepalives。
-            # 根因：catalyst_run_all 日志量大，_run_task 逐行 `_append_log` 同步写库；
-            # 若某条写入因**远端连接半开**（网络抖动）在协议层挂死，connect_timeout
-            # 与 lock_timeout 都覆盖不到 ⇒ 该任务的**日志读取线程**永久卡住 ⇒ 子进程
-            # stdout 管道（64KB）填满 ⇒ 子进程一起冻住，且 90min 阶段超时的
-            # 「<<< 超时」也写不进去 ⇒ 240min 后被收割为 `stuck: 240分钟无新日志`，
-            # 12h cron 的 18h 看护阈值随即告警（catalyst_run_all 反复报警的来源）。
-            # keepalives 让半开连接 ~60s 内报错；statement_timeout 兜底慢语句。
-            kwargs={
-                "connect_timeout": 30,
-                "options": "-c lock_timeout=30000 -c statement_timeout=300000 "
-                           "-c idle_in_transaction_session_timeout=60000",
-                "keepalives": 1,
-                "keepalives_idle": 30,
-                "keepalives_interval": 10,
-                "keepalives_count": 3,
-            },
-        )
+        _pool = _make_pool(max_size=2, timeout=30)
         # 确保 sys  schema 和核心表存在（幂等）
         _ensure_schema_and_tables()
     return _pool
+
+
+def _get_web_pool() -> psycopg_pool.ConnectionPool:
+    """Web 查询专用池（2026-12-11）。
+
+    长窗榜单/图表单次要扫 37~136 万行、占连接数秒；原与后台任务共用 max_size=2
+    池时，前端 45s 自动刷 + 手动切换 + 其他页面并发会 checkout 排队超 30s →
+    `couldn't get a connection after 30000.00 msec`，失败的是整个榜单接口。
+    隔离后 Web 池容量 8 / 超时 60s，后台任务池保持 2 / 30s 不受影响。
+    """
+    global _web_pool
+    if _web_pool is None:
+        _web_pool = _make_pool(max_size=8, timeout=60)
+    return _web_pool
 
 
 def _ensure_schema_and_tables() -> None:
@@ -181,8 +204,20 @@ def _ensure_schema_and_tables() -> None:
 
 @contextmanager
 def _get_db():
-    """从连接池取连接，自动 commit/rollback。"""
+    """后台任务取连接，自动 commit/rollback。"""
     with _get_pool().connection() as conn:
+        try:
+            yield conn
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+
+
+@contextmanager
+def _get_web_db():
+    """Web API 取连接（独立池，自动 commit/rollback）。"""
+    with _get_web_pool().connection() as conn:
         try:
             yield conn
             conn.commit()

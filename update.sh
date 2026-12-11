@@ -31,7 +31,9 @@ info "✓ 最新提交: $LATEST_COMMIT $(git log -1 --pretty=%s)"
 
 # ── 2. force-recreate（关键：restart 不重建挂载）──────────────
 info "[2/4] force-recreate app 容器（恢复可能丢失的 bind-mount）..."
-docker compose up -d --force-recreate app
+# ⚠️ --no-deps 必须保留：2026-12-11 缺它时连带重建了 postgres。
+#    数据在具名卷里没丢，但数据库实例被无谓地重启了一次。
+docker compose up -d --no-deps --force-recreate app
 info "✓ 容器已重建"
 
 # ── 3. 绑定挂载校验 ──────────────────────────────────────────
@@ -42,7 +44,9 @@ if [ -z "$APP_CID" ]; then
 fi
 
 ALL_MOUNTS_OK=true
-for mp in "/app/logs" "/app/scripts" "/app/task_state" "/app/docs_storage"; do
+# ⚠️ 2026-12-11 补 /app 与 /app/copytrade：此处曾只校验 4 个挂载，
+#    copytrade 掉了也判「全部存在」。它与 mount_guard.py 的 REQUIRED 必须同集。
+for mp in "/app" "/app/logs" "/app/scripts" "/app/task_state" "/app/docs_storage" "/app/copytrade"; do
     CNT=$(docker exec "$APP_CID" cat /proc/1/mountinfo 2>/dev/null | grep -c " $mp " || true)
     if [ "$CNT" -gt 0 ]; then
         info "✓ $mp 挂载存在"
@@ -64,7 +68,7 @@ if [ "$ALL_MOUNTS_OK" = false ]; then
     # ⚠️ 不能用 docker compose down：它会连 caddy/postgres 一起停，而
     #    `up -d app` 不会把 caddy 拉回来 → 公网 80/443 直接挂掉。
     docker rm -f "$APP_CID" 2>/dev/null || true
-    docker compose up -d --force-recreate app
+    docker compose up -d --no-deps --force-recreate app
     APP_CID=$(docker compose ps -q app)
     sleep 10
 fi

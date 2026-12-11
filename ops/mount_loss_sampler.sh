@@ -9,7 +9,10 @@
 #   - 告警正文区分「卸载消失」与「被替换」：带上 mount id 的前后值。
 # 只观测，不改配置，不动容器。
 LOG=/var/log/mount-loss-watch.log
-EXPECTED_APP_MOUNTS=4
+# ⚠️ 2026-12-11 修正：4 → 5。计数口径是 grep -c " /app/"（只数个 /app 子目录：
+#    copytrade/docs_storage/logs/scripts/task_state），实际恒为 5。
+#    阈值 4 意味着「只丢一个子目录」时 4 < 4 为假 → 静默不告警（copytrade 单独丢失即中招）。
+EXPECTED_APP_MOUNTS=5
 TASK_KEY="***"
 prev=""
 prev_id=""

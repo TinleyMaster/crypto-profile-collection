@@ -1,9 +1,11 @@
 """
-修复存量催化剂的 body_text JSON 污染（P1-A）。
+修复存量催化剂的 body_text JSON 污染（P1-A / P1-E）。
 
 问题：早期 CMS 抓取直接把 body（JSON node/child 树）存进了 body_text，
-      导致 body_text 是 {"node":"root"...} 这种 JSON 噪声。
-修法：从 body_html（= raw_json['body']）的 node/child 树递归提取纯文本，写回 body_text。
+      导致 body_text 是 {"node":"root"...} 这种 JSON 噪声；2026-12 币安 CMS
+      改版后 contentJson 变为 layout/hash 树，旧解析器静默失败，污染持续产生。
+修法：复用 workbench 生产解析器（binance_cms 的 node/child + layout/hash），
+      从 body_html / raw_json['body'] / raw_json['contentJson'] 提取纯文本写回。
 
 用法：
     python scripts/bin/fix_catalyst_body_text.py [--dry-run] [--max-items 100]
@@ -19,11 +21,21 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 PROJECT_SRC = SCRIPT_DIR.parent / "src"
 if str(PROJECT_SRC) not in sys.path:
     sys.path.insert(0, str(PROJECT_SRC))
+# P1-E：复用 workbench 的生产解析器，避免回填逻辑与采集逻辑漂移
+WORKBENCH_DIR = SCRIPT_DIR.parent.parent / "workbench"
+if str(WORKBENCH_DIR) not in sys.path:
+    sys.path.insert(0, str(WORKBENCH_DIR))
 
 import psycopg  # noqa: E402
 import psycopg.rows  # noqa: E402
 from crypto_research.config import get_settings  # noqa: E402
 from crypto_research.db.conn import get_connection  # noqa: E402
+
+# P1-E：新版 contentJson (layout/hash) 解析器直接复用生产代码
+try:
+    from catalyst.sources.binance_cms import _extract_text_from_content_json
+except ImportError:  # workbench 不可用时降级：新版布局记录留给下次回填
+    _extract_text_from_content_json = None  # type: ignore[assignment]
 
 
 def _extract_text_from_node_tree(tree_json) -> str:
@@ -86,10 +98,12 @@ def fix_one(conn, cat: dict, dry_run: bool = False) -> tuple[str, int]:
 
     old_len = len(cat.get("body_text") or "")
 
-    # 正文树优先从 body_html（= raw_json['body']，均为 node/child 结构）提取
+    # 与采集入口同序：node/child body 树 → 新版 contentJson(layout/hash) → raw body
     new_text = _extract_text_from_node_tree(cat.get("body_html"))
     if not new_text and isinstance(raw, dict):
         new_text = _extract_text_from_node_tree(raw.get("body"))
+    if not new_text and isinstance(raw, dict) and _extract_text_from_content_json:
+        new_text = _extract_text_from_content_json(raw.get("contentJson"))
 
     if not new_text:
         return "", 0

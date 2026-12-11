@@ -7,9 +7,14 @@ Binance CMS 新闻催化剂源（改造版，接入新框架）。
 修复：
 - P1-A: body_text 不再被 JSON block 污染，改用 contentJson 提取纯文本
 - P1-B: 支持多 pairs → 多资产关联（走 pipeline 的多资产链路）
+- P1-E: 2026-12 币安 CMS 改版，contentJson 由旧版 blocks 树变为新版
+  layout/hash 树，旧解析器静默失败 → fallback 的 _strip_html 无法剥离
+  node/child JSON → 整坨 59300 字符原文入库。本版新增 layout/hash + node/child
+  双解析器，杜绝脏数据继续产生。
 """
 from __future__ import annotations
 
+import json
 import logging
 import re
 
@@ -132,10 +137,12 @@ def _detail_to_catalyst(
     body_html = detail.get("body") or ""
     publish_ts = (detail.get("publishDate") or 0) / 1000.0
 
-    # P1-A 修复：优先用 contentJson 提取纯文本，比 HTML 去标签更干净
-    body_text = _extract_text_from_content_json(detail.get("contentJson"))
+    # P1-E：币安新版 body 为 node/child JSON 树，含完整表格文本（实测 2721 字
+    # vs contentJson 的 1932 字），优先按树解析；contentJson 其次；HTML 去标签兜底。
+    body_text = _extract_text_from_node_tree(body_html)
     if not body_text:
-        # 兜底：HTML 去标签
+        body_text = _extract_text_from_content_json(detail.get("contentJson"))
+    if not body_text:
         body_text = _strip_html(body_html)
 
     # P1-B 修复：完整 pairs 列表（多交易对 → 多资产）
@@ -178,16 +185,23 @@ def _detail_to_catalyst(
 
 
 def _extract_text_from_content_json(content_json) -> str:
-    """从 CMS 的 contentJson（block tree）提取纯文本。
+    """从 CMS 的 contentJson 提取纯文本，兼容新旧两种结构。
 
-    contentJson 是一个 JSON 字符串或 dict，结构类似：
-    {
-      "blocks": [
-        {"type": "paragraph", "data": {"text": "..."}},
-        {"type": "header", "data": {"text": "..."}},
-        ...
-      ]
-    }
+    旧版（Editor.js）：
+        {"blocks": [{"type": "paragraph", "data": {"text": "..."}}]}
+
+    新版（2026-12 起，layout/hash 扁平化块树）：
+        {
+          "layout": {"root": ["ViewInstance0"],
+                     "ViewInstance0": ["<block-id>", ...], ...},
+          "hash": {"<block-id>": {"id": "RichTextParagraph",
+                                   "config": {"content": [
+                                       {"id": "RichTextText",
+                                        "config": {"content": "..."}}
+                                   ]}}, ...}
+        }
+    新版按 layout.root 递归遍历，从 hash 取块定义，递归收集 config.content
+    里的 RichTextText 文本（含表格单元格嵌套）。
     """
     if not content_json:
         return ""
@@ -202,6 +216,13 @@ def _extract_text_from_content_json(content_json) -> str:
     if not isinstance(content_json, dict):
         return ""
 
+    # ── 新版 layout/hash 树 ──
+    layout = content_json.get("layout")
+    hash_map = content_json.get("hash")
+    if isinstance(layout, dict) and isinstance(hash_map, dict):
+        return _extract_text_from_layout_hash(layout, hash_map)
+
+    # ── 旧版 blocks 树 ──
     blocks = content_json.get("blocks") or []
     texts: list[str] = []
 
@@ -225,6 +246,102 @@ def _extract_text_from_content_json(content_json) -> str:
                     texts.append(f"• {item}")
 
     return "\n".join(texts)
+
+
+def _extract_text_from_layout_hash(layout: dict, hash_map: dict) -> str:
+    """递归遍历新版 contentJson 的 layout/hash 块树，提取纯文本。"""
+    texts: list[str] = []
+    visited: set[str] = set()
+
+    def walk(block_id: str):
+        if not isinstance(block_id, str) or block_id in visited:
+            return
+        visited.add(block_id)
+        block = hash_map.get(block_id)
+        if isinstance(block, dict):
+            config = block.get("config") or {}
+            _collect_rich_text(config, texts)
+        # layout 中该块的子节点id（Fragment / 容器块）
+        children = layout.get(block_id)
+        if isinstance(children, str):
+            walk(children)
+        elif isinstance(children, list):
+            for child in children:
+                walk(child)
+
+    roots = layout.get("root") or []
+    if isinstance(roots, str):
+        roots = [roots]
+    for root in roots:
+        walk(root)
+
+    # 若 layout 未覆盖全部块，兜底扫描 hash 中未访问的块（避免漏正文）
+    for block_id, block in hash_map.items():
+        if block_id in visited:
+            continue
+        if isinstance(block, dict):
+            _collect_rich_text(block.get("config") or {}, texts)
+
+    return "\n".join(t for t in texts if t and t.strip())
+
+
+def _collect_rich_text(node, out: list[str]):
+    """递归收集 RichText* 块的 config.content 文本（含表格单元格）。"""
+    if isinstance(node, str):
+        text = node.strip()
+        if text:
+            out.append(text)
+        return
+    if isinstance(node, list):
+        for item in node:
+            _collect_rich_text(item, out)
+        return
+    if isinstance(node, dict):
+        # RichText* 节点把文本放在 node["config"]["content"]，容器块直接有
+        # node["content"]；RichTextTable 的单元格 key 是随机 uuid（data/header
+        # 下的映射），故遍历所有 value，仅跳过纯元数据字段避免噪声入库。
+        meta_keys = {"style", "id", "key", "listType", "colSpan", "rowSpan"}
+        for key, v in node.items():
+            if key in meta_keys:
+                continue
+            if v is not None:
+                _collect_rich_text(v, out)
+
+
+def _extract_text_from_node_tree(tree_json) -> str:
+    """从 CMS 的 body（node/child 块树）提取纯文本（P1-E 兜底解析器）。
+
+    body 形如 {"node":"root","child":[{"node":"element","tag":"p",
+    "child":[{"node":"text","text":"..."}]}]}。递归收集 text 节点。
+    """
+    if not tree_json:
+        return ""
+    if isinstance(tree_json, str):
+        try:
+            tree_json = json.loads(tree_json)
+        except Exception:
+            return ""
+    if not isinstance(tree_json, dict):
+        return ""
+
+    texts: list[str] = []
+
+    def _walk(node):
+        if not isinstance(node, dict):
+            return
+        if node.get("node") == "text":
+            t = node.get("text") or ""
+            if t and t.strip():
+                texts.append(t.strip())
+        if node.get("node") == "element" and isinstance(node.get("text"), str):
+            t = node["text"].strip()
+            if t:
+                texts.append(t)
+        for child in node.get("child") or []:
+            _walk(child)
+
+    _walk(tree_json)
+    return "\n".join(texts).strip()
 
 
 def _strip_html(html: str) -> str:

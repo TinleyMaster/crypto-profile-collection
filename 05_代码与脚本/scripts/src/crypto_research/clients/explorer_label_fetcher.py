@@ -662,6 +662,21 @@ class ExplorerLabelFetcher:
         return kw in low
 
     @staticmethod
+    def _token_label(label_text: str) -> dict[str, Any]:
+        """交易所自发行代币/包装资产的标签结果：归 token 类型，非交易所。
+
+        is_exchange=False 保证 LabelEnricher 不会把它写进老表
+        onchain_exchange_wallet（2026-12-11 P1）。
+        """
+        return {
+            "label_text": label_text,
+            "label_type": "token",
+            "display_name": label_text,   # 保留页面原始完整标签
+            "normalized_name": None,      # 代币无交易所归一化名
+            "is_exchange": False,
+        }
+
+    @staticmethod
     def _is_exchange_issued_asset(label_text: str) -> bool:
         """判断含交易所名的标签是否其实是「交易所发行的代币/包装资产」。
 
@@ -698,9 +713,9 @@ class ExplorerLabelFetcher:
             if kw in low:
                 # 2026-12-11 P1：交易所自发行代币（BMAX (Bitrue...) /
                 # Coinbase Wra...(cbBTC) / BitgetToken (BGB) / OKX: OKB Token）
-                # 含交易所名但不是金库，跳过 exchange，交由调用方记 unclassified。
+                # 含交易所名但不是金库 → 归 token 类型，不进 exchange 集合。
                 if ExplorerLabelFetcher._is_exchange_issued_asset(label_text):
-                    return None
+                    return ExplorerLabelFetcher._token_label(label_text)
                 return {
                     "label_text": label_text,
                     "label_type": "exchange",
@@ -716,7 +731,7 @@ class ExplorerLabelFetcher:
                 has_context = any(cw in low for cw in context_words)
                 if has_context:
                     if ExplorerLabelFetcher._is_exchange_issued_asset(label_text):
-                        return None
+                        return ExplorerLabelFetcher._token_label(label_text)
                     return {
                         "label_text": label_text,
                         "label_type": "exchange",

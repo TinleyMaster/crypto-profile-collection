@@ -4,7 +4,7 @@
 老分类器按关键词命中就归 exchange，把代币合约地址写进 onchain_exchange_wallet。
 
 验证两类不变量：
-  1. 代币/包装资产标签 → _classify_label 返回 None（记 unclassified）
+  1. 代币/包装资产标签 → _classify_label 归 token 类型、is_exchange=False
   2. 真实交易所金库标签 → 仍归 exchange（零误伤）
 """
 import sys
@@ -74,9 +74,12 @@ REAL_EXCHANGE_WALLETS = [
 
 
 @pytest.mark.parametrize("label", EXCHANGE_ISSUED_TOKENS)
-def test_exchange_issued_token_not_exchange(label):
-    """交易所自发行代币不能归为 exchange。"""
-    assert F._classify_label(label) is None, f"{label} 应被排除"
+def test_exchange_issued_token_classified_as_token(label):
+    """交易所自发行代币必须归 token，且不能是 exchange。"""
+    result = F._classify_label(label)
+    assert result is not None, f"{label} 不应被丢弃"
+    assert result["label_type"] == "token", f"{label} 应归 token"
+    assert result["is_exchange"] is False, f"{label} 不能标记为交易所"
 
 
 @pytest.mark.parametrize("label", REAL_EXCHANGE_WALLETS)
@@ -98,3 +101,9 @@ def test_token_context_detected():
     """代币语境识别。"""
     assert F._is_exchange_issued_asset("BMAX (Bitrue...)") is True
     assert F._is_exchange_issued_asset("OKX: OKB Token") is True
+
+
+def test_token_in_allowed_label_types():
+    """token 必须在白名单内，新抓取的代币才能正常入库。"""
+    from crypto_research.clients.label_enricher import ALLOWED_LABEL_TYPES
+    assert "token" in ALLOWED_LABEL_TYPES

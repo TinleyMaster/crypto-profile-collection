@@ -30,7 +30,7 @@ ENRICH_CONFIDENCE = "high"
 # 来源标识
 ENRICH_SOURCE = "explorer_html"
 # 只存高价值标签类型（避免噪声）
-ALLOWED_LABEL_TYPES = {"exchange", "smart_money", "whale", "mev_bot", "market_maker", "dex"}
+ALLOWED_LABEL_TYPES = {"exchange", "smart_money", "whale", "mev_bot", "market_maker", "dex", "token"}
 
 
 class LabelEnricher:

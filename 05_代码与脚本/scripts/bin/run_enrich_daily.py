@@ -79,8 +79,11 @@
              -Trigger $trgH -Settings $setH -Force
 
     # ③ 大户标签：每日一次 09:40（错开 daily 全量的 09:00，同一把锁互斥）
+    # ⚠️ 必须带 --proxy：run_enrich_daily 会清空子进程的 HTTP(S)_PROXY 环境变量
+    #    （为 prod DB 直连），而 Etherscan 爬虫需走本机 Clash 7890 才能过 Cloudflare。
+    #    2026-12-11 实测：漏传 --proxy 时 801 个地址全「网络×」+ 0 标签，白跑 45 分钟。
     $actHold = New-ScheduledTaskAction -Execute $py `
-              -Argument "-u `"$sc\\bin\\run_enrich_daily.py`" --mode holders" -WorkingDirectory $sc
+              -Argument "-u `"$sc\\bin\\run_enrich_daily.py`" --mode holders --extra-args `"--proxy http://127.0.0.1:7890`"" -WorkingDirectory $sc
     $trgHold = New-ScheduledTaskTrigger -Daily -At 09:40
     $setHold = New-ScheduledTaskSettingsSet -StartWhenAvailable -AllowStartIfOnBatteries `
               -DontStopIfGoingOnBatteries -MultipleInstances IgnoreNew `

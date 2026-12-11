@@ -95,6 +95,40 @@ EXCHANGE_SPECIAL = [
     ("gate", "Gate.io", ["dep", "deposit", "withdraw", "wallet", "fund", "cold", "hot", "fee", "address"]),
 ]
 
+# ── 交易所发行代币 / 包装资产排除（2026-12-11 P1）────────────────────
+# Etherscan 给交易所自家 token / wrapped 资产也打含交易所名的 name tag：
+#   "BMAX (Bitrue...)" / "Coinbase Wra...(cbBTC)" / "BitgetToken (BGB)" /
+#   "OKX: OKB Token" / "Bitrue Coin (BTR)"
+# 老逻辑只按交易所名关键词命中就归 exchange，把这些**代币合约地址**写进
+# onchain_exchange_wallet，污染「交易所净流入/流出」链上指标。
+#
+# 判据（顺序）：
+#   1. 钱包语境词一票否决 —— 真实金库标签几乎都带 wallet/hot/cold/dep 等词，
+#      命中即保留 exchange，避免误伤 Binance Cold Wallet 等真实地址。
+#   2. 代币语义词 / ticker 括号 / ticker 前缀截断 → 判为交易所自发行资产，
+#      跳过 exchange 分类（返回 None → unclassified，raw_tag 仍落 attempt 表）。
+# 注意：只在「已命中交易所名关键词」之后调用，对非交易所标签零影响。
+
+_WALLET_CONTEXT_RE = re.compile(
+    r"\b(?:wallet|walet|hot|cold|dep(?:osit)?|funder|fees?|commerce|"
+    r"migration|custody|vault|recovery|deployer|old address|miscellaneous|"
+    r"withdraw|blacklister|transfer)\b|dep\s*:|0x[0-9a-f]{2,}\.\.\.",
+    re.I,
+)
+
+_TOKEN_CONTEXT_RE = re.compile(
+    r"\b(?:tokens?|wrapped|staked|ecosystem|reward)\b|"
+    r"\b(?:tok|eco|xst|wra[a-z]*)\.\.\.",
+    re.I,
+)
+
+# 括号里是纯字母 ticker：BGB / BTR / cbBTC / kBTC / COINon / ASD …
+_PAREN_TICKER_RE = re.compile(r"\(([A-Za-z]{2,8})\)$")
+
+# 以 ticker 开头 + 括号里带省略号（Etherscan 截断的长代币名）：
+# "BMAX (Bitrue...)" / "FTT (FTX To...)"
+_TICKER_PREFIX_TRUNC_RE = re.compile(r"^[A-Z]{2,8}\s+\([^)]*\.\.\.\)")
+
 # 非交易所标签关键词 → 标签类型映射
 # 只保留高价值标签：exchange / smart_money / whale / mev_bot / market_maker / dex
 # （smart_money 靠行为推断，HTML 爬取不到）
@@ -628,11 +662,31 @@ class ExplorerLabelFetcher:
         return kw in low
 
     @staticmethod
+    def _is_exchange_issued_asset(label_text: str) -> bool:
+        """判断含交易所名的标签是否其实是「交易所发行的代币/包装资产」。
+
+        仅当已命中交易所名关键词后才调用，用于把代币合约地址挡在
+        exchange 分类之外（2026-12-11 P1，BMAX/Bitrue 误判）。
+
+        钱包语境一票否决：真实交易所金库标签带 wallet/hot/cold/dep 等词，
+        即便括号里有短码也不能排除，否则会误伤 Binance Cold Wallet。
+        """
+        if _WALLET_CONTEXT_RE.search(label_text):
+            return False
+        if _TOKEN_CONTEXT_RE.search(label_text):
+            return True
+        if _PAREN_TICKER_RE.search(label_text):
+            return True
+        if _TICKER_PREFIX_TRUNC_RE.match(label_text):
+            return True
+        return False
+
+    @staticmethod
     def _classify_label(label_text: str) -> dict[str, Any] | None:
         """将原始标签文本分类为 label_type + display_name。
 
         策略：
-        1. 先匹配交易所关键词 → exchange
+        1. 先匹配交易所关键词 → exchange（但排除交易所发行的代币合约）
         2. 再做市商/自营交易公司关键词 → market_maker
         3. 再匹配非交易所高价值关键词 → 对应类型
         4. 都不匹配 → 返回 None（调用方记 unclassified 并保留原文）
@@ -642,6 +696,11 @@ class ExplorerLabelFetcher:
         # 1. 交易所匹配（精确关键词优先，长词优先）
         for kw, normalized in sorted(EXCHANGE_NAME_MAP.items(), key=lambda x: -len(x[0])):
             if kw in low:
+                # 2026-12-11 P1：交易所自发行代币（BMAX (Bitrue...) /
+                # Coinbase Wra...(cbBTC) / BitgetToken (BGB) / OKX: OKB Token）
+                # 含交易所名但不是金库，跳过 exchange，交由调用方记 unclassified。
+                if ExplorerLabelFetcher._is_exchange_issued_asset(label_text):
+                    return None
                 return {
                     "label_text": label_text,
                     "label_type": "exchange",
@@ -656,6 +715,8 @@ class ExplorerLabelFetcher:
                 # 检查是否有上下文词支持
                 has_context = any(cw in low for cw in context_words)
                 if has_context:
+                    if ExplorerLabelFetcher._is_exchange_issued_asset(label_text):
+                        return None
                     return {
                         "label_text": label_text,
                         "label_type": "exchange",

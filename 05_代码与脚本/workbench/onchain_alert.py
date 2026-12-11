@@ -95,6 +95,9 @@ _NOISE_SYMBOLS = {
     "SNDKB", "SNDK", "BTCB", "WBTC", "WETH", "USDB", "EURT",
 }
 
+# 时间窗档位（小时）：短窗看异动、长窗看趋势；桶粒度随窗口自适应（见 _bucket_span）
+WINDOW_HOURS = (1, 4, 12, 24, 72, 168, 720)   # 1h / 4h / 12h / 24h / 3d / 7d / 30d
+MAX_WINDOW_HOURS = max(WINDOW_HOURS)
 # 盘面信号共振窗口（小时）：榜单/详情展示近 N 小时内 scan_signal 的高置信异动
 SIGNAL_LOOKBACK_HOURS = 24
 # 链上大额单笔高亮阈值（美元）：超过则流水明细打「大额」徽标
@@ -272,8 +275,9 @@ def _parse_common_args():
         hours = int(request.args.get("hours", 24))
     except (TypeError, ValueError):
         hours = 24
-    hours = min(24, max(1, hours))
-    if hours not in (1, 4, 24):
+    # 时间窗档位：短窗看异动、长窗看趋势（最长 30 天）
+    hours = min(MAX_WINDOW_HOURS, max(1, hours))
+    if hours not in WINDOW_HOURS:
         hours = 24
 
     view = (request.args.get("view") or "net_inflow").strip().lower()
@@ -295,12 +299,22 @@ def _parse_common_args():
 
 
 def _bucket_span(hours: int) -> int:
-    """自适应桶粒度（秒）：短窗口用细桶，否则 1h 窗口只剩 1 根柱子。"""
-    return {1: 300, 4: 900}.get(hours, 3600)
+    """自适应桶粒度（秒）：把每个窗口控制在 12~30 根柱，长窗不挤成面条。
+
+    1h→12×5min / 4h→16×15min / 12h→24×30min / 24h→24×1h /
+    3d→24×3h / 7d→28×6h / 30d→30×1d
+    """
+    return {
+        1: 300, 4: 900, 12: 1800, 24: 3600,
+        72: 10800, 168: 21600, 720: 86400,
+    }.get(hours, 3600)
 
 
 def _bucket_label(span: int) -> str:
-    return {300: "5 分钟", 900: "15 分钟"}.get(span, "1 小时")
+    return {
+        300: "5 分钟", 900: "15 分钟", 1800: "30 分钟", 3600: "1 小时",
+        10800: "3 小时", 21600: "6 小时", 86400: "1 天",
+    }.get(span, "1 小时")
 
 
 def _unlabeled_stats(cur, hours, chain, *, asset_id=None):
@@ -513,7 +527,7 @@ def _stable_flow_summary(cur, hours, chain, exchange, limit: int = 5) -> dict | 
 
 
 def _fetch_catalyst_direction(cur, asset_id: int, days: int = 7,
-                              limit: int = 200) -> dict:
+                              limit: int = 500) -> dict:
     """近 N 天催化剂方向构成 + 全部条目（共振上下文完整展示用）。
 
     旧字段 days/dirs/latest 保留兼容；新增 items 按发布时间倒序列出该资产窗口内
@@ -673,8 +687,8 @@ def onchain_alert_ranking():
                         if a["asset_id"] not in mkt or (
                                 a["market_date"] and mkt[a["asset_id"]]["market_date"] is None):
                             mkt[a["asset_id"]] = a
-                # 盘面信号共振（近 24h high/medium）
-                sig_map = _fetch_scan_signals(cur, ids)
+                # 盘面信号共振（跟随所选时间窗，high/medium；每符号仍只取最新一条）
+                sig_map = _fetch_scan_signals(cur, ids, hours=hours)
                 for i, x in enumerate(ranked, 1):
                     a = meta.get(x["asset_id"]) or {}
                     m = mkt.get(x["asset_id"]) or {}
@@ -740,7 +754,7 @@ def onchain_alert_token():
                 # ── 零填充（UTC 对齐，保证柱图连续）──
                 now_epoch = int(datetime.now(timezone.utc).timestamp())
                 cur_bucket = now_epoch - now_epoch % span          # 当前（进行中）桶的起点
-                n_buckets = (hours * 3600) // span                 # 1h→12×5min / 4h→16×15min / 24h→24×1h
+                n_buckets = (hours * 3600) // span                 # 自适应粒度，每窗 12~30 根柱
                 start_epoch = cur_bucket - (n_buckets - 1) * span
 
                 chart = []
@@ -776,9 +790,11 @@ def onchain_alert_token():
                 name = a.get("canonical_name") or ""
 
                 # ── 共振上下文：盘面信号 + 事件预置（解锁/链上大额）+ 催化剂方向 ──
-                signals = _fetch_scan_signals(cur, [asset_id]).get(asset_id, [])
+                # 信号/催化剂跟随所选时间窗；短窗不足 1 天时催化剂至少看 1 天
+                catalyst_days = max(1, (hours + 23) // 24)
+                signals = _fetch_scan_signals(cur, [asset_id], hours=hours).get(asset_id, [])
                 events = _fetch_event_watchlist(cur, symbol)
-                catalysts = _fetch_catalyst_direction(cur, asset_id)
+                catalysts = _fetch_catalyst_direction(cur, asset_id, days=catalyst_days)
 
         history = []
         for r in hist_rows:

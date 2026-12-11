@@ -818,7 +818,11 @@
       <select id="f-hours">
         <option value="1">近 1h</option>
         <option value="4">近 4h</option>
+        <option value="12">近 12h</option>
         <option value="24" selected>近 24h</option>
+        <option value="72">近 3d</option>
+        <option value="168">近 7d</option>
+        <option value="720">近 30d</option>
       </select>
       <select id="f-chain">
         <option value="">全部链</option>
@@ -907,6 +911,13 @@
       if (isNaN(d)) return "—";
       const p = (n) => String(n).padStart(2, "0");
       return `${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+    }
+    // 时间窗展示：长窗用天，短窗用小时（后端小时数 → 人话）
+    function fmtWindow (h) {
+      if (h === 72) return "3d";
+      if (h === 168) return "7d";
+      if (h === 720) return "30d";
+      return h + "h";
     }
     function cls (v) { return v > 0 ? "pos" : v < 0 ? "neg" : "zero"; }
     function fmtAge (h) {
@@ -1047,7 +1058,7 @@
         if (!j.ok) { box.innerHTML = '<div class="err">接口错误：' + esc(j.error) + '</div>'; return null; }
         lastUnlabeled = j.unlabeled || null;
 
-        $("#rank-view-label").textContent = "· " + j.view_label + " · 近 " + j.hours + "h";
+        $("#rank-view-label").textContent = "· " + j.view_label + " · 近 " + fmtWindow(j.hours);
         $("#rank-count").textContent = "共 " + j.ranking.length + " 个代币";
 
         if (!j.ranking.length) {
@@ -1159,10 +1170,13 @@
           <div class="d">${ev.date ? esc(ev.date) : ""}${ev.event_pct != null ? " · " + esc(ev.event_pct) + "%" : ""}</div></div>
         </div>`);
       });
-      // 盘面信号
-      parts.push(sigRow(res.signals || []));
+      // 盘面信号（无信号时不要 push 空串：否则 parts.length 恒为 1，空状态文案永远不显示）
+      const sigHtml = sigRow(res.signals || []);
+      if (sigHtml) parts.push(sigHtml);
       if (!parts.length) {
-        box.innerHTML = '<div class="res-empty">近 24h 无盘面信号 / 近 7 天无催化剂，亦无解锁/链上大额预置</div>';
+        const resDays = (res.catalysts && res.catalysts.days) || 7;
+        const resHours = Number($("#f-hours") && $("#f-hours").value) || 24;
+        box.innerHTML = `<div class="res-empty">近 ${fmtWindow(resHours)} 无盘面信号 / 近 ${resDays} 天无催化剂，亦无解锁/链上大额预置</div>`;
       } else {
         box.innerHTML = parts.join("");
       }
@@ -1253,7 +1267,7 @@
     async function loadToken () {
       if (!selectedAssetId) return;
       const f = getFilters();
-      const qs = new URLSearchParams({ ...f, asset_id: selectedAssetId, limit: 100 }).toString();
+      const qs = new URLSearchParams({ ...f, asset_id: selectedAssetId, limit: 200 }).toString();
       const chartBox = $("#chart");
       const histBox = $("#hist");
       chartBox.classList.add("loading");
@@ -1270,7 +1284,7 @@
         selectedSymbol = j.symbol;
 
         // 标题
-        $("#chart-title").innerHTML = `${esc(j.symbol)} 流入/流出统计 <span class="muted">· ${esc(j.bucket_label)} · 近 ${j.hours}h</span>`;
+        $("#chart-title").innerHTML = `${esc(j.symbol)} 流入/流出统计 <span class="muted">· ${esc(j.bucket_label)} · 近 ${fmtWindow(j.hours)}</span>`;
         $("#hist-title").innerHTML = `${esc(j.symbol)} 转账流水明细 <span class="right-slot">共 ${j.history.length} 条</span>`;
 
         // 共振上下文

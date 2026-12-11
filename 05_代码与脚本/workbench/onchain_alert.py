@@ -96,8 +96,8 @@ _NOISE_SYMBOLS = {
 }
 
 # 时间窗档位（小时）：短窗看异动、长窗看趋势；桶粒度随窗口自适应（见 _bucket_span）
-WINDOW_HOURS = (1, 4, 12, 24, 72, 168, 720)   # 1h / 4h / 12h / 24h / 3d / 7d / 30d
-MAX_WINDOW_HOURS = max(WINDOW_HOURS)
+WINDOW_HOURS = (0, 1, 4, 12, 24, 72, 168, 720)  # 0=全历史 / 1h / 4h / 12h / 24h / 3d / 7d / 30d
+MAX_WINDOW_HOURS = max(h for h in WINDOW_HOURS if h > 0)
 # 盘面信号共振窗口（小时）：榜单/详情展示近 N 小时内 scan_signal 的高置信异动
 SIGNAL_LOOKBACK_HOURS = 24
 # 链上大额单笔高亮阈值（美元）：超过则流水明细打「大额」徽标
@@ -183,13 +183,16 @@ def _window_conds(hours, chain, *, asset_id=None, alias="src"):
     返回 (条件列表, 参数列表)——条件顺序即占位符顺序，调用方按序拼接不得重排。
     """
     conds = [
-        f"{alias}.block_timestamp >= NOW() - (%s * INTERVAL '1 hour')",
         f"{alias}.asset_id IS NOT NULL",
         f"{alias}.value_usd IS NOT NULL AND {alias}.value_usd > 0",
         f"{alias}.is_suspect IS NOT TRUE",
         f"{alias}.tx_hash NOT LIKE %s",
     ]
-    params: list = [hours, _TEST_TX_PREFIX]
+    params: list = [_TEST_TX_PREFIX]
+    # hours <= 0 = 全历史：不加时间下限（条件顺序须与 params 顺序一一对应）
+    if hours > 0:
+        conds.insert(0, f"{alias}.block_timestamp >= NOW() - (%s * INTERVAL '1 hour')")
+        params.insert(0, hours)
     if chain:
         conds.append(f"{alias}.chain = %s")
         params.append(chain)
@@ -271,14 +274,18 @@ def _view_metric(view, inflow_usd, outflow_usd, inflow_qty, outflow_qty):
 
 def _parse_common_args():
     """解析 ranking / token 的公共查询参数。"""
-    try:
-        hours = int(request.args.get("hours", 24))
-    except (TypeError, ValueError):
-        hours = 24
-    # 时间窗档位：短窗看异动、长窗看趋势（最长 30 天）
-    hours = min(MAX_WINDOW_HOURS, max(1, hours))
-    if hours not in WINDOW_HOURS:
-        hours = 24
+    raw_hours = str(request.args.get("hours", 24)).strip().lower()
+    if raw_hours in ("all", "full", "0"):
+        hours = 0                       # 全历史哨兵：SQL 不加时间下限
+    else:
+        try:
+            hours = int(raw_hours)
+        except (TypeError, ValueError):
+            hours = 24
+        # 时间窗档位：短窗看异动、长窗看趋势（最长 30 天）
+        hours = min(MAX_WINDOW_HOURS, max(1, hours))
+        if hours not in WINDOW_HOURS:
+            hours = 24
 
     view = (request.args.get("view") or "net_inflow").strip().lower()
     if view not in VIEW_LABELS:
@@ -305,15 +312,19 @@ def _bucket_span(hours: int) -> int:
     3d→24×3h / 7d→28×6h / 30d→30×1d
     """
     return {
-        1: 300, 4: 900, 12: 1800, 24: 3600,
+        0: 86400, 1: 300, 4: 900, 12: 1800, 24: 3600,
         72: 10800, 168: 21600, 720: 86400,
-    }.get(hours, 3600)
+    }.get(hours, 86400)
 
 
 def _bucket_label(span: int) -> str:
+    # 全历史时 span 会按实际数据跨度放大到 N 天（见 onchain_alert_token）
+    if span >= 86400:
+        d = span // 86400
+        return "1 天" if d == 1 else f"{d} 天"
     return {
         300: "5 分钟", 900: "15 分钟", 1800: "30 分钟", 3600: "1 小时",
-        10800: "3 小时", 21600: "6 小时", 86400: "1 天",
+        10800: "3 小时", 21600: "6 小时",
     }.get(span, "1 小时")
 
 
@@ -430,6 +441,9 @@ def _fetch_scan_signals(cur, asset_ids: list[int], hours: int = SIGNAL_LOOKBACK_
     if not cand_map:
         return {}
 
+    # hours <= 0 = 全历史：不加时间条件（每符号仍只取最新一条，不会刷屏）
+    time_cond = "" if hours <= 0 else "AND signal_ts > NOW() - make_interval(hours => %s)"
+    sig_params = [list(cand_map.keys())] + ([] if hours <= 0 else [hours])
     cur.execute(f"""
         SELECT symbol, pool, scenario, confidence, signal_ts, p_dir, oi_dir
         FROM (
@@ -438,10 +452,10 @@ def _fetch_scan_signals(cur, asset_ids: list[int], hours: int = SIGNAL_LOOKBACK_
             FROM biz.scan_signal
             WHERE symbol = ANY(%s)
               AND confidence IN ('high', 'medium')
-              AND signal_ts > NOW() - make_interval(hours => %s)
+              {time_cond}
         ) s
         WHERE rn = 1
-    """, (list(cand_map.keys()), hours))
+    """, sig_params)
     out: dict[int, list[dict]] = {}
     for r in cur.fetchall():
         aid = cand_map.get(r["symbol"])
@@ -537,14 +551,18 @@ def _fetch_catalyst_direction(cur, asset_id: int, days: int = 7,
     剔除 title 为 NULL/空/字面量 'null' 的脏记录（见 _CATALYST_TITLE_OK），
     否则「利好/利空」计数会被无标题帖的方向判定污染、卡片标题会显示成 "null"。
     """
+    # days <= 0 = 全历史：两条查询都不加发布时间下限
+    time_cond = "" if days <= 0 else "AND ac.published_at > NOW() - make_interval(days => %s)"
+    base_params = [asset_id] + ([] if days <= 0 else [days])
     cur.execute(f"""
         SELECT ci.impact_direction AS d, COUNT(*) AS cnt
         FROM biz.catalyst_impact ci
         JOIN biz.asset_catalyst ac ON ac.catalyst_id = ci.catalyst_id
-        WHERE ci.asset_id = %s AND ac.published_at > NOW() - make_interval(days => %s)
+        WHERE ci.asset_id = %s
+          {time_cond}
           AND {_CATALYST_TITLE_OK}
         GROUP BY 1
-    """, (asset_id, days))
+    """, base_params)
     dirs = {"bullish": 0, "bearish": 0, "neutral": 0}
     for r in cur.fetchall():
         d = (r["d"] or "neutral").lower()
@@ -559,13 +577,13 @@ def _fetch_catalyst_direction(cur, asset_id: int, days: int = 7,
             FROM biz.catalyst_impact ci
             JOIN biz.asset_catalyst ac ON ac.catalyst_id = ci.catalyst_id
             WHERE ci.asset_id = %s
-              AND ac.published_at > NOW() - make_interval(days => %s)
+              {time_cond}
               AND {_CATALYST_TITLE_OK}
             ORDER BY ac.catalyst_id, ac.published_at DESC NULLS LAST
         ) x
         ORDER BY published_at DESC NULLS LAST, catalyst_id DESC
         LIMIT %s
-    """, (asset_id, days, limit))
+    """, base_params + [limit])
     items = [{
         "catalyst_id": r["catalyst_id"],
         "title": r["title"],
@@ -730,12 +748,23 @@ def onchain_alert_token():
         if asset_id <= 0:
             return jsonify({"ok": False, "error": "asset_id 必填"}), 400
 
-        span = _bucket_span(hours)
+        span = _bucket_span(hours)   # 基准粒度；全历史会在下面按实际数据跨度放大
+        total_sec, first_ts = 0, None
 
         with _get_db() as conn:
             with conn.cursor(row_factory=psycopg.rows.dict_row) as cur:
                 cur.execute("SET TIME ZONE 'UTC'")
                 cte, params = _base_cte(hours, chain, exchange, asset_id=asset_id)
+
+                # 全历史：按最早一笔数据跨度自适应桶宽，最多 60 根柱（否则几年数据会画出上万根）
+                if hours == 0:
+                    cur.execute(f"{cte} SELECT MIN(block_timestamp) AS first_ts FROM flagged", params)
+                    first_ts = (cur.fetchone() or {}).get("first_ts")
+                    if first_ts is not None:
+                        now_epoch = int(datetime.now(timezone.utc).timestamp())
+                        total_sec = max(0, now_epoch - int(first_ts.timestamp()))
+                        target_sec = total_sec // 60 + 1        # 目标 ≤60 根柱
+                        span = max(86400, ((target_sec + 86399) // 86400) * 86400)
 
                 # ── 统计序列（chart）──
                 cur.execute(f"""
@@ -754,7 +783,10 @@ def onchain_alert_token():
                 # ── 零填充（UTC 对齐，保证柱图连续）──
                 now_epoch = int(datetime.now(timezone.utc).timestamp())
                 cur_bucket = now_epoch - now_epoch % span          # 当前（进行中）桶的起点
-                n_buckets = (hours * 3600) // span                 # 自适应粒度，每窗 12~30 根柱
+                if hours > 0:
+                    n_buckets = (hours * 3600) // span             # 固定窗 12~30 根柱
+                else:
+                    n_buckets = max(1, min(60, total_sec // span + 1)) if first_ts else 1
                 start_epoch = cur_bucket - (n_buckets - 1) * span
 
                 chart = []
@@ -791,7 +823,7 @@ def onchain_alert_token():
 
                 # ── 共振上下文：盘面信号 + 事件预置（解锁/链上大额）+ 催化剂方向 ──
                 # 信号/催化剂跟随所选时间窗；短窗不足 1 天时催化剂至少看 1 天
-                catalyst_days = max(1, (hours + 23) // 24)
+                catalyst_days = 0 if hours == 0 else max(1, (hours + 23) // 24)
                 signals = _fetch_scan_signals(cur, [asset_id], hours=hours).get(asset_id, [])
                 events = _fetch_event_watchlist(cur, symbol)
                 catalysts = _fetch_catalyst_direction(cur, asset_id, days=catalyst_days)

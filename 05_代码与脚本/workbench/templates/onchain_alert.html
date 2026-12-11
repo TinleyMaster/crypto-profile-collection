@@ -823,6 +823,7 @@
         <option value="72">近 3d</option>
         <option value="168">近 7d</option>
         <option value="720">近 30d</option>
+        <option value="all">全历史</option>
       </select>
       <select id="f-chain">
         <option value="">全部链</option>
@@ -914,10 +915,15 @@
     }
     // 时间窗展示：长窗用天，短窗用小时（后端小时数 → 人话）
     function fmtWindow (h) {
+      if (Number(h) === 0) return "全历史";
       if (h === 72) return "3d";
       if (h === 168) return "7d";
       if (h === 720) return "30d";
       return h + "h";
+    }
+    // 带前缀的完整文案：全历史不能写「近 全历史」
+    function windowText (h) {
+      return Number(h) === 0 ? "全历史" : "近 " + fmtWindow(h);
     }
     function cls (v) { return v > 0 ? "pos" : v < 0 ? "neg" : "zero"; }
     function fmtAge (h) {
@@ -1058,7 +1064,7 @@
         if (!j.ok) { box.innerHTML = '<div class="err">接口错误：' + esc(j.error) + '</div>'; return null; }
         lastUnlabeled = j.unlabeled || null;
 
-        $("#rank-view-label").textContent = "· " + j.view_label + " · 近 " + fmtWindow(j.hours);
+        $("#rank-view-label").textContent = "· " + j.view_label + " · " + windowText(j.hours);
         $("#rank-count").textContent = "共 " + j.ranking.length + " 个代币";
 
         if (!j.ranking.length) {
@@ -1139,7 +1145,8 @@
           const items = (Array.isArray(c.items) && c.items.length)
             ? c.items
             : (c.latest && c.latest.title ? [c.latest] : []);
-          parts.push(`<div class="res-title">催化剂 · 近 ${c.days} 天 ${total} 条：${dirHtml} <span class="muted">（列出 ${items.length} 条）</span></div>`);
+          const cDaysTxt = Number(c.days) === 0 ? "全历史" : "近 " + c.days + " 天";
+          parts.push(`<div class="res-title">催化剂 · ${cDaysTxt} ${total} 条：${dirHtml} <span class="muted">（列出 ${items.length} 条）</span></div>`);
           const dirName = { bullish: "利好", bearish: "利空", neutral: "中性" };
           items.forEach((it, idx) => {
             const d = dirName[it.direction] ? it.direction : "neutral";
@@ -1174,9 +1181,12 @@
       const sigHtml = sigRow(res.signals || []);
       if (sigHtml) parts.push(sigHtml);
       if (!parts.length) {
-        const resDays = (res.catalysts && res.catalysts.days) || 7;
-        const resHours = Number($("#f-hours") && $("#f-hours").value) || 24;
-        box.innerHTML = `<div class="res-empty">近 ${fmtWindow(resHours)} 无盘面信号 / 近 ${resDays} 天无催化剂，亦无解锁/链上大额预置</div>`;
+        const resDays = res.catalysts && res.catalysts.days != null ? res.catalysts.days : 7;
+        const rawWin = ($("#f-hours") && $("#f-hours").value) || "24";
+        const resHours = rawWin === "all" ? 0 : (Number(rawWin) || 24);
+        const sigTxt = windowText(resHours);
+        const catTxt = Number(resDays) === 0 ? "全历史" : "近 " + resDays + " 天";
+        box.innerHTML = `<div class="res-empty">${sigTxt} 无盘面信号 / ${catTxt} 无催化剂，亦无解锁/链上大额预置</div>`;
       } else {
         box.innerHTML = parts.join("");
       }
@@ -1284,7 +1294,7 @@
         selectedSymbol = j.symbol;
 
         // 标题
-        $("#chart-title").innerHTML = `${esc(j.symbol)} 流入/流出统计 <span class="muted">· ${esc(j.bucket_label)} · 近 ${fmtWindow(j.hours)}</span>`;
+        $("#chart-title").innerHTML = `${esc(j.symbol)} 流入/流出统计 <span class="muted">· ${esc(j.bucket_label)} · ${windowText(j.hours)}</span>`;
         $("#hist-title").innerHTML = `${esc(j.symbol)} 转账流水明细 <span class="right-slot">共 ${j.history.length} 条</span>`;
 
         // 共振上下文

@@ -48,6 +48,7 @@ if str(_SCRIPTS_SRC) not in sys.path:
 
 from task_manager import (  # noqa: E402
     LOG_DIR,
+    ORPHAN_ON_RESTART_ERROR,
     STATE_FILE,
     WORKER_SCRIPTS_DIR,
     _append_log,
@@ -669,6 +670,17 @@ def _scheduler_job(key: str, script: str, args: list[str], desc: str, category: 
             status = task.get("status")
             if status in ("done", "failed", "stopped"):
                 if status == "failed":
+                    err = task.get("error") or ""
+                    # 2026-12-11：部署重启时的启动清扫会把遗留 running 行标成
+                    # failed（ORPHAN_ON_RESTART_ERROR）。那不是任务自身跑失败，
+                    # 而是基础设施侧重启的预期产物，不该发信——否则每次部署
+                    # 都会给管理员发一封假告警。
+                    if err.startswith(ORPHAN_ON_RESTART_ERROR):
+                        print(
+                            f"[调度] 跳过重启清扫告警 {key} ({task_id}): {err[:40]}",
+                            file=sys.stderr,
+                        )
+                        return
                     # 读最后 50 行日志
                     from task_manager import _read_log
                     try:

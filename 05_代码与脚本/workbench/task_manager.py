@@ -32,6 +32,17 @@ else:
 
 MAX_LOG_LINES = 1000
 MAX_RUNTIME_HOURS = 12  # 超过此时长的 running 任务视为僵尸，自动标记 failed
+
+# 2026-12-11：TaskManager 启动时清扫「上一进程遗留的 running」。
+# 任务子进程以 start_new_session=True 启动，能活过宿主进程重启并被 reparent 到 pid 1；
+# 但读 stdout 的线程随旧进程一起消失 ⇒ 日志从此停更，任务行永久停在 running。
+# 结果：同名任务被 submit 侧的「已有任务在执行」跳过，直到 90/240min 才被 stuck 收割。
+# 实况：contract_addr_hygiene 11:20 提交、12:33 取走、12:37 gunicorn 重启（部署新代码），
+# 子进程没来得及起就随 worker 一起消失，14:03 报「stuck: 90分钟无新日志」。
+# 沿用 nostart: 前缀（看护已知该前缀=基础设施侧死亡，不据任务侧根因排查）。
+ORPHAN_ON_RESTART_ERROR = (
+    "nostart: 进程重启中断（读日志线程已消失），启动时清理以解除同名阻塞"
+)
 # b2_ai_noise_clean_by_asset_auto 等按资产循环的长任务，单轮之间可能数十分钟无日志，
 # 但仍正常推进。放宽到 90 分钟，避免误杀大循环任务。
 LOG_STUCK_MINUTES = 90  # running 任务超过该时长无新日志，视为卡死，提前收割
@@ -514,8 +525,40 @@ class TaskManager:
         self._max_concurrent = max_concurrent
         self._local_procs: dict[str, subprocess.Popen] = {}
         self._stop_flag = False
+        self._sweep_orphaned_running()
         self._thread = threading.Thread(target=self._runner_loop, daemon=True)
         self._thread.start()
+
+    def _sweep_orphaned_running(self) -> None:
+        """启动即收掉上一进程遗留的 running 行（2026-12-11）。
+
+        安全性前提：gunicorn 以 --workers 1 运行，TaskManager 仅在 app.py 模块级
+        实例化一次；runner 循环也是本进程内的线程。故**此刻表内所有 running 行
+        必然属于已退出的旧进程**，不存在「另一个活着的 runner 正在跑它」的情况。
+
+        只清扫、不补跑：下一轮 cron 会自然重试；看护看到 nostart: 前缀也不会
+        误导排障方向。
+        """
+        try:
+            with _get_db() as conn:
+                with conn.cursor() as cur:
+                    cur.execute(
+                        """
+                        UPDATE sys.task
+                        SET status = 'failed', ended_at = NOW(), updated_at = NOW(),
+                            error = %s
+                        WHERE status = 'running'
+                        RETURNING task_id, name
+                        """,
+                        (ORPHAN_ON_RESTART_ERROR,),
+                    )
+                    rows = cur.fetchall()
+            for tid, nm in rows:
+                print(f"[TaskManager] 启动清扫遗留 running: {tid} {nm[:40]}",
+                      file=sys.stderr)
+        except Exception as e:  # noqa: BLE001
+            # 清扫失败不能阻止服务启动：任务侧只是晚一点被 stuck 收割
+            print(f"[TaskManager] 启动清扫失败（不阻断启动）: {e}", file=sys.stderr)
 
     # ── 公共 API ──
 

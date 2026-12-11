@@ -20,7 +20,11 @@
 from __future__ import annotations
 
 import os
+import threading
+import time as _time
 from datetime import datetime, timezone
+from functools import wraps
+from urllib.parse import urlencode
 from flask import Blueprint, render_template, jsonify, request
 
 try:
@@ -40,6 +44,49 @@ except Exception:  # 兜底：直接走环境变量
 import psycopg.rows
 
 onchain_alert_bp = Blueprint("onchain_alert", __name__)
+
+# ── 短 TTL 响应缓存 ────────────────────────────────────────────────────
+# 链上数据本身 5 分钟粒度，页面又 45s 自动刷新；长窗（30d/全历史）单次要
+# 扫 37 万~136 万行，重复刷新纯属白烧 DB。对成功响应按完整 query 缓存，
+# TTL 按窗口分档（短窗 20s / 长窗 60s / 全历史 120s），只缓存内存、不跨 worker。
+_RESP_CACHE: dict[str, tuple[float, dict]] = {}
+_RESP_CACHE_LOCK = threading.Lock()
+_RESP_CACHE_MAX = 128
+
+
+def _cache_ttl() -> int:
+    raw = request.args.get("hours", "24")
+    try:
+        hours = 0 if str(raw).lower() == "all" else int(raw)
+    except (TypeError, ValueError):
+        hours = 24
+    return 120 if hours == 0 else (60 if hours >= 72 else 20)
+
+
+def _cached_response(fn):
+    """按完整 query string 缓存成功响应；命中直接返回，不再查库。"""
+    @wraps(fn)
+    def wrapper(*args, **kwargs):
+        key = request.path + "?" + urlencode(sorted(request.args.items()))
+        ttl = _cache_ttl()
+        now = _time.monotonic()
+        with _RESP_CACHE_LOCK:
+            hit = _RESP_CACHE.get(key)
+            if hit and now - hit[0] < ttl:
+                return jsonify(hit[1])
+        resp = fn(*args, **kwargs)
+        try:
+            payload = resp.get_json(silent=True)
+            if isinstance(payload, dict) and payload.get("ok"):
+                with _RESP_CACHE_LOCK:
+                    if len(_RESP_CACHE) >= _RESP_CACHE_MAX:
+                        for k in sorted(_RESP_CACHE, key=lambda k: _RESP_CACHE[k][0])[:_RESP_CACHE_MAX // 4]:
+                            _RESP_CACHE.pop(k, None)
+                    _RESP_CACHE[key] = (now, payload)
+        except Exception:
+            pass  # 缓存失败不影响主链路
+        return resp
+    return wrapper
 
 # 链 -> 区块浏览器交易 URL 模板（用于前端跳转核实）
 _EXPLORER_TX = {
@@ -746,6 +793,7 @@ def onchain_alert_page():
 
 
 @onchain_alert_bp.route("/api/onchain-alert/ranking")
+@_cached_response
 def onchain_alert_ranking():
     """代币级净流榜单：按当前视图的美元指标降序。"""
     try:
@@ -839,6 +887,7 @@ def onchain_alert_ranking():
 
 
 @onchain_alert_bp.route("/api/onchain-alert/token")
+@_cached_response
 def onchain_alert_token():
     """选中代币：流入流出统计序列（发散柱图）+ 转账流水明细 + 共振上下文。"""
     try:

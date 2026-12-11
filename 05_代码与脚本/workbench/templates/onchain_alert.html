@@ -407,6 +407,46 @@
       border-radius: 0 0 2px 2px;
     }
 
+    /* 净流折线：叠加在柱图上，零轴=plot 中线（与柱图零轴重合） */
+    .net-svg {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      overflow: visible;
+      pointer-events: none;
+      z-index: 2;
+    }
+
+    .net-svg polyline {
+      fill: none;
+      stroke: var(--accent);
+      stroke-width: 2;
+      vector-effect: non-scaling-stroke;
+      stroke-linejoin: round;
+      stroke-linecap: round;
+      filter: drop-shadow(0 0 2px rgba(0, 0, 0, .8));
+    }
+
+    .net-dot {
+      position: absolute;
+      width: 7px;
+      height: 7px;
+      margin: -3.5px 0 0 -3.5px;
+      border-radius: 50%;
+      background: var(--accent);
+      border: 1px solid var(--bg);
+      box-shadow: 0 0 0 1px rgba(79, 140, 255, .5);
+      z-index: 3;
+      pointer-events: auto;
+      cursor: help;
+    }
+
+    .net-dot.neg {
+      background: var(--outflow);
+      box-shadow: 0 0 0 1px rgba(239, 68, 68, .5);
+    }
+
     .legend {
       display: flex;
       gap: 16px;
@@ -1295,8 +1335,9 @@
       }
     }
 
-    async function loadToken () {
+    async function loadToken (expectId) {
       if (!selectedAssetId) return;
+      const reqId = expectId != null ? expectId : selectedAssetId;
       const f = getFilters();
       const qs = new URLSearchParams({ ...f, asset_id: selectedAssetId, limit: 200 }).toString();
       const chartBox = $("#chart");
@@ -1306,6 +1347,7 @@
       try {
         const r = await fetch("/api/onchain-alert/token?" + qs);
         const j = await r.json();
+        if (reqId !== selectedAssetId) return;  // 并发中换了币：丢弃旧响应，避免覆盖新币图表
         if (!j.ok) {
           chartBox.innerHTML = '<div class="err">接口错误：' + esc(j.error) + '</div>';
           histBox.innerHTML = '<div class="err">接口错误：' + esc(j.error) + '</div>';
@@ -1320,35 +1362,47 @@
 
         // 共振上下文
         renderResonance(j.resonance);
-        // 大户持仓趋势（独立接口）
-        await loadHolders();
+        // 大户持仓趋势（独立面板，不阻塞图表/流水）
+        loadHolders();
 
-        // 柱图（流入向上、流出向下，零轴居中）
+        // 柱图（流入向上、流出向下，零轴居中）+ 净流折线（同一零轴：向上净流入 / 向下净流出）
+        const n = j.chart.length;
         const maxV = Math.max(1, ...j.chart.map(h => Math.max(h.inflow_usd, h.outflow_usd)));
+        const nets = j.chart.map(h => h.inflow_usd - h.outflow_usd);
         const cols = j.chart.map(h => {
           const ih = Math.max(0, Math.round(h.inflow_usd / maxV * 100));
           const oh = Math.max(0, Math.round(h.outflow_usd / maxV * 100));
-          return `<div class="col" title="${esc(fmtTime(h.bucket))}  流入 ${fmtUsd(h.inflow_usd)} / 流出 ${fmtUsd(h.outflow_usd)}">
+          return `<div class="col" title="${esc(fmtTime(h.bucket))}  流入 ${fmtUsd(h.inflow_usd)} / 流出 ${fmtUsd(h.outflow_usd)} / 净流 ${fmtUsd(h.inflow_usd - h.outflow_usd)}">
         <div class="half up"><i style="height:${ih}%"></i></div>
         <div class="half dn"><i style="height:${oh}%"></i></div>
       </div>`;
         }).join("");
+        // 折线坐标：viewBox 1000x1000，中线 y=500；|net| ≤ max(in,out)，故不会越界
+        const netPts = nets.map((v, i) =>
+          `${((i + 0.5) / n * 1000).toFixed(2)},${(500 - v / maxV * 500).toFixed(2)}`).join(" ");
+        const netDots = nets.map((v, i) => {
+          const tip = esc(fmtTime(j.chart[i].bucket)) + "  净流 " + fmtUsd(v);
+          return `<i class="net-dot ${v < 0 ? "neg" : ""}" style="left:${((i + 0.5) / n * 100).toFixed(3)}%;top:${(50 - v / maxV * 50).toFixed(3)}%" title="${tip}"></i>`;
+        }).join("");
         // x 轴标注 5 个时间点
-        const n = j.chart.length;
         const ticks = n ? [0, Math.floor(n / 4), Math.floor(n / 2), Math.floor(3 * n / 4), n - 1]
           .filter((v, i, arr) => arr.indexOf(v) === i)
           .map(i => `<span>${fmtTime(j.chart[i].bucket)}</span>`).join("") : "";
+        const latestNet = n ? nets[n - 1] : 0;
+        const netLabel = (j.bucket_span_sec || 0) >= 86400 ? "当日净流" : "最新桶净流";
         chartBox.innerHTML = `<div class="chart">
-      <div class="plot">${cols}</div>
+      <div class="plot">${cols}${n ? `<svg class="net-svg" viewBox="0 0 1000 1000" preserveAspectRatio="none"><polyline points="${netPts}"/></svg>${netDots}` : ""}</div>
       <div class="legend">
         <span><i style="background:var(--inflow)"></i>流入（转入交易所）</span>
         <span><i style="background:var(--outflow)"></i>流出（提币离场）</span>
+        <span><i style="background:var(--accent);border-radius:50%"></i>净流折线（流入−流出）</span>
       </div>
       <div class="axis">${ticks}</div>
       <div class="chart-sum">
         <span>流入总额<b class="pos">${fmtUsd(j.totals.inflow_usd)}</b></span>
         <span>流出总额<b class="neg">${fmtUsd(j.totals.outflow_usd)}</b></span>
         <span>净流入<b class="${cls(j.totals.netflow_usd)}">${fmtUsd(j.totals.netflow_usd)}</b></span>
+        <span>${netLabel}<b class="${cls(latestNet)}">${fmtUsd(latestNet)}</b></span>
       </div>
     </div>`;
 
@@ -1382,29 +1436,46 @@
         chartBox.innerHTML = '<div class="err">请求失败：' + esc(e.message) + '</div>';
         histBox.innerHTML = '<div class="err">请求失败：' + esc(e.message) + '</div>';
       } finally {
-        chartBox.classList.remove("loading");
-        histBox.classList.remove("loading");
+        if (reqId === selectedAssetId) {  // 旧请求不得提前摘掉新请求的 loading
+          chartBox.classList.remove("loading");
+          histBox.classList.remove("loading");
+        }
       }
     }
 
-    async function load () {
-      const ranking = await loadRanking();
-      if (ranking === null) return;
-      // 优先保留已选代币，否则默认选第 1 名
+    // 并发去重：自动刷新与手动切换重叠时，复用同一轮请求，避免长窗重复打库
+    let loadInflight = null;
+    function load () {
+      if (loadInflight) return loadInflight;
+      loadInflight = _load().finally(() => { loadInflight = null; });
+      return loadInflight;
+    }
+
+    async function _load () {
+      // 榜单与详情并发发起；已选代币沿用，榜单回来后若该币已不在榜则改选第 1 名
+      const rankingP = loadRanking();
+      const tokenP = selectedAssetId ? loadToken() : null;
+      const ranking = await rankingP;
+      if (ranking === null) {
+        if (tokenP) await tokenP.catch(() => {});
+        return;
+      }
       const keep = ranking.some(t => t.asset_id === selectedAssetId);
       if (!keep) {
         selectedAssetId = ranking.length ? ranking[0].asset_id : null;
         selectedSymbol = ranking.length ? ranking[0].symbol : "";
-      }
-      if (selectedAssetId) {
-        await loadToken();
-      } else {
-        $("#chart").innerHTML = '<div class="empty">当前窗口无数据</div>';
-        $("#hist").innerHTML = '<div class="empty">—</div>';
-        $("#res").innerHTML = '<div class="empty">—</div>';
-        $("#hld").innerHTML = '<div class="empty">—</div>';
-        $("#chart-title").textContent = "流入/流出统计";
-        $("#hist-title").textContent = "转账流水明细";
+        if (selectedAssetId) {
+          await loadToken();
+        } else {
+          $("#chart").innerHTML = '<div class="empty">当前窗口无数据</div>';
+          $("#hist").innerHTML = '<div class="empty">—</div>';
+          $("#res").innerHTML = '<div class="empty">—</div>';
+          $("#hld").innerHTML = '<div class="empty">—</div>';
+          $("#chart-title").textContent = "流入/流出统计";
+          $("#hist-title").textContent = "转账流水明细";
+        }
+      } else if (tokenP) {
+        await tokenP.catch(() => {});
       }
       renderStatus();
     }

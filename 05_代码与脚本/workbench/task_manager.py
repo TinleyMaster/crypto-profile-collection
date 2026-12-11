@@ -255,6 +255,25 @@ def _from_ts(val) -> Optional[float]:
     return val.timestamp()
 
 
+def _json_default(obj):
+    """json.dumps 的兜底编码器：把 psycopg 返回的 Decimal / 时间类型转成 JSON 原生值。
+
+    背景（2026-12-11）：submit_func_task 的返回值原样塞进 task["stats"]["result"]，
+    而研究结论等结果里带 Numeric 列读出的 Decimal。旧代码 `json.dumps(stats)`
+    在 line 343 抛 `TypeError: Object of type Decimal is not JSON serializable`，
+    而此时任务已打印「执行完成」→ 状态更新失败、永远停在 running。
+    实测 asset 1434 的「生成研究结论」卡 10 分钟即此因。
+    """
+    from decimal import Decimal as _Decimal
+    if isinstance(obj, _Decimal):
+        return float(obj)
+    if isinstance(obj, (datetime,)):
+        return obj.isoformat()
+    if isinstance(obj, (set, frozenset)):
+        return list(obj)
+    return str(obj)
+
+
 # ── 状态读写（数据库版）────────────────────────────────────
 
 def _row_to_task(row: dict) -> dict:
@@ -324,7 +343,7 @@ def _insert_task(task: dict) -> None:
                     task.get("cmd") or [],
                     _to_ts(task.get("started_at")),
                     _to_ts(task.get("ended_at")),
-                    json.dumps(task.get("stats") or {}),
+                    json.dumps(task.get("stats") or {}, default=_json_default),
                     task.get("error"),
                     task.get("category", "core"),
                 ),
@@ -340,7 +359,7 @@ def _update_task(task_id: str, **fields) -> None:
     for key, val in fields.items():
         if key == "stats":
             sets.append("stats = %s::jsonb")
-            params.append(json.dumps(val or {}))
+            params.append(json.dumps(val or {}, default=_json_default))
         elif key == "cmd":
             sets.append("cmd = %s::text[]")
             params.append(val or [])

@@ -484,15 +484,20 @@ def fetch_stablecoin_netflow_history(days: int = 30) -> dict:
                             "total_supply": [], "supply_dates": [], "anomaly": None,
                             "source": "db"}
 
-                # 7d 滚动累计
+                # FEAT-SECTOR-DYN: 1d/7d/30d 滚动累计（口径与单窗一致，仅窗口长度不同）
+                rolling_1d = netflows  # 1d 即单日净流本身
                 rolling_7d = [sum(netflows[max(0, i - 6):i + 1])
                               for i in range(len(netflows))]
+                rolling_30d = [sum(netflows[max(0, i - 29):i + 1])
+                               for i in range(len(netflows))]
                 anomaly = _detect_stablecoin_anomaly(netflows, rolling_7d, flow_supplies)
 
                 return {
                     "status": "ok",
                     "series": netflows[-days:],
+                    "rolling_1d": rolling_1d[-days:],
                     "rolling_7d": rolling_7d[-days:],
+                    "rolling_30d": rolling_30d[-days:],
                     "dates": flow_dates[-days:],
                     "total_supply": flow_supplies[-days:],
                     "supply_dates": flow_dates[-days:],
@@ -526,12 +531,17 @@ def fetch_stablecoin_netflow_history(days: int = 30) -> dict:
                     "dates": [], "total_supply": [], "anomaly": None, "source": "api"}
         netflows = [supplies[i] - supplies[i - 1] for i in range(1, len(supplies))]
         flow_dates = dates[1:]
+        # FEAT-SECTOR-DYN: 与 DB 路径对齐的三窗口滚动序列
+        rolling_1d = netflows
         rolling_7d = [sum(netflows[max(0, i - 6):i + 1]) for i in range(len(netflows))]
+        rolling_30d = [sum(netflows[max(0, i - 29):i + 1]) for i in range(len(netflows))]
         anomaly = _detect_stablecoin_anomaly(netflows, rolling_7d, supplies)
         return {
             "status": "ok",
             "series": netflows[-days:],
+            "rolling_1d": rolling_1d[-days:],
             "rolling_7d": rolling_7d[-days:],
+            "rolling_30d": rolling_30d[-days:],
             "dates": flow_dates[-days:],
             "total_supply": supplies[-days:],
             "supply_dates": dates[-days:],
@@ -2069,8 +2079,12 @@ def build_narrative_flow_ranking(cat_flow: dict, tvl_flow: dict) -> dict:
     return {"ranked": ranked[:int(NARRATIVE_CHAIN["rank_limit"])], "status": status, "degraded": degraded}
 
 
-def _chain_7d_flow(chain_ident: str) -> dict | None:
-    """拉取单链日频 TVL 历史，差分最新 vs 约 7 天前，返回 {tvl, tvl_prev_week, flow_7d, flow_7d_pct}。"""
+def _chain_all_windows_flow(chain_ident: str) -> dict | None:
+    """
+    拉取单链日频 TVL 历史，一次请求算 1d/7d/30d 三窗口净流入。
+    FEAT-SECTOR-DYN: 原 _chain_7d_flow 泛化——三窗口共用同一份历史，避免 3 倍 HTTP。
+    返回 {tvl, flow_1d, flow_1d_pct, flow_7d, flow_7d_pct, flow_30d, flow_30d_pct}。
+    """
     try:
         r = requests.get(f"{DL_BASE}/v2/historicalChainTvl/{chain_ident}", timeout=TIMEOUT)
         r.raise_for_status()
@@ -2082,14 +2096,18 @@ def _chain_7d_flow(chain_ident: str) -> dict | None:
             return None
         latest_date = max(p["date"] for p in pts)
         latest = max(p for p in pts if p["date"] == latest_date)
-        target = latest_date - 7 * 86400
-        candidates = [p for p in pts if p["date"] <= target]
-        prev = min(candidates, key=lambda p: target - p["date"]) if candidates else pts[0]
         tvl_now = _safe_float(latest["tvl"])
-        tvl_prev = _safe_float(prev["tvl"])
-        flow = tvl_now - tvl_prev
-        flow_pct = (flow / tvl_prev * 100) if tvl_prev > 0 else 0.0
-        return {"tvl": tvl_now, "tvl_prev_week": tvl_prev, "flow_7d": flow, "flow_7d_pct": round(flow_pct, 2)}
+        out: dict = {"tvl": tvl_now}
+        for days in (1, 7, 30):
+            target = latest_date - days * 86400
+            candidates = [p for p in pts if p["date"] <= target]
+            prev = min(candidates, key=lambda p: target - p["date"]) if candidates else pts[0]
+            tvl_prev = _safe_float(prev["tvl"])
+            flow = tvl_now - tvl_prev
+            flow_pct = (flow / tvl_prev * 100) if tvl_prev > 0 else 0.0
+            out[f"flow_{days}d"] = flow
+            out[f"flow_{days}d_pct"] = round(flow_pct, 2)
+        return out
     except Exception:
         return None
 
@@ -2298,9 +2316,12 @@ def _fetch_chain_flow_from_db() -> dict | None:
         settings = get_settings(require_database=True)
         with get_connection(settings.database_url) as conn:
             with conn.cursor(row_factory=psycopg.rows.dict_row) as cur:
+                # FEAT-SECTOR-DYN: 三窗口字段一次性读出，避免前端切周期时再查库。
                 cur.execute("""
                     SELECT chain_key, chain_name, tvl_usd,
+                           flow_1d_usd, tvl_change_1d as flow_1d_pct,
                            flow_7d_usd, tvl_change_7d as flow_7d_pct,
+                           flow_30d_usd, tvl_change_30d as flow_30d_pct,
                            snapshot_date
                     FROM src_dl.chain_tvl_snapshot
                     WHERE snapshot_date = (
@@ -2308,19 +2329,27 @@ def _fetch_chain_flow_from_db() -> dict | None:
                     )
                       AND flow_7d_usd IS NOT NULL
                     ORDER BY flow_7d_usd DESC
-                    LIMIT 20
+                    LIMIT 100
                 """)
                 rows = [dict(r) for r in cur.fetchall()]
                 if not rows or len(rows) < MIN_CHAINS:
                     return None
 
-                # 取净流入 TOP 5 + 净流出 TOP 5（共 10 条，前端按需求取）
-                top_by_flow = sorted(rows, key=lambda x: -(x.get("flow_7d_usd") or 0))
-                top5 = top_by_flow[:5]
+                # FEAT-SECTOR-DYN: 按 1d/7d/30d 各自排 TOP5；ranked 保持 7d 序向后兼容。
+                top_by_window = {
+                    "1d": sorted(rows, key=lambda x: -(x.get("flow_1d_usd") or 0))[:5],
+                    "7d": sorted(rows, key=lambda x: -(x.get("flow_7d_usd") or 0))[:5],
+                    "30d": sorted(rows, key=lambda x: -(x.get("flow_30d_usd") or 0))[:5],
+                }
+                top5 = top_by_window["7d"]  # 兼容既有消费者（仅读 ranked）
 
-                # 批量查询每条链的 TOP 5 协议（从 src_dl.protocol_list）
+                # 批量查询协议：覆盖三个窗口 TOP5 的链并集，避免切换周期时协议面板为空
                 chain_proto_map: dict[str, list[dict]] = {}
-                chain_names = [r["chain_name"] for r in top5]
+                chain_names = list(dict.fromkeys(
+                    r["chain_name"]
+                    for win_rows in top_by_window.values()
+                    for r in win_rows
+                ))
                 if chain_names:
                     # 构造要查询的链名列表（包含别名映射后的名字）
                     # chain_tvl_snapshot.chain_name -> protocol_list.chain
@@ -2365,8 +2394,7 @@ def _fetch_chain_flow_from_db() -> dict | None:
                         chain_proto_map[cname] = protos
 
                 # 转成和 fetch_chain_flow 一样的结构
-                ranked = []
-                for r in top5:
+                def _to_entry(r: dict) -> dict:
                     cname = r["chain_name"]
                     protos_raw = chain_proto_map.get(cname, [])
                     protocols = [
@@ -2385,21 +2413,30 @@ def _fetch_chain_flow_from_db() -> dict | None:
                         protocols = _enrich_protocols_with_asset(protocols)
                     except Exception:
                         pass
-
-                    ranked.append({
+                    return {
                         "chain": cname,
                         "chain_key": r["chain_key"],
                         "tvl": float(r["tvl_usd"]) if r["tvl_usd"] else None,
+                        # FEAT-SECTOR-DYN: 三窗口净流入/变化率，前端按周期取用
+                        "flow_1d": float(r["flow_1d_usd"]) if r.get("flow_1d_usd") is not None else None,
+                        "flow_1d_pct": float(r["flow_1d_pct"]) if r.get("flow_1d_pct") is not None else None,
                         "flow_7d": float(r["flow_7d_usd"]) if r["flow_7d_usd"] is not None else None,
                         "flow_7d_pct": float(r["flow_7d_pct"]) if r["flow_7d_pct"] is not None else None,
+                        "flow_30d": float(r["flow_30d_usd"]) if r.get("flow_30d_usd") is not None else None,
+                        "flow_30d_pct": float(r["flow_30d_pct"]) if r.get("flow_30d_pct") is not None else None,
                         "degraded": False,
                         "protocols": protocols,
                         "source": "db",
-                    })
+                    }
 
+                ranked_by_window = {
+                    win: [_to_entry(r) for r in win_rows]
+                    for win, win_rows in top_by_window.items()
+                }
                 return {
                     "status": "ok",
-                    "ranked": ranked,
+                    "ranked": ranked_by_window["7d"],  # 兼容 ranked 既有消费者
+                    "ranked_by_window": ranked_by_window,  # FEAT-SECTOR-DYN 三窗口
                     "degraded_count": 0,
                     "scanned": len(rows),
                     "snapshot_date": str(rows[0]["snapshot_date"]),
@@ -2453,7 +2490,7 @@ def fetch_chain_flow() -> dict:
         ident = c.get("name") or c.get("gecko_id")
         if not ident:
             return None
-        info = _chain_7d_flow(ident)
+        info = _chain_all_windows_flow(ident)
         # 从预拉数据中取该链 Top 5 协议（支持别名映射：BSC→Binance, OP Mainnet→Optimism）
         proto_key = DL_CHAIN_ALIAS.get(ident, ident)
         protos = chain_protos.get(proto_key, chain_protos.get(ident, []))
@@ -2472,17 +2509,18 @@ def fetch_chain_flow() -> dict:
             return {
                 "chain": c.get("name"),
                 "tvl": _safe_float(c.get("tvl")),
-                "flow_7d": None,
-                "flow_7d_pct": None,
+                "flow_1d": None, "flow_1d_pct": None,
+                "flow_7d": None, "flow_7d_pct": None,
+                "flow_30d": None, "flow_30d_pct": None,
                 "degraded": True,
                 "protocols": top_protos,
             }
         return {
             "chain": c.get("name"),
             "tvl": info["tvl"],
-            "tvl_prev_week": info["tvl_prev_week"],
-            "flow_7d": info["flow_7d"],
-            "flow_7d_pct": info["flow_7d_pct"],
+            "flow_1d": info["flow_1d"], "flow_1d_pct": info["flow_1d_pct"],
+            "flow_7d": info["flow_7d"], "flow_7d_pct": info["flow_7d_pct"],
+            "flow_30d": info["flow_30d"], "flow_30d_pct": info["flow_30d_pct"],
             "degraded": False,
             "protocols": top_protos,
         }
@@ -2492,26 +2530,33 @@ def fetch_chain_flow() -> dict:
     results = [box[i] for i in range(len(top)) if i in box and box[i] is not None]
 
     valid = [x for x in results if x.get("flow_7d") is not None]
-    valid.sort(key=lambda x: -x["flow_7d"])
-    top5 = valid[:5]
 
     # FEAT-SECTOR-001: 批量为协议补 asset_id / canonical_symbol，支持前端点击跳转
+    # FEAT-SECTOR-DYN: 对全部 valid 先 enrich（三窗口链并集），再按窗口取 TOP5
     all_protos: list[dict] = []
-    for c in top5:
+    for c in valid:
         all_protos.extend(c.get("protocols") or [])
     enriched_protos = _enrich_protocols_with_asset(all_protos)
     if enriched_protos is not all_protos:
         idx = 0
-        for c in top5:
+        for c in valid:
             protos = c.get("protocols") or []
             for i in range(len(protos)):
                 protos[i] = enriched_protos[idx]
                 idx += 1
 
+    # FEAT-SECTOR-DYN: 三窗口各自 TOP5；ranked 保持 7d 序兼容既有消费者
+    ranked_by_window = {
+        "1d": sorted(valid, key=lambda x: -(x.get("flow_1d") or 0))[:5],
+        "7d": sorted(valid, key=lambda x: -(x.get("flow_7d") or 0))[:5],
+        "30d": sorted(valid, key=lambda x: -(x.get("flow_30d") or 0))[:5],
+    }
+
     degraded_count = sum(1 for x in results if x.get("degraded"))
     return {
         "status": "ok",
-        "ranked": top5,
+        "ranked": ranked_by_window["7d"],
+        "ranked_by_window": ranked_by_window,
         "degraded_count": degraded_count,
         "scanned": len(results),
     }
@@ -10689,13 +10734,16 @@ def get_market_overview(force_refresh: str = "0") -> dict:
     mvrv_percentile = mvrv_hist.get("pct_full") if mvrv_hist.get("status") == "ok" else None
     mvrv_extreme = mvrv_hist.get("extreme", "NONE") if mvrv_hist.get("status") == "ok" else flag_extreme(mvrv_percentile)
 
-    # 稳定币分位：优先用 7d 滚动累计口径（与前端 7d 视角对齐），回退单日
-    sc_rolling_7d = stablecoin_flow_hist.get("rolling_7d") or []
-    sc_flow_value = sc_rolling_7d[-1] if sc_rolling_7d else (
-        stablecoin_flow_hist.get("series", [])[-1] if stablecoin_flow_hist.get("series") else None
-    )
-    sc_flow_ref = sc_rolling_7d if len(sc_rolling_7d) >= 2 else (stablecoin_flow_hist.get("series") or [])
-    sc_flow_percentile = percentile_of(sc_flow_value, sc_flow_ref) if stablecoin_flow_hist.get("status") == "ok" else None
+    # 稳定币分位：FEAT-SECTOR-DYN 三窗口（1d/7d/30d）各自算分位
+    # 7d 口径与旧版一致（滚动累计在自身序列中的历史分位），前端按周期取用
+    sc_ok = stablecoin_flow_hist.get("status") == "ok"
+    sc_percentiles: dict[str, float | None] = {}
+    for _win in ("1d", "7d", "30d"):
+        _roll = stablecoin_flow_hist.get(f"rolling_{_win}") or []
+        _val = _roll[-1] if _roll else None
+        _ref = _roll if len(_roll) >= 2 else (stablecoin_flow_hist.get("series") or [])
+        sc_percentiles[_win] = percentile_of(_val, _ref) if sc_ok else None
+    sc_flow_percentile = sc_percentiles["7d"]  # 兼容旧字段/快照消费者
     sc_flow_extreme = flag_extreme(sc_flow_percentile)
 
     cefi_value = cefi.get("value")
@@ -10791,6 +10839,22 @@ def get_market_overview(force_refresh: str = "0") -> dict:
                     "stablecoin_supply_history": stablecoin_flow_hist.get("total_supply", []),
                     "stablecoin_supply_dates": stablecoin_flow_hist.get("supply_dates", []),
                     "stablecoin_anomaly": stablecoin_flow_hist.get("anomaly"),
+                    # FEAT-SECTOR-DYN: 三周期联动数据
+                    "stablecoin_flow_percentiles": sc_percentiles,
+                    "stablecoin_flow_rolling_1d": stablecoin_flow_hist.get("rolling_1d", []),
+                    "stablecoin_flow_rolling_30d": stablecoin_flow_hist.get("rolling_30d", []),
+                    # 数据质量透传：ok/degraded/error，供前端状态标识
+                    "data_quality": {
+                        "narrative": (
+                            "ok" if narrative_flow.get("status") == "ok" and not narrative_flow.get("degraded")
+                            else ("degraded" if narrative_flow.get("ranked") else "error")
+                        ),
+                        "chain": (
+                            "ok" if chain_flow.get("source") == "db"
+                            else ("degraded" if chain_flow.get("ranked") else "error")
+                        ),
+                        "stablecoin": ("ok" if sc_ok else "error"),
+                    },
                 },
             },
             # B3: 多币 MVRV 极值汇总（统一包裹 data+status）

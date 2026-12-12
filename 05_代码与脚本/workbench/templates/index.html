@@ -5430,6 +5430,58 @@
             color: #fff;
         }
 
+        /* FEAT-SECTOR-DYN: 口径提示 / 数据质量徽标 / 贡献度 / CSV导出 */
+        .sf-export-btn {
+            margin-left: auto;
+            background: #1e293b;
+            border: 1px solid #334155;
+            color: #93c5fd;
+            font-size: 11px;
+            font-weight: 600;
+            padding: 3px 10px;
+            border-radius: 4px;
+            cursor: pointer;
+            transition: all 0.15s;
+        }
+        .sf-export-btn:hover {
+            background: #334155;
+            color: #bfdbfe;
+        }
+        .sf-info {
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            width: 14px;
+            height: 14px;
+            margin-left: 4px;
+            border-radius: 50%;
+            background: #1f2937;
+            color: #60a5fa;
+            font-size: 10px;
+            line-height: 1;
+            cursor: help;
+            vertical-align: middle;
+        }
+        .sf-dq {
+            margin-left: 6px;
+            font-size: 10px;
+            font-weight: 600;
+            padding: 1px 5px;
+            border-radius: 3px;
+            vertical-align: middle;
+        }
+        .sf-dq.ok { color: #34d399; background: rgba(52, 211, 153, 0.12); }
+        .sf-dq.degraded { color: #fbbf24; background: rgba(251, 191, 36, 0.12); }
+        .sf-dq.error { color: #9ca3af; background: rgba(156, 163, 175, 0.12); }
+        .sf-contrib { color: #7dd3fc; }
+        .sf-contrib.hot { color: #f87171; font-weight: 700; }
+        .sf-driver {
+            color: #fbbf24;
+            font-size: 10px;
+            font-weight: 600;
+            margin-left: 3px;
+        }
+
         /* FEAT-SECTOR-002: 叙事成分币分页控件 */
         .drill-paginator {
             display: flex;
@@ -12700,122 +12752,41 @@
                 </div>`;
             }
 
-            // 板块资金净流入卡（P1-1：7d 叙事榜 + 链榜）- P2-5: 独占整行 full-width
+            // FEAT-SECTOR-DYN: 板块资金净流入（三周期联动 + 贡献度 + 口径气泡 + CSV导出 + 作用域修复）
             const dim5 = (data.dimensions || {})['5板块'] || {};
             const dim5data = dim5.data || {};
             const narrFlow = (dim5data.narrative_flow_ranking || {}).ranked || [];
-            const chainFlow = (dim5data.chain_flow_ranking || {}).ranked || [];
+            const chainRanking = dim5data.chain_flow_ranking || {};
+            const chainFlow = chainRanking.ranked || [];
+            const chainByWin = chainRanking.ranked_by_window || {};
+            const dq = dim5data.data_quality || {};
+            const scPcts = dim5data.stablecoin_flow_percentiles || {};
 
-            // P2-5: 辅助函数渲染叙事榜单行
-            function narrRow (n, nIdx) {
-                const cls = n.composite_score >= 0 ? 'up' : 'down';
-                const sign = n.composite_score >= 0 ? '+' : '';
-                let tvlTxt = '';
-                if (n.mode === 'blended' && n.tvl_usd != null) {
-                    const tvlAbs = n.tvl_usd >= 1e9 ? '$' + (n.tvl_usd / 1e9).toFixed(1) + 'B' : '$' + (n.tvl_usd / 1e6).toFixed(0) + 'M';
-                    const tvlChg = n.tvl_change_7d_pct != null ? ` (${n.tvl_change_7d_pct >= 0 ? '+' : ''}${n.tvl_change_7d_pct.toFixed(1)}%)` : '';
-                    tvlTxt = ` <small style="color:#6b7280">${tvlAbs}${tvlChg}</small>`;
-                } else if (n.mode === 'mcap_only') {
-                    tvlTxt = ' <small style="color:#9ca3af">暂无TVL</small>';
-                }
-                const modeTxt = n.mode === 'blended' ? '市值+TVL' : '仅市值';
-                // FEAT-SECTOR-004: 趋势标签
-                const trendLabel = n.trend_label || '';
-                const trendCls = trendLabel.includes('上涨') ? 'trend-up' :
-                    trendLabel.includes('下跌') ? 'trend-down' :
-                        trendLabel.includes('横盘') ? 'trend-flat' : '';
-                const trendBadge = trendLabel ? `<span class="trend-badge ${trendCls}">${trendLabel}</span>` : '';
-                // FEAT-SECTOR-002: 优先用数据库全量成分币（带asset_id），兜底API top5
-                const allCoins = n.top_coins_all || n.top_coins || [];
-                const totalCoins = n.total_coins || allCoins.length;
-                const hasDrill = allCoins.length > 0;
-                const drillClass = hasDrill ? ' has-drill' : '';
-                const drillId = 'narr-drill-' + nIdx;
-                const pageSize = 10;
-                let row = `<div class="dim-metric-row${drillClass}"${hasDrill ? ` onclick="toggleDrill('${drillId}')"` : ''}>
-                    <span class="dim-metric-label">${hasDrill ? '<span class="drill-arrow" id="arrow-' + drillId + '">▶</span>' : ''}${n.narrative} ${trendBadge} <small style="color:#6b7280">${modeTxt}</small></span>
-                    <span class="dim-metric-val ${cls}">${sign}${n.composite_score.toFixed(1)}%${tvlTxt}</span>
-                </div>`;
-                if (hasDrill) {
-                    row += `<div class="drill-panel" id="${drillId}">`;
-                    // 渲染第一页
-                    row += renderNarrCoins(allCoins, drillId, 0, pageSize);
-                    // 如果超过一页，加分页控件
-                    const totalPages = Math.ceil(allCoins.length / pageSize);
-                    if (totalPages > 1) {
-                        row += `<div class="drill-paginator" data-drill="${drillId}" data-page="0" data-total="${totalPages}" data-total-coins="${totalCoins}">
-                            <span class="drill-page-info">1 / ${totalPages} · 共 ${totalCoins} 币</span>
-                            <button class="drill-page-btn" onclick="narrPage('${drillId}', -1, event)" disabled>◀</button>
-                            <button class="drill-page-btn" onclick="narrPage('${drillId}', 1, event)">▶</button>
-                        </div>`;
-                    }
-                    row += `</div>`;
-                }
-                return row;
+            function narrScore (n, win) {
+                if (win === '1d') return n.composite_score_1d != null ? n.composite_score_1d : n.composite_score;
+                if (win === '30d') return n.composite_score_30d != null ? n.composite_score_30d : n.composite_score;
+                return n.composite_score;
             }
-
-            // FEAT-SECTOR-002: 渲染叙事成分币指定页
-            function renderNarrCoins (coins, drillId, page, pageSize) {
-                const start = page * pageSize;
-                const end = Math.min(start + pageSize, coins.length);
-                let html = `<div class="drill-coins-page" id="${drillId}-coins">`;
-                for (let i = start; i < end; i++) {
-                    const coin = coins[i];
-                    // 用7d变化，没有就用24h
-                    let pct = coin.percent_change_7d;
-                    let pctLabel = '7d';
-                    if (pct == null) {
-                        pct = coin.percent_change_24h;
-                        pctLabel = '24h';
-                    }
-                    const coinCls = (pct || 0) >= 0 ? 'up' : 'down';
-                    const coinSign = (pct || 0) >= 0 ? '+' : '';
-                    const pTxt = pct != null ? `${coinSign}${pct.toFixed(1)}%` : '-';
-                    const mcapTxt = coin.market_cap >= 1e9 ? '$' + (coin.market_cap / 1e9).toFixed(1) + 'B' : '$' + (coin.market_cap / 1e6).toFixed(0) + 'M';
-                    const weightTxt = coin.weight_pct != null ? `${coin.weight_pct.toFixed(1)}%` : '';
-                    // 有asset_id可点击跳转资产详情
-                    let nameHtml = '';
-                    if (coin.asset_id && coin.symbol) {
-                        nameHtml = `<a href="#" onclick="selectAssetById(${coin.asset_id}); event.stopPropagation();" style="color:#60a5fa;text-decoration:none;font-weight:600">${coin.symbol}</a> <span style="color:#d1d5db">${coin.name}</span>`;
-                    } else {
-                        nameHtml = `${coin.symbol ? coin.symbol + ' ' : ''}<span style="color:#9ca3af">${coin.name}</span>`;
-                    }
-                    html += `<div class="drill-item">
-                        <span class="drill-name">${nameHtml} ${weightTxt ? `<small style="color:#6b7280">权重 ${weightTxt}</small>` : ''}</span>
-                        <span class="drill-val"><small style="color:#6b7280">${mcapTxt}</small> <span class="${coinCls}">${pTxt}</span></span>
-                    </div>`;
-                }
-                html += `</div>`;
-                return html;
+            function coinPct (c, win) {
+                if (win === '1d') return c.percent_change_24h;
+                if (win === '30d') return (c.percent_change_30d != null ? c.percent_change_30d : c.percent_change_7d);
+                return c.percent_change_7d;
             }
-
-            // FEAT-SECTOR-002: 叙事成分币翻页
-            function narrPage (drillId, dir, event) {
-                event.stopPropagation();
-                const paginator = document.querySelector(`.drill-paginator[data-drill="${drillId}"]`);
-                if (!paginator) return;
-                let page = parseInt(paginator.getAttribute('data-page'));
-                const total = parseInt(paginator.getAttribute('data-total'));
-                const totalCoins = parseInt(paginator.getAttribute('data-total-coins'));
-                page = Math.max(0, Math.min(total - 1, page + dir));
-                paginator.setAttribute('data-page', page);
-                // 找到对应叙事的 allCoins
-                const narrIdx = parseInt(drillId.replace('narr-drill-', ''));
-                const dim5 = dim5data || {};
-                const narrFlow = (dim5.narrative_flow_ranking || {}).ranked || [];
-                const n = narrFlow[narrIdx];
-                if (!n) return;
-                const allCoins = n.top_coins_all || n.top_coins || [];
-                const coinsDiv = document.getElementById(drillId + '-coins');
-                if (coinsDiv) {
-                    coinsDiv.outerHTML = renderNarrCoins(allCoins, drillId, page, 10);
-                }
-                // 更新分页信息
-                const infoSpan = paginator.querySelector('.drill-page-info');
-                if (infoSpan) infoSpan.textContent = `${page + 1} / ${total} · 共 ${totalCoins} 币`;
-                const btns = paginator.querySelectorAll('.drill-page-btn');
-                if (btns[0]) btns[0].disabled = page === 0;
-                if (btns[1]) btns[1].disabled = page === total - 1;
+            function chainList (win) { return chainByWin[win] || chainFlow; }
+            function chainFlowField (win) { return win === '1d' ? 'flow_1d' : (win === '30d' ? 'flow_30d' : 'flow_7d'); }
+            function chainPctField (win) { return chainFlowField(win) + '_pct'; }
+            function scRoll (win) {
+                var key = win === '1d' ? 'stablecoin_flow_rolling_1d' : (win === '30d' ? 'stablecoin_flow_rolling_30d' : 'stablecoin_flow_rolling_7d');
+                return dim5data[key] || [];
+            }
+            function dqBadge (kind) {
+                var q = dq[kind] || 'error';
+                if (q === 'ok') return '<span class="sf-dq ok">精准</span>';
+                if (q === 'degraded') return '<span class="sf-dq degraded">降级</span>';
+                return '<span class="sf-dq error">缺失</span>';
+            }
+            function infoTip (text) {
+                return '<span class="sf-info" title="' + String(text).replace(/"/g, '&quot;') + '">ⓘ</span>';
             }
 
             // FEAT-SECTOR-005: 稳定币净流迷你折线图（SVG sparkline）
@@ -12834,74 +12805,69 @@
                 const lastV = values[len - 1];
                 const firstV = values[0];
                 const lineCls = lastV >= firstV ? 'spark-up' : 'spark-down';
-                // 零线位置（如果零在范围内）
                 let zeroLine = '';
                 if (minV < 0 && maxV > 0) {
                     const zy = h - pad - ((0 - minV) / range) * (h - pad * 2);
-                    zeroLine = `<line x1="${pad}" y1="${zy.toFixed(1)}" x2="${w - pad}" y2="${zy.toFixed(1)}" class="spark-zero" />`;
+                    zeroLine = '<line x1="' + pad + '" y1="' + zy.toFixed(1) + '" x2="' + (w - pad) + '" y2="' + zy.toFixed(1) + '" class="spark-zero" />';
                 }
-                // 最新点标记
                 const lastX = pad + ((len - 1) / (len - 1)) * (w - pad * 2);
                 const lastY = h - pad - ((lastV - minV) / range) * (h - pad * 2);
-                // 格式化标签
-                const labelB = Math.abs(lastV) >= 1e9
-                    ? (lastV / 1e9).toFixed(1) + 'B'
-                    : (lastV / 1e6).toFixed(0) + 'M';
+                const labelB = Math.abs(lastV) >= 1e9 ? (lastV / 1e9).toFixed(1) + 'B' : (lastV / 1e6).toFixed(0) + 'M';
                 const lastDate = dates && dates.length ? dates[dates.length - 1] : '';
-                return `<svg class="sc-sparkline ${lineCls}" viewBox="0 0 ${w} ${h}" preserveAspectRatio="none">
-                    ${zeroLine}
-                    <polyline points="${pts.join(' ')}" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
-                    <circle cx="${lastX.toFixed(1)}" cy="${lastY.toFixed(1)}" r="2.5" fill="currentColor" />
-                </svg>
-                <div class="sc-spark-label">
-                    <span>${lastV >= 0 ? '+' : ''}$${labelB}</span>
-                    <small>${lastDate}</small>
-                </div>`;
+                return '<svg class="sc-sparkline ' + lineCls + '" viewBox="0 0 ' + w + ' ' + h + '" preserveAspectRatio="none">'
+                    + zeroLine
+                    + '<polyline points="' + pts.join(' ') + '" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />'
+                    + '<circle cx="' + lastX.toFixed(1) + '" cy="' + lastY.toFixed(1) + '" r="2.5" fill="currentColor" />'
+                    + '</svg>'
+                    + '<div class="sc-spark-label"><span>' + (lastV >= 0 ? '+' : '') + '$' + labelB + '</span><small>' + lastDate + '</small></div>';
             }
 
-            // FEAT-SECTOR-006: 板块时间窗切换（1d/7d/30d）
-            var currentSectorWindow = '7d';
-            function switchSectorWindow (win) {
-                currentSectorWindow = win;
-                // 更新按钮状态
-                var btns = document.querySelectorAll('#sector-window-switch .sw-btn');
-                btns.forEach(function (b) {
-                    b.classList.toggle('active', b.getAttribute('data-win') === win);
+            // 成分币涨幅贡献度：权重×该周期涨幅 / Σ(权重×涨幅)；TOP3 标核心驱动，单币 |占比|>30% 标红
+            function renderNarrCoins (coins, drillId, page, pageSize, win) {
+                var start = page * pageSize;
+                var end = Math.min(start + pageSize, coins.length);
+                var contribs = coins.map(function (c) {
+                    var p = coinPct(c, win);
+                    var w = c.weight_pct;
+                    return (p != null && w != null) ? (w / 100) * p : null;
                 });
-                // 重新渲染叙事榜
-                var narrCol = document.getElementById('sector-narr-col');
-                if (!narrCol || !dim5data) return;
-                var narrFlow = (dim5data.narrative_flow_ranking || {}).ranked || [];
-                if (!narrFlow.length) return;
-
-                // P2-E2: 三窗统一按合成分排序（原 1d/30d 用纯涨跌幅，与 7d 维度不一致）
-                var sorted = narrFlow.slice().sort(function (a, b) {
-                    var va = getNarrChangeByWindow(a, win);
-                    var vb = getNarrChangeByWindow(b, win);
-                    if (va == null && vb == null) return 0;
-                    if (va == null) return 1;
-                    if (vb == null) return -1;
-                    return vb - va;
+                var total = contribs.reduce(function (s, v) { return s + (v || 0); }, 0);
+                var absTotal = contribs.reduce(function (s, v) { return s + Math.abs(v || 0); }, 0);
+                var shares = contribs.map(function (v) {
+                    if (v == null || absTotal === 0) return null;
+                    var denom = Math.abs(total) < 1e-9 ? absTotal : total;
+                    return (v / denom) * 100;
                 });
-
-                var html = '<div class="dim-section-label">叙事榜（市值' + (dim5data.narrative_tvl_flow && dim5data.narrative_tvl_flow.status === 'ok' ? '+TVL' : '') + '） · 点击展开成分币</div>';
-                sorted.forEach(function (n, nIdx) {
-                    html += narrRowWithWindow(n, nIdx, win);
-                });
-                narrCol.innerHTML = html;
+                var top3 = shares.map(function (s, i) { return { i: i, s: s }; })
+                    .filter(function (x) { return x.s != null; })
+                    .sort(function (a, b) { return b.s - a.s; }).slice(0, 3).map(function (x) { return x.i; });
+                var html = '<div class="drill-coins-page" id="' + drillId + '-coins">';
+                for (var i = start; i < end; i++) {
+                    var coin = coins[i];
+                    var pct = coinPct(coin, win);
+                    var coinCls = (pct || 0) >= 0 ? 'up' : 'down';
+                    var pTxt = pct != null ? ((pct >= 0 ? '+' : '') + pct.toFixed(1) + '%') : '-';
+                    var mcapTxt = coin.market_cap >= 1e9 ? '$' + (coin.market_cap / 1e9).toFixed(1) + 'B' : '$' + (coin.market_cap / 1e6).toFixed(0) + 'M';
+                    var share = shares[i];
+                    var shareTxt = share != null
+                        ? '<span class="sf-contrib' + (Math.abs(share) > 30 ? ' hot' : '') + '" title="涨幅贡献度：权重×涨幅 / 赛道总涨幅">贡献 ' + (share >= 0 ? '+' : '') + share.toFixed(1) + '%</span>'
+                        : '';
+                    var driver = top3.indexOf(i) >= 0 ? '<span class="sf-driver">核心驱动</span>' : '';
+                    var nameHtml = coin.asset_id && coin.symbol
+                        ? '<a href="#" onclick="selectAssetById(' + coin.asset_id + '); event.stopPropagation();" style="color:#60a5fa;text-decoration:none;font-weight:600">' + coin.symbol + '</a> <span style="color:#d1d5db">' + coin.name + '</span>'
+                        : (coin.symbol ? coin.symbol + ' ' : '') + '<span style="color:#9ca3af">' + coin.name + '</span>';
+                    html += '<div class="drill-item">'
+                        + '<span class="drill-name">' + nameHtml + ' ' + driver + ' <small style="color:#6b7280">' + shareTxt + '</small></span>'
+                        + '<span class="drill-val"><small style="color:#6b7280">' + mcapTxt + '</small> <span class="' + coinCls + '">' + pTxt + '</span></span>'
+                        + '</div>';
+                }
+                html += '</div>';
+                return html;
             }
 
-            // FEAT-SECTOR-006 + P2-E2: 三窗统一取合成分（后端产出 composite_score_1d/30d）
-            function getNarrChangeByWindow (n, win) {
-                if (win === '1d') return n.composite_score_1d != null ? n.composite_score_1d : n.composite_score;
-                if (win === '30d') return n.composite_score_30d != null ? n.composite_score_30d : n.composite_score;
-                return n.composite_score; // 7d 默认用合成评分
-            }
-
-            // FEAT-SECTOR-006: 用指定时间窗渲染叙事榜行
-            function narrRowWithWindow (n, nIdx, win) {
-                var score = getNarrChangeByWindow(n, win);
-                if (score == null) score = n.composite_score;
+            function narrRow (n, nIdx, win) {
+                var score = narrScore(n, win);
+                if (score == null) score = 0;
                 var cls = score >= 0 ? 'up' : 'down';
                 var sign = score >= 0 ? '+' : '';
                 var tvlTxt = '';
@@ -12913,151 +12879,222 @@
                     tvlTxt = ' <small style="color:#9ca3af">暂无TVL</small>';
                 }
                 var modeTxt = n.mode === 'blended' ? '市值+TVL' : '仅市值';
-                var winLabel = win === '1d' ? '1d' : (win === '30d' ? '30d' : '7d');
-                // 趋势标签（用三窗数据重算）
                 var trendLabel = n.trend_label || '';
-                var trendCls = trendLabel.includes('上涨') ? 'trend-up' :
-                    trendLabel.includes('下跌') ? 'trend-down' :
-                        trendLabel.includes('横盘') ? 'trend-flat' : '';
+                var trendCls = trendLabel.includes('上涨') ? 'trend-up' : (trendLabel.includes('下跌') ? 'trend-down' : (trendLabel.includes('横盘') ? 'trend-flat' : ''));
                 var trendBadge = trendLabel ? '<span class="trend-badge ' + trendCls + '">' + trendLabel + '</span>' : '';
                 var allCoins = n.top_coins_all || n.top_coins || [];
                 var totalCoins = n.total_coins || allCoins.length;
                 var hasDrill = allCoins.length > 0;
-                var drillClass = hasDrill ? ' has-drill' : '';
                 var drillId = 'narr-drill-' + nIdx;
-                var pageSize = 10;
-                var row = `<div class="dim-metric-row${drillClass}"${hasDrill ? ` onclick="toggleDrill('${drillId}')"` : ''}>
-                    <span class="dim-metric-label">${hasDrill ? `<span class="drill-arrow" id="arrow-${drillId}">▶</span>` : ''}${n.narrative} ${trendBadge} <small style="color:#6b7280">${modeTxt}</small></span>
-                        <span class="dim-metric-val ${cls}">${sign}${score.toFixed(1)}%${tvlTxt}</span>
-                </div>`;
+                var row = '<div class="dim-metric-row' + (hasDrill ? ' has-drill' : '') + '"' + (hasDrill ? ' onclick="SF.toggleDrill(\'' + drillId + '\')"' : '') + '>'
+                    + '<span class="dim-metric-label">' + (hasDrill ? '<span class="drill-arrow" id="arrow-' + drillId + '">▶</span>' : '')
+                    + n.narrative + ' ' + trendBadge + ' <small style="color:#6b7280">' + modeTxt + '</small></span>'
+                    + '<span class="dim-metric-val ' + cls + '">' + sign + score.toFixed(1) + '%' + tvlTxt + '</span></div>';
                 if (hasDrill) {
-                    row += '<div class="drill-panel" id="' + drillId + '">';
-                    row += renderNarrCoins(allCoins, drillId, 0, pageSize);
-                    var totalPages = Math.ceil(allCoins.length / pageSize);
+                    row += '<div class="drill-panel" id="' + drillId + '">' + renderNarrCoins(allCoins, drillId, 0, 10, win);
+                    var totalPages = Math.ceil(allCoins.length / 10);
                     if (totalPages > 1) {
-                        row += `<div class="drill-paginator" data-drill="${drillId}" data-page="0" data-total="${totalPages}" data-total-coins="${totalCoins}">
-                            <span class="drill-page-info">1 / ${totalPages} · 共 ${totalCoins} 币</span>
-                            <button class="drill-page-btn" onclick="narrPage('${drillId}', -1, event)" disabled>◀</button>
-                            <button class="drill-page-btn" onclick="narrPage('${drillId}', 1, event)">▶</button>
-                        </div>`;
+                        row += '<div class="drill-paginator" data-drill="' + drillId + '" data-page="0" data-total="' + totalPages + '" data-total-coins="' + totalCoins + '">'
+                            + '<span class="drill-page-info">1 / ' + totalPages + ' · 共 ' + totalCoins + ' 币</span>'
+                            + '<button class="drill-page-btn" onclick="SF.page(\'' + drillId + '\',-1,event)" disabled>◀</button>'
+                            + '<button class="drill-page-btn" onclick="SF.page(\'' + drillId + '\',1,event)">▶</button></div>';
                     }
                     row += '</div>';
                 }
                 return row;
             }
 
-            // P2-5: 辅助函数渲染链榜单行
-            function chainRow (c, cIdx) {
-                const cls = c.flow_7d >= 0 ? 'up' : 'down';
-                const sign = c.flow_7d >= 0 ? '+' : '';
-                const flowStr = '$' + (Math.abs(c.flow_7d) / 1e9).toFixed(2) + 'B';
-                const protos = c.protocols || [];
-                const hasDrill = protos.length > 0;
-                const drillClass = hasDrill ? ' has-drill' : '';
-                const drillId = 'chain-drill-' + cIdx;
-                let row = `<div class="dim-metric-row${drillClass}"${hasDrill ? ` onclick="toggleDrill('${drillId}')"` : ''}>
-                    <span class="dim-metric-label">${hasDrill ? '<span class="drill-arrow" id="arrow-' + drillId + '">▶</span>' : ''}${c.chain}</span>
-                    <span class="dim-metric-val ${cls}">${sign}${flowStr} (${c.flow_7d_pct >= 0 ? '+' : ''}${c.flow_7d_pct.toFixed(1)}%)</span>
-                </div>`;
+            function chainRow (c, cIdx, win) {
+                var fk = chainFlowField(win), pk = chainPctField(win);
+                var flow = c[fk], pct = c[pk];
+                var cls = (flow || 0) >= 0 ? 'up' : 'down';
+                var sign = (flow || 0) >= 0 ? '+' : '';
+                var flowStr = '$' + (Math.abs(flow || 0) / 1e9).toFixed(2) + 'B';
+                var pctStr = pct != null ? ' (' + (pct >= 0 ? '+' : '') + pct.toFixed(1) + '%)' : '';
+                var protos = c.protocols || [];
+                var hasDrill = protos.length > 0;
+                var drillId = 'chain-drill-' + cIdx + '-' + win;
+                var row = '<div class="dim-metric-row' + (hasDrill ? ' has-drill' : '') + '"' + (hasDrill ? ' onclick="SF.toggleDrill(\'' + drillId + '\')"' : '') + '>'
+                    + '<span class="dim-metric-label">' + (hasDrill ? '<span class="drill-arrow" id="arrow-' + drillId + '">▶</span>' : '') + c.chain + '</span>'
+                    + '<span class="dim-metric-val ' + cls + '">' + sign + flowStr + pctStr + '</span></div>';
                 if (hasDrill) {
-                    row += `<div class="drill-panel" id="${drillId}">`;
+                    row += '<div class="drill-panel" id="' + drillId + '">';
                     protos.forEach(function (p) {
-                        const pCls = (p.change_7d || 0) >= 0 ? 'up' : 'down';
-                        const pSign = (p.change_7d || 0) >= 0 ? '+' : '';
-                        const p7Txt = p.change_7d != null ? `${pSign}${p.change_7d.toFixed(1)}%` : '-';
-                        const tvlTxt = p.tvl >= 1e9 ? '$' + (p.tvl / 1e9).toFixed(1) + 'B' : '$' + (p.tvl / 1e6).toFixed(0) + 'M';
-                        // FEAT-SECTOR-001: 有 asset_id 的协议可点击跳转资产详情
-                        let nameHtml = '';
-                        if (p.asset_id && p.canonical_symbol) {
-                            nameHtml = `<a href="#" onclick="selectAssetById('${p.asset_id}'); event.stopPropagation();" style="color:#60a5fa;text-decoration:none;font-weight:600">${p.canonical_symbol}</a> <span style="color:#d1d5db">${p.name}</span>`;
-                        } else {
-                            nameHtml = `${p.symbol ? p.symbol + ' ' : ''}<span style="color:#9ca3af">${p.name}</span>`;
-                        }
-                        row += `<div class="drill-item">
-                            <span class="drill-name">${nameHtml} <small style="color:#6b7280">${p.category}</small></span>
-                            <span class="drill-val"><small style="color:#6b7280">${tvlTxt}</small> <span class="${pCls}">${p7Txt}</span></span>
-                        </div>`;
+                        var pCls = (p.change_7d || 0) >= 0 ? 'up' : 'down';
+                        var pSign = (p.change_7d || 0) >= 0 ? '+' : '';
+                        var p7 = p.change_7d != null ? pSign + p.change_7d.toFixed(1) + '%' : '-';
+                        var tvlTxt = p.tvl >= 1e9 ? '$' + (p.tvl / 1e9).toFixed(1) + 'B' : '$' + (p.tvl / 1e6).toFixed(0) + 'M';
+                        var nameHtml = p.asset_id && p.canonical_symbol
+                            ? '<a href="#" onclick="selectAssetById(\'' + p.asset_id + '\'); event.stopPropagation();" style="color:#60a5fa;text-decoration:none;font-weight:600">' + p.canonical_symbol + '</a> <span style="color:#d1d5db">' + p.name + '</span>'
+                            : (p.symbol ? p.symbol + ' ' : '') + '<span style="color:#9ca3af">' + p.name + '</span>';
+                        row += '<div class="drill-item"><span class="drill-name">' + nameHtml + ' <small style="color:#6b7280">' + p.category + '</small></span>'
+                            + '<span class="drill-val"><small style="color:#6b7280">' + tvlTxt + '</small> <span class="' + pCls + '">' + p7 + '</span></span></div>';
                     });
-                    row += `</div>`;
+                    row += '</div>';
                 }
                 return row;
             }
 
-            // P2-5: 构建两列布局（全量显示，无折叠）
-            let narrCol = '';
-            let chainCol = '';
-
-            // 左列：叙事榜（全量显示）
-            if (narrFlow.length) {
-                narrCol += `<div class="dim-section-label">叙事榜（市值${dim5data.narrative_tvl_flow && dim5data.narrative_tvl_flow.status === 'ok' ? '+TVL' : ''}） · 点击展开成分币</div>`;
-                narrFlow.forEach(function (n, nIdx) {
-                    narrCol += narrRow(n, nIdx);
-                });
-            } else {
-                narrCol += `<div class="dim-metric-row"><span class="dim-metric-label">叙事榜</span><span class="dim-metric-val" style="color:#6b7280">⚠️ 暂无数据</span></div>`;
-            }
-
-            // 右列：链净流入TOP5 + 稳定币净流入分位
-            if (chainFlow.length) {
-                chainCol += `<div class="dim-section-label">链净流入 TOP5（7d，不随时间窗切换）· 点击展开协议</div>`;
-                chainFlow.forEach(function (c, cIdx) {
-                    chainCol += chainRow(c, cIdx);
-                });
-            } else {
-                chainCol += `<div class="dim-metric-row"><span class="dim-metric-label">链榜</span><span class="dim-metric-val" style="color:#6b7280">⚠️ 暂无数据</span></div>`;
-            }
-
-            // P2-1: 稳定币净流入分位 + 迷你折线 + 异动信号
-            const scFlowPct = dim5data.stablecoin_flow_percentile;
-            const scFlowExtreme = dim5data.stablecoin_flow_extreme || 'NONE';
-            const scRolling7d = dim5data.stablecoin_flow_rolling_7d || [];
-            const scFlowDates = dim5data.stablecoin_flow_dates || [];
-            const scAnomaly = dim5data.stablecoin_anomaly;
-            if (scFlowPct != null) {
-                const scBadge = scFlowExtreme !== 'NONE'
-                    ? `<span class="extreme-badge ${scFlowExtreme.toLowerCase()}">${scFlowExtreme === 'HIGH' ? '▲ 极高' : '▼ 极低'}</span>`
-                    : '';
-                chainCol += `<div class="dim-section-label">稳定币净流入分位</div>`;
-                chainCol += `<div class="dim-metric-row">
-                    <span class="dim-metric-label">30d 净流百分位${scBadge}</span>
-                    <span class="dim-metric-val ${scFlowExtreme !== 'NONE' ? 'extreme-' + scFlowExtreme.toLowerCase() : ''}">${Number(scFlowPct).toFixed(0)}%</span>
-                </div>`;
-                // FEAT-SECTOR-005: 迷你折线图（7d 滚动净流）
-                if (scRolling7d.length >= 2) {
-                    chainCol += `<div class="sc-sparkline-wrap">${renderScSparkline(scRolling7d, scFlowDates)}</div>`;
+            function renderScBlock (win) {
+                var pct = scPcts[win];
+                if (pct == null) return '<div class="dim-metric-row"><span class="dim-metric-label">稳定币净流入分位</span><span class="dim-metric-val" style="color:#6b7280">⚠️ 暂无数据</span></div>';
+                var roll = scRoll(win);
+                var extreme = pct > 90 ? 'HIGH' : (pct < 10 ? 'LOW' : 'NONE');
+                var badge = extreme !== 'NONE' ? '<span class="extreme-badge ' + extreme.toLowerCase() + '">' + (extreme === 'HIGH' ? '▲ 极高' : '▼ 极低') + '</span>' : '';
+                var h = '<div class="dim-section-label">稳定币净流入分位' + infoTip('近 30 天窗口内当前周期滚动净流的历史分位；>90% 标极高，<10% 标极低') + dqBadge('stablecoin') + '</div>';
+                h += '<div class="dim-metric-row"><span class="dim-metric-label">30d 净流分位（' + win + ' 净流）' + badge + '</span>'
+                    + '<span class="dim-metric-val' + (extreme !== 'NONE' ? ' extreme-' + extreme.toLowerCase() : '') + '">' + Number(pct).toFixed(0) + '%</span></div>';
+                if (roll.length >= 2) h += '<div class="sc-sparkline-wrap">' + renderScSparkline(roll, dim5data.stablecoin_flow_dates || []) + '</div>';
+                var an = dim5data.stablecoin_anomaly;
+                if (an && an.label && win === '7d') {
+                    var aCls = an.direction === 'inflow' ? 'sc-anom-inflow' : 'sc-anom-outflow';
+                    h += '<div class="sc-anomaly ' + aCls + ' strength-' + (an.strength || 'low') + '"><span class="sc-anom-icon">⚠️</span><span class="sc-anom-label">' + an.label + '</span><span class="sc-anom-msg">' + (an.message || '') + '</span></div>';
                 }
-                // FEAT-SECTOR-005: 异动信号
-                if (scAnomaly && scAnomaly.label) {
-                    const aCls = scAnomaly.direction === 'inflow' ? 'sc-anom-inflow' : 'sc-anom-outflow';
-                    const aStrength = scAnomaly.strength || 'low';
-                    chainCol += `<div class="sc-anomaly ${aCls} strength-${aStrength}">
-                        <span class="sc-anom-icon">⚠️</span>
-                        <span class="sc-anom-label">${scAnomaly.label}</span>
-                        <span class="sc-anom-msg">${scAnomaly.message || ''}</span>
-                    </div>`;
-                }
+                return h;
             }
 
-            // P2-5: 组装两列布局（注入到独占整行容器）
-            // FEAT-SECTOR-006: 时间窗切换（1d/7d/30d）
-            let sectorFlowHtml = `<div class="dim-card">
-                <div class="dim-card-header">
-                    <span class="dim-card-icon">🔄</span>
-                    <span class="dim-card-title">板块资金净流入</span>
-                    <div class="sector-window-switch" id="sector-window-switch">
-                        <button class="sw-btn" data-win="1d" onclick="switchSectorWindow('1d')">1d</button>
-                        <button class="sw-btn active" data-win="7d" onclick="switchSectorWindow('7d')">7d</button>
-                        <button class="sw-btn" data-win="30d" onclick="switchSectorWindow('30d')">30d</button>
-                    </div>
-                </div>
-                <div class="dim-metrics">
-                    <div class="sector-flow-cols">
-                        <div class="sector-flow-col" id="sector-narr-col">${narrCol}</div>
-                        <div class="sector-flow-col">${chainCol}</div>
-                    </div>
-                </div>
-                <div class="dim-conclusion">单源失败自动降级标注，不中断主流程 · 时间窗切换仅作用于叙事榜（链榜固定 7d）</div>
-            </div>`;
+            // FEAT-SECTOR-DYN: 全局 UI 对象——把渲染函数闭包持有、方法挂 window，修复内联 onclick 作用域 bug
+            var SF = {
+                win: '7d',
+                toggleDrill: function (id) { if (typeof toggleDrill === 'function') toggleDrill(id); },
+                page: function (drillId, dir, event) {
+                    if (event) event.stopPropagation();
+                    var paginator = document.querySelector('.drill-paginator[data-drill="' + drillId + '"]');
+                    if (!paginator) return;
+                    var page = parseInt(paginator.getAttribute('data-page'));
+                    var total = parseInt(paginator.getAttribute('data-total'));
+                    var totalCoins = parseInt(paginator.getAttribute('data-total-coins'));
+                    page = Math.max(0, Math.min(total - 1, page + dir));
+                    paginator.setAttribute('data-page', page);
+                    var narrIdx = parseInt(drillId.replace('narr-drill-', ''));
+                    var n = narrFlow[narrIdx];
+                    if (!n) return;
+                    var allCoins = n.top_coins_all || n.top_coins || [];
+                    var div = document.getElementById(drillId + '-coins');
+                    if (div) div.outerHTML = renderNarrCoinsSafe(allCoins, drillId, page, SF.win);
+                    var info = paginator.querySelector('.drill-page-info');
+                    if (info) info.textContent = (page + 1) + ' / ' + total + ' · 共 ' + totalCoins + ' 币';
+                    var btns = paginator.querySelectorAll('.drill-page-btn');
+                    if (btns[0]) btns[0].disabled = page === 0;
+                    if (btns[1]) btns[1].disabled = page === total - 1;
+                },
+                switchWindow: function (win) {
+                    SF.win = win;
+                    var btns = document.querySelectorAll('#sector-window-switch .sw-btn');
+                    btns.forEach(function (b) { b.classList.toggle('active', b.getAttribute('data-win') === win); });
+                    SF.renderBodies();
+                },
+                renderBodies: function () {
+                    var win = SF.win;
+                    var narrCol = document.getElementById('sector-narr-col');
+                    if (narrCol) {
+                        var sorted = narrFlow.slice().sort(function (a, b) {
+                            var va = narrScore(a, win), vb = narrScore(b, win);
+                            if (va == null && vb == null) return 0;
+                            if (va == null) return 1;
+                            if (vb == null) return -1;
+                            return vb - va;
+                        });
+                        var html = '<div class="dim-section-label">金银榜（市值' + (dim5data.narrative_tvl_flow && dim5data.narrative_tvl_flow.status === 'ok' ? '+TVL' : '') + '） · 点击展开成分币' + infoTip('市值+TVL 加权评分，含价格效应；TVL 腿仅 7d 口径') + dqBadge('narrative') + '</div>';
+                        sorted.forEach(function (n, i) { html += narrRow(n, i, win); });
+                        narrCol.innerHTML = html;
+                    }
+                    var chainListEl = document.getElementById('sector-chain-list');
+                    if (chainListEl) {
+                        var list = chainList(win);
+                        var h = '<div class="dim-section-label">链返净流入 TOP5（' + win + '） · 点击展开协议' + infoTip('TVL 差值估算，含币价波动，非真实资金流入') + dqBadge('chain') + '</div>';
+                        if (list.length) list.forEach(function (c, i) { h += chainRow(c, i, win); });
+                        else h += '<div class="dim-metric-row"><span class="dim-metric-label">链榜</span><span class="dim-metric-val" style="color:#6b7280">⚠️ 暂无数据</span></div>';
+                        chainListEl.innerHTML = h;
+                    }
+                    var scEl = document.getElementById('sector-sc-block');
+                    if (scEl) scEl.innerHTML = renderScBlock(win);
+                    var foot = document.getElementById('sector-flow-footnote');
+                    if (foot) foot.textContent = '单源失败自动降级标注（绿=精准 / 黄=降级 / 灰=缺失） · 当前周期 ' + win + ' 三榜同步 · 链净流为 TVL 差值含币价波动';
+                },
+                exportCsv: function () {
+                    var win = SF.win;
+                    var rows = [['板块资金净流入', '周期', win]];
+                    rows.push([]);
+                    rows.push(['金银榜（周期=' + win + '）']);
+                    rows.push(['赛道', '综合分', '市值7d%', 'TVL7d%', '模式']);
+                    narrFlow.slice().sort(function (a, b) {
+                        var va = narrScore(a, win), vb = narrScore(b, win);
+                        return (vb == null ? 0 : vb) - (va == null ? 0 : va);
+                    }).forEach(function (n) {
+                        rows.push([n.narrative, narrScore(n, win), n.mcap_change_7d_pct, n.tvl_change_7d_pct, n.mode]);
+                    });
+                    rows.push([]);
+                    rows.push(['链返净流入 TOP5（周期=' + win + '）']);
+                    rows.push(['链', '净流入USD(' + win + ')', '变化%(' + win + ')', 'TVL']);
+                    chainList(win).forEach(function (c) {
+                        var fk = chainFlowField(win), pk = chainPctField(win);
+                        rows.push([c.chain, c[fk], c[pk], c.tvl]);
+                    });
+                    rows.push([]);
+                    rows.push(['稳定币净流分位']);
+                    ['1d', '7d', '30d'].forEach(function (w) { rows.push([w + ' 滚动净流分位', scPcts[w]]); });
+                    var csv = rows.map(function (r) {
+                        return r.map(function (v) {
+                            if (v == null) return '';
+                            var s = String(v);
+                            return /[",\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
+                        }).join(',');
+                    }).join('\n');
+                    var blob = new Blob(['\ufeff' + csv], { type: 'text/csv;charset=utf-8' });
+                    var url = URL.createObjectURL(blob);
+                    var a = document.createElement('a');
+                    a.href = url;
+                    a.download = '板块资金净流入_' + win + '_' + new Date().toISOString().slice(0, 10) + '.csv';
+                    document.body.appendChild(a);
+                    a.click();
+                    document.body.removeChild(a);
+                    URL.revokeObjectURL(url);
+                }
+            };
+            // 分页渲染桥接（保持与 renderNarrCoins 同一实现）
+            function renderNarrCoinsSafe (coins, drillId, page, win) {
+                return renderNarrCoins(coins, drillId, page, 10, win);
+            }
+            window.SF = SF;
+
+            // 组装两列布局：左=金银榜，右=链榜 + 稳定币分位
+            var narrColInit = '<div class="dim-section-label">金银榜（市值' + (dim5data.narrative_tvl_flow && dim5data.narrative_tvl_flow.status === 'ok' ? '+TVL' : '') + '） · 点击展开成分币' + infoTip('市值+TVL 加权评分，含价格效应；TVL 腿仅 7d 口径') + dqBadge('narrative') + '</div>';
+            var sortedInit = narrFlow.slice().sort(function (a, b) {
+                var va = narrScore(a, '7d'), vb = narrScore(b, '7d');
+                if (va == null && vb == null) return 0;
+                if (va == null) return 1;
+                if (vb == null) return -1;
+                return vb - va;
+            });
+            sortedInit.forEach(function (n, i) { narrColInit += narrRow(n, i, '7d'); });
+            if (!narrFlow.length) narrColInit += '<div class="dim-metric-row"><span class="dim-metric-label">金银榜</span><span class="dim-metric-val" style="color:#6b7280">⚠️ 暂无数据</span></div>';
+
+            var chainListInit = '<div class="dim-section-label">链返净流入 TOP5（7d） · 点击展开协议' + infoTip('TVL 差值估算，含币价波动，非真实资金流入') + dqBadge('chain') + '</div>';
+            var chainFlowInit = chainList('7d');
+            if (chainFlowInit.length) chainFlowInit.forEach(function (c, i) { chainListInit += chainRow(c, i, '7d'); });
+            else chainListInit += '<div class="dim-metric-row"><span class="dim-metric-label">链榜</span><span class="dim-metric-val" style="color:#6b7280">⚠️ 暂无数据</span></div>';
+
+            var sectorFlowHtml = '<div class="dim-card">'
+                + '<div class="dim-card-header">'
+                + '<span class="dim-card-icon">🔄</span>'
+                + '<span class="dim-card-title">板块资金净流入</span>'
+                + '<div class="sector-window-switch" id="sector-window-switch">'
+                + '<button class="sw-btn" data-win="1d" onclick="SF.switchWindow(\'1d\')">1d</button>'
+                + '<button class="sw-btn active" data-win="7d" onclick="SF.switchWindow(\'7d\')">7d</button>'
+                + '<button class="sw-btn" data-win="30d" onclick="SF.switchWindow(\'30d\')">30d</button>'
+                + '</div>'
+                + '<button class="sf-export-btn" onclick="SF.exportCsv()" title="导出当前周期三榜CSV">导出CSV</button>'
+                + '</div>'
+                + '<div class="dim-metrics"><div class="sector-flow-cols">'
+                + '<div class="sector-flow-col" id="sector-narr-col">' + narrColInit + '</div>'
+                + '<div class="sector-flow-col">'
+                + '<div id="sector-chain-list">' + chainListInit + '</div>'
+                + '<div id="sector-sc-block">' + renderScBlock('7d') + '</div>'
+                + '</div>'
+                + '</div></div>'
+                + '<div class="dim-conclusion" id="sector-flow-footnote">单源失败自动降级标注（绿=精准 / 黄=降级 / 灰=缺失） · 当前周期 7d 三榜同步 · 链净流为 TVL 差值含币价波动</div>'
+                + '</div>';
             document.getElementById('sector-flow-full-section').innerHTML = sectorFlowHtml;
 
             // 背离检测卡（P1-2：健康/危险/背离）

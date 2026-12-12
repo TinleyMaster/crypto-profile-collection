@@ -306,7 +306,12 @@ SCHEDULE: list[tuple[str, str, str, list[str], str, str]] = [
     #   回填率 0%）——根因是 collect_catalyst_outcome.py 从未注册调度（结果回流层无任何定时任务）。
     #   该脚本幂等：只结算未结算的 (catalyst_id, asset_id)，7d/14d 窗口走 daily 推进，重复跑无害。
     #   频率选 4h 对齐慢通道节奏（窗口 4h/24h/72h 天然按此推进），错峰 :15 避开 slow 的 :30 槽位。
-    ("catalyst_outcome_collect", "15 */4 * * *", "collect_catalyst_outcome.py", [], "催化剂结局结算（outcome 回填，每 4 小时；2026-10-02 P0-1 补注册）", "core"),
+    # 2026-12-12 P0-1 OOM 修复：连续 4 次（12-11 12:15/16:15/20:15 + 12-12 00:15）exit -9，
+    #   日志卡在"预加载 K线/CMC/日频..."——根因是脚本全量 fetchall 预加载
+    #   389 万行 1h K线 + 265 万 CMC + 84 万日频撑爆容器内存（同期其它任务全 done，排除部署重启）。
+    #   加 --limit 800 分批（实测 12 符号/13.9 万行/16 秒结算 400，无 OOM），每 4h 消化一批；
+    #   pending 队列按 created_at ASC 稳定推进，积压会逐轮收敛，不再触发 OOM。
+    ("catalyst_outcome_collect", "15 */4 * * *", "collect_catalyst_outcome.py", ["--limit", "800"], "催化剂结局结算（outcome 回填·分批 limit800 防 OOM，每 4 小时）", "core"),
     # 审计 2026-10-02 P1-3：catalyst_calibration 21 行窗口全部锁死在 2026-09-11~09-18 ——
     #   根因是 calibrate_catalyst_weights.py 从未注册调度（校准表只在手工/一次性跑过）。
     #   周级重算：依赖 outcome（已由 catalyst_outcome_collect 保证持续回流），周日 05:00 错峰

@@ -122,40 +122,73 @@ def load_kline_symbols(conn) -> set[str]:
         return {r["symbol"] for r in cur.fetchall()}
 
 
-def load_klines(conn, symbols: set[str]) -> dict[str, list]:
-    """批量预加载指定符号的 1h K 线 → {symbol: [(open_time, close, high, low), ...]}。
+class KlineSeries(list):
+    """K 线序列：list-of-tuple 语义 + 缓存 open_time 数组。
 
-    返回的列表按 open_time 升序。
+    内存/CPU 背景（2026-12-12）：旧实现每次 kline_close_at 都用
+    `[k[0] for k in klines]` 重建整条时间数组。199 符号 × 均 1.8 万根
+    × 1 万条信号 × 5 窗口 ⇒ 约 10^9 次分配，是任务 40 秒内吃到 2.4GB
+    被 OOM 杀掉的主因之一。这里 times 随行同步维护一次，二分查找直接复用。
+    """
+
+    __slots__ = ("times",)
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.times: list = []
+
+
+def _kline_times(klines: list) -> list:
+    """取 K 线时间数组；KlineSeries 用缓存，普通 list 兜底重建。"""
+    if isinstance(klines, KlineSeries):
+        return klines.times
+    return [k[0] for k in klines]
+
+
+def load_klines(conn, symbols: set[str],
+                since: datetime | None = None) -> dict[str, "KlineSeries"]:
+    """批量预加载指定符号的 1h K 线 → {symbol: KlineSeries}，按 open_time 升序。
+
+    since 给定时只取该时间之后的 K 线。结算只需覆盖最早待处理信号的窗口起点：
+    全量 9.97M 行里约 63% 早于最早待处理信号，永远查不到却占满内存。
+
+    用 tuple_row + 服务端游标流式读取，避免 dict_row 为每行建字典
+    （370 万 dict 的瞬时峰值同样会击穿容器 3.42GB 上限）。
     """
     if not symbols:
         return {}
-    data: dict[str, list] = {}
-    with conn.cursor() as cur:
-        # 分批查，避免 IN 列表过长
-        sym_list = sorted(symbols)
-        batch_size = 100
-        for i in range(0, len(sym_list), batch_size):
-            batch = sym_list[i:i + batch_size]
-            cur.execute(
-                """
-                SELECT symbol, open_time, close_px, high_px, low_px, quote_vol
-                FROM biz.asset_klines
-                WHERE interval = '1h' AND symbol = ANY(%s)
-                ORDER BY symbol, open_time ASC
-                """,
-                (batch,),
-            )
-            for r in cur.fetchall():
-                sym = r["symbol"]
-                data.setdefault(sym, []).append(
-                    (
-                        r["open_time"],
-                        float(r["close_px"]) if r["close_px"] is not None else None,
-                        float(r["high_px"]) if r["high_px"] is not None else None,
-                        float(r["low_px"]) if r["low_px"] is not None else None,
-                        float(r["quote_vol"]) if r["quote_vol"] is not None else None,
-                    )
-                )
+    data: dict[str, KlineSeries] = {}
+    sym_list = sorted(symbols)
+    batch_size = 50
+    for i in range(0, len(sym_list), batch_size):
+        batch = sym_list[i:i + batch_size]
+        sql = """
+            SELECT symbol, open_time, close_px, high_px, low_px, quote_vol
+            FROM biz.asset_klines
+            WHERE interval = '1h' AND symbol = ANY(%s)
+        """
+        params: list = [batch]
+        if since is not None:
+            sql += " AND open_time >= %s"
+            params.append(since)
+        sql += " ORDER BY symbol, open_time ASC"
+
+        with conn.cursor(name=f"kl_stream_{i}",
+                         row_factory=psycopg.rows.tuple_row) as cur:
+            cur.itersize = 50000
+            cur.execute(sql, params)
+            for sym, open_time, close_px, high_px, low_px, quote_vol in cur:
+                series = data.get(sym)
+                if series is None:
+                    series = data[sym] = KlineSeries()
+                series.times.append(open_time)
+                series.append((
+                    open_time,
+                    float(close_px) if close_px is not None else None,
+                    float(high_px) if high_px is not None else None,
+                    float(low_px) if low_px is not None else None,
+                    float(quote_vol) if quote_vol is not None else None,
+                ))
     return data
 
 
@@ -250,7 +283,7 @@ def kline_close_at(klines: list, ts: datetime) -> float | None:
     """open_time <= ts 的最近一根 close_px。"""
     if not klines:
         return None
-    times = [k[0] for k in klines]
+    times = _kline_times(klines)
     idx = bisect.bisect_right(times, ts) - 1
     if idx < 0:
         return None
@@ -261,7 +294,7 @@ def kline_high_low_between(klines: list, t0: datetime, t1: datetime) -> tuple:
     """(t0, t1] 区间内 max(high), min(low)。"""
     if not klines:
         return None, None
-    times = [k[0] for k in klines]
+    times = _kline_times(klines)
     i0 = bisect.bisect_right(times, t0)
     i1 = bisect.bisect_right(times, t1)
     if i0 >= i1:
@@ -605,8 +638,12 @@ def main() -> int:
         all_assets = {r["asset_id"] for r in rows} | ({btc_asset_id} if btc_asset_id else set())
 
         # 4. 批量预加载（K 线 / CMC / market_daily）
-        print(f"  预加载 K 线({len(l1_symbols)} 符号), CMC({len(l2_assets)} 资产), 日频({len(all_assets)} 资产)...")
-        klines = load_klines(conn, l1_symbols)
+        #    K 线只需覆盖「最早待处理信号」的起点：所有窗口都从 base_time 向后算，
+        #    更早的 K 线永远查不到。全量 9.97M 行 / 3.2GB 表，这里砍到约 1/3。
+        since = min(r["created_at"] for r in rows) - timedelta(hours=2)
+        print(f"  预加载 K 线({len(l1_symbols)} 符号, since {since:%Y-%m-%d %H:%M}), "
+              f"CMC({len(l2_assets)} 资产), 日频({len(all_assets)} 资产)...")
+        klines = load_klines(conn, l1_symbols, since=since)
         cmc_pct = load_cmc_pct(conn, l2_assets | ({btc_asset_id} if btc_asset_id else set()))
         daily = load_market_daily(conn, all_assets)
         print(f"  K线 {sum(len(v) for v in klines.values())} 行, CMC {sum(len(v) for v in cmc_pct.values())} 行, "

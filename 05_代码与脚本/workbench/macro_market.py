@@ -3063,12 +3063,27 @@ def _fetch_stablecoin_supply_history(days: int = 35) -> dict:
         return {"status": "error", "error": str(e), "series": []}
 
 
+# yfinance 撞 429 后会持续限流：记一个冷却截止时间，冷却期内直接跳过主源，
+# 免得每次调用都重试+退避耗掉十几秒，把上层 30 秒预算吃光。
+_yf_rl_until: float = 0.0
+_YF_RL_COOLDOWN = 600  # 冷却 10 分钟
+
+
+def _is_rate_limited(exc: BaseException) -> bool:
+    s = "%s %s" % (type(exc).__name__, exc)
+    return ("RateLimit" in s) or ("Too Many Requests" in s) or ("429" in s)
+
+
 def _yf_closes(symbol: str, days: int = 90) -> list[float] | None:
-    """yfinance 拉日频收盘序列（主源，Zeabur 美区直连稳定）。失败返回 None。"""
+    """yfinance 拉日频收盘序列（主源）。失败或限流返回 None。"""
+    global _yf_rl_until
+    if time.time() < _yf_rl_until:
+        return None  # 冷却期内直接跳过，走调用方的兜底源
     try:
         import yfinance as yf
 
-        for attempt in range(3):
+        empty_hits = 0
+        for attempt in range(2):
             try:
                 df = yf.download(
                     symbol,
@@ -3082,9 +3097,21 @@ def _yf_closes(symbol: str, days: int = 90) -> list[float] | None:
                     closes = [float(v) for v in df["Close"].dropna().tolist()]
                     if len(closes) >= 2:
                         return closes
-            except Exception:
-                pass
-            time.sleep(1.5)
+                else:
+                    empty_hits += 1
+            except Exception as e:
+                if _is_rate_limited(e):
+                    _yf_rl_until = time.time() + _YF_RL_COOLDOWN
+                    print("[overview] yfinance rate-limited, cooldown %ds" % _YF_RL_COOLDOWN)
+                    return None
+                empty_hits += 1
+            time.sleep(0.5)
+        # 实测（2026-12-14）：撞 429 时 yf.download 只打印 stderr 并返回**空 DataFrame**，
+        # 不抛异常，故仅靠 except 捕获永远不触发。连续空返即视为限流，进入冷却，
+        # 免得上层每次都白等两轮重试。
+        if empty_hits >= 2:
+            _yf_rl_until = time.time() + _YF_RL_COOLDOWN
+            print("[overview] yfinance returned empty twice (likely 429), cooldown %ds" % _YF_RL_COOLDOWN)
         return None
     except Exception:
         return None
@@ -3137,13 +3164,65 @@ def _yahoo_chart_closes(symbol: str, rng: str = "3mo") -> list[float] | None:
     return None
 
 
+CROSS_ASSET_BUDGET = 18  # 秒。必须明显小于 OVERVIEW_FETCH_TIMEOUT(30)，
+# 因为该拉取是 overview 里唯一会撞外部限流的长尾步骤；
+# 实测 ^IXIC 撞 429 后曾把整个 divergence_signals 拖到超时被丢弃。
+
+
+def _with_budget(fn, args, budget: float):
+    """在预算内执行 fn(*args) 并返回结果；超预算返回 None（daemon 线程不阻塞退出）。"""
+    box: list = []
+    done = threading.Event()
+
+    def _go():
+        try:
+            box.append(fn(*args))
+        except Exception:
+            box.append(None)
+        finally:
+            done.set()
+
+    threading.Thread(target=_go, daemon=True, name="cross-asset").start()
+    if done.wait(budget) and box:
+        return box[0]
+    return None
+
+
 def _fetch_nasdaq_gold() -> dict:
-    """纳指 + 黄金日频序列。返回 {status, nasdaq, gold}。yfinance 主源，Yahoo chart API 兜底。"""
-    nasdaq = _yf_closes("^IXIC") or _yahoo_chart_closes("^IXIC") or _stooq_closes("^ndx")
-    gold = _yf_closes("GC=F") or _yahoo_chart_closes("GC=F") or _stooq_closes("gc.f")
+    """纳指 + 黄金日频序列。返回 {status, nasdaq, gold}。
+
+    三级源：yfinance 主源 → Yahoo chart API → stooq CSV 兜底。
+    每个标的（纳指/黄金）各有独立预算，二者并行，整体不超 CROSS_ASSET_BUDGET。
+    """
+    def _one(sym: str, stooq_sym: str) -> list[float] | None:
+        for fn, arg in (
+            (_yf_closes, sym),
+            (_yahoo_chart_closes, sym),
+            (_stooq_closes, stooq_sym),
+        ):
+            got = _with_budget(fn, (arg,), 6)
+            if got:
+                return got
+        return None
+
+    res: dict = {}
+    threads = []
+    for key, sym, stooq_sym in (("nasdaq", "^IXIC", "^ndx"), ("gold", "GC=F", "gc.f")):
+        def _run(k=key, s=sym, st=stooq_sym):
+            res[k] = _one(s, st)
+        t = threading.Thread(target=_run, daemon=True, name="cross-%s" % key)
+        t.start()
+        threads.append(t)
+
+    deadline = time.time() + CROSS_ASSET_BUDGET
+    for t in threads:
+        t.join(max(0.0, deadline - time.time()))
+
+    nasdaq = res.get("nasdaq")
+    gold = res.get("gold")
     if not nasdaq and not gold:
         return {"status": "error", "error": "no cross-asset data", "nasdaq": [], "gold": []}
-    status = "ok" if nasdaq and gold else "partial"
+    status = "ok" if (nasdaq and gold) else "partial"
     return {"status": status, "nasdaq": nasdaq or [], "gold": gold or []}
 
 

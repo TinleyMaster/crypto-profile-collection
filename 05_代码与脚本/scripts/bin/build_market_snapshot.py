@@ -315,7 +315,8 @@ def main() -> None:
 
     print("[market_snapshot] 正在计算大盘 overview ...")
     from macro_market import get_market_overview
-    overview = get_market_overview()
+    # 快照必须最新：显式 force 走阻塞同步刷新，避免取到缓存或冷启动占位骨架
+    overview = get_market_overview(force_refresh="1")
 
     snap = extract_snapshot(overview)
     today = datetime.now(tz=timezone.utc).date()

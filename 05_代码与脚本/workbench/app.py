@@ -3135,8 +3135,12 @@ def api_market_overview():
     try:
         from macro_market import get_market_overview
         from ethbtc_market import get_ethbtc_overview
-        force = request.args.get("force_refresh", "0") == "1"
-        result = get_market_overview(force_refresh=force)
+        # 注意：必须传原始字符串，不能先转 bool——macro_market 内部按 "1"/"true" 判定，
+        # 曾因传 bool True 与 "1" 比较恒不相等，导致 force_refresh 永久失效（55b7f8d 起）。
+        # blocking=False：全量刷新实测 148~281 秒，远超前端 30 秒超时，
+        # 故 Web 侧只触发后台单飞刷新并立即返回旧数据/占位骨架（stale=true 前端会轮询）。
+        force = request.args.get("force_refresh", "0")
+        result = get_market_overview(force_refresh=force, blocking=False)
 
         # 将 ethbtc 风险偏好开关注入维度2「2盘面」的 data（盘面）
         ethbtc = get_ethbtc_overview()

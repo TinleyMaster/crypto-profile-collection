@@ -10576,48 +10576,117 @@ def _build_mvrv_universe(top_n: int = 100) -> dict:
 # 主入口函数
 # ══════════════════════════════════════════════════════════════
 
-def get_market_overview(force_refresh: str = "0") -> dict:
+_overview_refresh_mutex = threading.Lock()  # 单飞：同一时刻只允许一个全量刷新在跑
+
+
+def _as_force(v):
+    """兼容历史调用方传 bool True 与字符串 "1"/"true" 两种写法（曾因 bool 比 str 导致 force 永久失效）。"""
+    return v is True or str(v).strip().lower() in ("1", "true", "yes")
+
+
+def _stale_copy(cache_age):
+    """返回当前缓存的浅拷贝并标记 stale，供前端显示「后台更新中」并轮询。"""
+    stale_result = dict(_cache)
+    stale_result["stale"] = True
+    stale_result["stale_age_sec"] = int(cache_age)
+    return stale_result
+
+
+def _warming_placeholder():
+    """冷启动首次请求的占位骨架：结构安全可渲染，前端据 stale=true 轮询。"""
+    return {
+        "summary": {},
+        "dimensions": {},
+        "event_calendar": {},
+        "divergence_signals": {"status": "error", "error": "warming"},
+        "opportunity_list": {},
+        "warming": True,
+        "stale": True,
+        "stale_age_sec": 0,
+        "fetched_at": 0,
+    }
+
+
+def trigger_overview_refresh():
+    """单飞启动后台全量刷新，立即返回不阻塞。
+
+    已有刷新在跑时返回 False（调用方直接用当前缓存即可）。
     """
-    大盘宏观分析总览。
-    返回 {summary: {emotion_subscore, structure_subscore}, dimensions: {...}, event_calendar: {...}}。
+    global _refresh_lock
+    if _refresh_lock:
+        return False
+    if not _overview_refresh_mutex.acquire(blocking=False):
+        return False
+    _refresh_lock = True
+
+    def _bg():
+        global _refresh_lock
+        try:
+            _build_overview()
+        except Exception as e:
+            print("[overview] bg refresh failed: %s" % e)
+        finally:
+            _refresh_lock = False
+            _overview_refresh_mutex.release()
+
+    threading.Thread(target=_bg, daemon=True, name="overview-warm").start()
+    return True
+
+
+def get_market_overview(force_refresh="0", blocking=True):
+    """大盘宏观分析总览。
 
     缓存策略（SWR: Stale-While-Revalidate）：
       - 0 ~ CACHE_TTL（3 分钟）：新鲜缓存，直接返回
-      - CACHE_TTL ~ STALE_TTL（2 小时）：陈旧缓存，立即返回旧数据 + 后台异步刷新
-        - 返回结果带 stale: true 标记，前端可据此决定是否轮询最新数据
-      - > STALE_TTL 或无缓存：同步刷新（首次加载场景）
-    """
-    global _cache, _cache_ts, _refresh_lock
+      - CACHE_TTL ~ STALE_TTL（2 小时）：陈旧缓存，立即返回 + 后台单飞刷新
+      - 无缓存 / > STALE_TTL：
+          * force_refresh 为真（脚本/批处理）：阻塞同步刷新，保证拿到最新数据
+          * 否则（Web 请求）：立即返回旧数据或占位骨架，后台单飞刷新
 
+    单飞保证：任何时刻最多一个全量刷新在跑。冷启动实测全量刷新 148~281 秒，
+    若允许并发各自跑一遍，1 worker / 4 threads 会全部被占满，连 /healthz 都无响应。
+    """
+    global _cache, _cache_ts
+
+    force = _as_force(force_refresh)
     now = time.time()
-    cache_age = now - _cache_ts if _cache else float('inf')
+    cache_age = now - _cache_ts if _cache else float("inf")
 
     # 情况 1：新鲜缓存 → 直接返回
-    if force_refresh != "1" and _cache and cache_age < CACHE_TTL:
+    if not force and _cache and cache_age < CACHE_TTL:
         return _cache
 
-    # 情况 2：陈旧但在 STALE_TTL 内 → 立即返回旧数据，后台异步刷新
-    if force_refresh != "1" and _cache and cache_age < STALE_TTL:
-        # 触发后台刷新（防并发）
-        if not _refresh_lock:
-            _refresh_lock = True
-            def _bg_refresh():
-                global _refresh_lock
-                try:
-                    get_market_overview(force_refresh="1")
-                except Exception as e:
-                    print(f"[overview] bg refresh failed: {e}")
-                finally:
-                    _refresh_lock = False
-            threading.Thread(target=_bg_refresh, daemon=True).start()
+    # 情况 2：陈旧但仍在 STALE_TTL 内 → 立即返回旧数据 + 后台单飞刷新
+    if not force and _cache and cache_age < STALE_TTL:
+        trigger_overview_refresh()
+        return _stale_copy(cache_age)
 
-        # 返回陈旧数据，加 stale 标记
-        stale_result = dict(_cache)
-        stale_result["stale"] = True
-        stale_result["stale_age_sec"] = int(cache_age)
-        return stale_result
+    # 情况 3：明确要求最新
+    #   blocking=True（脚本/批处理，默认）：阻塞同步刷新，保证调用方拿到最新数据
+    #   blocking=False（Web 请求）：只触发后台刷新并立即返回，避免前端 30s 超时
+    if force:
+        if not blocking:
+            trigger_overview_refresh()
+            if _cache:
+                return _stale_copy(cache_age)
+            return _warming_placeholder()
+        with _overview_refresh_mutex:
+            if not _cache or (time.time() - _cache_ts) > 5:
+                _build_overview()
+        return _cache
 
-    # 情况 3：强制刷新 / 无缓存 / 缓存太旧 → 同步刷新（以下为原有逻辑）
+    # 情况 4：Web 请求且无缓存/缓存过旧 → 不阻塞，触发后台刷新并返回可渲染结果
+    trigger_overview_refresh()
+    if _cache:
+        return _stale_copy(cache_age)
+    return _warming_placeholder()
+
+
+def _build_overview():
+    """全量拉取并写缓存。调用方必须持有 _overview_refresh_mutex。"""
+    global _cache, _cache_ts
+
+    now = time.time()
 
     # ── 全量并行获取所有数据（24 个数据源并行，总耗时 = 最慢的 + 整体硬上限）──
     def _fetch_all():
@@ -10893,7 +10962,9 @@ def get_market_overview(force_refresh: str = "0") -> dict:
     result["smart_money_divergence"] = build_smart_money_divergence(result)
 
     _cache = result
-    _cache_ts = now
+    # 用「完成时刻」而非「开始时刻」记时间戳：单次全量刷新实测 148~281 秒，
+    # 若记开始时刻，写完时年龄已超 CACHE_TTL，会被立刻判陈旧 → 触发无休止刷新。
+    _cache_ts = time.time()
 
     return result
 

@@ -50,6 +50,10 @@ from crypto_research.config import get_settings  # noqa: E402
 KLINE_WINDOWS = [4, 24, 72]
 DAILY_WINDOWS = [168, 336]  # 7d / 14d
 RESOLVED_WINDOW = 336
+# 最终窗口到期后仍缺数据（CMC 日频补不齐）的行：再宽限 72h 供 ETL 回填，
+# 之后终结为 outcome_state='no_data'（设计文档语义：无行情），不再每轮重算占队头。
+# 2026-12-16 实测：队头 400 条 NULL 里 396 条资产根本无日频数据，永远算不出。
+NO_DATA_GRACE_HOURS = 72
 
 # event_type → 默认方向（catalyst_impact 缺失时兜底）
 #
@@ -473,10 +477,11 @@ def compute_outcome(row: dict, now: datetime, symbol: str | None,
 
 
 def upsert_outcome(conn, row: dict, computed: dict, direction: str, direction_src: str,
-                   data_tier: str, base_price: float | None, base_time: datetime) -> None:
-    """写入/更新 catalyst_outcome。"""
+                   data_tier: str, base_price: float | None, base_time: datetime,
+                   state_override: str | None = None) -> None:
+    """写入/更新 catalyst_outcome。state_override='no_data' 用于终结无行情的行。"""
     last_window = computed.get("last_window", 0)
-    state = "resolved" if last_window >= RESOLVED_WINDOW else "pending"
+    state = state_override or ("resolved" if last_window >= RESOLVED_WINDOW else "pending")
     with conn.cursor() as cur:
         cur.execute(
             """
@@ -582,7 +587,7 @@ def fetch_pending_signals(conn, limit: int | None) -> list[dict]:
                ON co.catalyst_id = cs.catalyst_id AND co.asset_id = cs.asset_id
         WHERE co.outcome_id IS NULL
            OR (
-                co.outcome_state IN ('pending', 'no_data')
+                co.outcome_state = 'pending'
                 AND cs.created_at + make_interval(hours => (
                         SELECT MIN(m)
                         FROM unnest(
@@ -653,6 +658,7 @@ def main() -> int:
         now = datetime.now(timezone.utc)
         done = 0
         skipped = 0
+        no_data_marked = 0
         BATCH_COMMIT = 100  # 每 N 行批量提交，减少网络往返
         for i, row in enumerate(rows, 1):
             symbol = asset_symbols.get(row["asset_id"])
@@ -661,6 +667,15 @@ def main() -> int:
                     res = compute_outcome(row, now, symbol, kline_symbols, klines, cmc_pct,
                                           daily, btc_asset_id)
                     if res is None or res[0] is None:
+                        # 过最终窗口 + 宽限仍算不出任何窗口 → 终态 no_data（无行情）。
+                        # 否则这行会以 co.outcome_id IS NULL 永远排在 ORDER BY created_at 队头。
+                        if res is not None and row["created_at"] + timedelta(
+                                hours=RESOLVED_WINDOW + NO_DATA_GRACE_HOURS) <= now:
+                            _, dt_tier, d_dir, d_src = res
+                            if not args.dry_run:
+                                upsert_outcome(conn, row, {}, d_dir, d_src, dt_tier, None,
+                                               row["created_at"], state_override="no_data")
+                            no_data_marked += 1
                         skipped += 1
                         break
                     computed, data_tier, direction, direction_src = res
@@ -668,9 +683,17 @@ def main() -> int:
                     if data_tier == "L1":
                         sym_klines = klines.get(symbol, [])
                         base_price = kline_close_at(sym_klines, row["created_at"])
+                    # 已过最终窗口+宽限仍到不了 336（14d 缺数据）：终结 no_data，保留已算的更短窗口字段
+                    state_override = None
+                    if computed.get("last_window", 0) < RESOLVED_WINDOW and (
+                            row["created_at"] + timedelta(
+                                hours=RESOLVED_WINDOW + NO_DATA_GRACE_HOURS) <= now):
+                        state_override = "no_data"
+                        no_data_marked += 1
                     if not args.dry_run:
                         upsert_outcome(conn, row, computed, direction, direction_src,
-                                       data_tier, base_price, row["created_at"])
+                                       data_tier, base_price, row["created_at"],
+                                       state_override=state_override)
                         if done % BATCH_COMMIT == BATCH_COMMIT - 1:
                             conn.commit()
                     done += 1
@@ -694,7 +717,8 @@ def main() -> int:
         if not args.dry_run:
             conn.commit()
 
-        print(f"完成: 处理 {len(rows)} 条，结算/更新 {done} 条，跳过 {skipped} 条")
+        print(f"完成: 处理 {len(rows)} 条，结算/更新 {done} 条，跳过 {skipped} 条，"
+              f"终结 no_data {no_data_marked} 条")
         return 0
     finally:
         try:

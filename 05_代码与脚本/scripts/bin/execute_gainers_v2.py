@@ -73,7 +73,9 @@ PARAMS: dict[str, dict] = {
 # ⚠️ 2026-11-03：MAX_POSITIONS 持仓上限取消（用户决策：策略信号本来就少，有多少信号开多少仓）。
 #    实际约束改由「余额闸门」(bal < margin*1.2 即 skip) 自然限制：余额不足自然不开新仓。
 #    保留的闸门：balance_low / 同币不叠仓(already_holding) / 持仓状态未知 fail-closed /
-#    5m 动量衰减(momentum_decayed，2026-11-04 新增，见 momentum_gate)。
+#    5m 动量衰减(momentum_decayed，2026-11-04 新增，见 momentum_gate) /
+#    单笔风险预算(RISK_PER_TRADE_PCT) / A 档追高·流动性·拥挤(a_chase，2026-12-19) /
+#    A 档前置渐进形态(pre_pool) / B 档 90d 结构位(b_struct)。
 MAX_LOSS_EQUITY_PCT = 15.0  # 单笔最大亏损占总权益 %（硬顶，回测风险约束）
 
 # 分层杠杆/名义（2026-10-07 决策：纯 A 高胜率高赔率 → 加杠杆重仓；其他信号 1x 不加杠杆）
@@ -86,6 +88,13 @@ MAX_LOSS_EQUITY_PCT = 15.0  # 单笔最大亏损占总权益 %（硬顶，回测
 # 未列出的信号类型回退到 env 兜底值。
 LEVERAGE_BY_SIGNAL: dict[str, int] = {"SHORT_LONG": 3, "MID_LONG": 1, "TRAP_SHORT": 1}
 NOTIONAL_BY_SIGNAL: dict[str, float] = {"SHORT_LONG": 30.0, "MID_LONG": 20.0, "TRAP_SHORT": 20.0}
+
+# 单笔风险预算闸门（2026-12-07）：名义 ≤ 权益 × 3% / 有效止损；缩到 < 交易所最小名义则放弃。
+# 背景：A=30U×SL10% 的配置本就按 100U 实验账户设计（单笔风险 3U=3% 权益），但 12-05~12-07
+# 可用余额只有 0~8.55U——同样 30U 名义下这笔止损≈3U≈权益 35%，且 balance_low 反复跳过。
+# 所以把「单笔风险 = 3% 权益」写成硬闸门：权益不足自动缩名义，缩不下去就不开仓（自动暂停）。
+RISK_PER_TRADE_PCT = 3.0
+MIN_NOTIONAL_USDT = 5.0
 
 # A 档按 chg24 分档调仓（2026-11-11 回测拍板，bin/backtest_momentum_gate.py ④）
 # 依据（本地 1h/5m 全历史、实盘口径 −0.5% 限价 + 同币不叠仓、SL10 + EMA7 出场）：
@@ -148,6 +157,27 @@ PRE_POOL_CHG24_RANGE = (15.0, 30.0)   # 前置观察池 chg24 区间
 PRE_POOL_VR_MIN = 3.0                  # 1h 量比门槛
 PRE_POOL_BREAK_W = 4                   # 突破近 4h 高点
 PRE_POOL_LOOKBACK_H = 24               # A 档信号前 24h 内
+
+# A 档追高/低流动性/拥挤闸门（2026-12-19 回测拍板，bin/backtest_live_gate_ablation.py）
+# 依据（全历史 4,789 限价成交事件、现行 live 闸门放行集 A 档 n=721 上再叠加、三段 OOS）：
+#   - chg1h ≥30%：仅拦 52/721（7.2%）｜拦截组均净 −3.00%、PF 0.63、止损率 76.9%；
+#     放行组均 +1.67%、PF 1.35、回撤 −139pp（live A 1.34 / 1.27 / −184pp）；
+#     OOS1 拦截组 −8.77%（t=5.18）、OOS2 −3.65%（t=2.01），两段 OOS 一致；
+#     TRAIN 拦截组 n=3（样本内不显著，方向不反向）→ 参数平台 25%~40% 单调。
+#   - vol24 <100M：拦 221/721（30.7%）｜放行 500 笔均 +1.99%、PF 1.44、回撤 −129pp；
+#     OOS1 放行 0.75 vs 拦截 −0.50，OOS2 放行 3.23 vs 拦截 +0.07。保留 69%（≥60% 门槛）。
+#   - funding ≥0.001：仅拦 30/721（4.2%）｜拦截组均 −4.04%、PF 0.34、止损率 43.3%；
+#     ALL t=3.29、OOS2 −7.26%（t=4.53）；OOS1 拦截组 50% 胜率但均 −0.55%。尾部保护。
+#   - 三者 OR 合并：放行 451/721（62.6%），均 +2.39%、PF 1.56、回撤 −91.7pp、右尾 23.95%
+#     （live A 23.44%）；OOS1 1.33（拦截 −1.37）、OOS2 4.35（拦截 −0.60），两段 OOS 一致改善。
+#   - 否决项（全历史 / OOS 反转，不加）：vr_1h 上限（高 vr 的 B 档极强，按 vr 拦会伤收益）、
+#     vol<50M、funding∈[0.0005,0.001)、chg1h≥25%/35%（保留交易或均值不如 30%）；B 档不套用。
+# 特征口径：chg1h_pct 为百分数（scan_gainers_v2.py ×100），vol_24h_usd 与事件 SQL 的
+#   k.vol24（近 24 根 1h quote_vol 之和）同源，funding_rate 为小数（0.001=0.1%/8h）。
+# 失败策略：单项特征缺失 fail-open（不因管道缺字段停开）；命中任一项即拦截。
+A_CHASE_CHG1H_SKIP_PCT = 30.0          # 1h 垂直加速上限 %
+A_CHASE_VOL24_SKIP_USD = 100_000_000.0  # 24h 成交额下限 $（低于即拦）
+A_CHASE_FUNDING_SKIP = 0.001           # 资金费率上限（小数，≥ 即拦）
 
 # B 档 90d 结构位闸门（2026-11-12 回测拍板，bin/backtest_b_mid_optimize.py Q12/Q15/Q16/Q17）
 # 依据（本地 1h 全历史、实盘口径 −0.5% 限价 + 同币不叠仓、SL10 + EMA7 出场，B 档 n=1,672）：
@@ -600,6 +630,44 @@ def pre_pool_gate(settings, sig: dict, conn=None) -> tuple[bool, dict]:
     return passed, info
 
 
+def a_chase_gate(sig: dict) -> tuple[bool, dict]:
+    """A 档追高/低流动性/拥挤闸门（2026-12-19，常量区有回测依据）。
+
+    仅对 SHORT_LONG 生效；三条件 OR（任一命中即拦截）：
+      chg1h_pct ≥ 30% ｜ vol_24h_usd < 1 亿 ｜ funding_rate ≥ 0.001
+    特征缺失 fail-open；返回 (是否放行, 特征快照) 供 params JSONB 事后归因。
+
+    invariant（看板 SQL 直接依赖，改动时勿破坏）：
+      gate='block' ⇔ hits 非空；gate='pass' ⇔ hits=[]；
+      缺失特征只进 missing、绝不写进 hits（fail-open 不产生命中项）。
+      拦截组 hits 命中项数 >1 由 SQL 归为 multi_hit（如 hits ? 'chg1h' AND ? 'vol24'）。
+    """
+    if sig.get("signal_type") != "SHORT_LONG":
+        return True, {"gate": "skip_not_a"}
+    sp = sig.get("params") or {}
+    chg1h = _as_float(sp.get("chg1h_pct"))
+    vol24 = _as_float(sig.get("vol_24h_usd"))
+    if vol24 is None:
+        vol24 = _as_float(sp.get("vol_24h_usd"))
+    funding = _as_float(sig.get("funding_rate"))
+    hits: list[str] = []
+    if chg1h is not None and chg1h >= A_CHASE_CHG1H_SKIP_PCT:
+        hits.append("chg1h")
+    if vol24 is not None and vol24 < A_CHASE_VOL24_SKIP_USD:
+        hits.append("vol24")
+    if funding is not None and funding >= A_CHASE_FUNDING_SKIP:
+        hits.append("funding")
+    # fail-open 显式留痕：监控「特征缺失放行」占比（任一特征缺失 → 该项无法拦截），
+    # 周度占比 >8% 应补数据兜底而不是无条件放行（看板指标）。
+    missing = [k for k, v in (("chg1h", chg1h), ("vol24", vol24),
+                              ("funding", funding)) if v is None]
+    passed = not hits
+    return passed, {"gate": "pass" if passed else "block", "hits": hits,
+                    "fail_open": bool(missing), "missing": missing,
+                    "chg1h_pct": chg1h, "vol_24h_usd": vol24,
+                    "funding_rate": funding}
+
+
 def b_struct_gate(settings, sig: dict, conn=None) -> tuple[bool, dict]:
     """B 档 90d 结构位闸门（2026-11-12，常量区有回测依据）。
 
@@ -843,6 +911,22 @@ def shadow_mcap_snapshot(settings, symbol: str, sig_px: float,
     return out
 
 
+def cap_notional_by_risk(notional: float, balance: float, sl_pct: float) -> tuple[float, str]:
+    """按权益风险预算收缩名义。返回 (有效名义, 跳过原因)；不跳过时原因为空串。"""
+    if not balance or balance <= 0:
+        return 0.0, f"balance_low {balance}"
+    if not sl_pct:
+        return 0.0, f"risk_budget_unknown sl={sl_pct}"
+    cap = balance * RISK_PER_TRADE_PCT / 100.0 / sl_pct
+    cap = int(cap * 10) / 10.0          # 向下取 0.1U，确保不越预算
+    if cap >= notional:
+        return notional, ""
+    if cap < MIN_NOTIONAL_USDT:
+        return 0.0, (f"risk_budget_too_small bal={balance:.2f} "
+                     f"cap={cap:.2f}<{MIN_NOTIONAL_USDT:.0f} sl={sl_pct:.0%}")
+    return cap, ""
+
+
 def place_order(client, settings, sig: dict, live: bool) -> dict:
     """单信号风控 + 下单。返回决策记录。"""
     p = PARAMS.get(sig["signal_type"])
@@ -867,9 +951,23 @@ def place_order(client, settings, sig: dict, live: bool) -> dict:
         rec.update(decision="dry_run",
                    reason="V2_TRADE_ENABLED=0 or dry-run")
         return rec
-    # 实盘：余额 / 同币不叠仓 / 持仓上限校验
+    # 实盘：余额 / 单笔风险预算 / 同币不叠仓 / 持仓上限校验
     bal = client.get_balance("USDT")
-    if bal is None or bal < margin * 1.2:
+    if bal is None:
+        rec.update(decision="skipped", reason="balance_unknown")
+        return rec
+    capped, why = cap_notional_by_risk(notional, bal, sl_eff or 0.10)
+    if why:
+        rec.update(decision="skipped", reason=why)
+        return rec
+    if capped < notional:
+        print(f"  [risk] {sig['symbol']} 名义 {notional:.1f}U → {capped:.1f}U"
+              f"（权益 {bal:.2f}U × {RISK_PER_TRADE_PCT:.0f}% / SL {(sl_eff or 0.10):.0%}）")
+        rec["risk_cap"] = {"bal": round(bal, 2), "sl_pct": round((sl_eff or 0.10) * 100, 1),
+                           "base_notional": notional, "cap_notional": capped}
+        notional, margin = capped, capped / lev
+        rec.update(notional=notional, margin=margin)
+    if bal < margin * 1.2:
         rec.update(decision="skipped", reason=f"balance_low {bal}")
         return rec
     held = account_positions(client)
@@ -918,6 +1016,19 @@ def place_order(client, settings, sig: dict, live: bool) -> dict:
             rec.update(decision="skipped", reason="no_pre_pool_progressive")
             print(f"  [gate] {sig['symbol']} 无前置渐进形态拦截: "
                   f"bars={pre_info.get('bars')}")
+            return rec
+    # A 档追高/低流动性/拥挤闸门（2026-12-19）：chg1h≥30% 或 vol24<1亿 或
+    # funding≥0.001 任一命中 → 跳过（三者 OR 合并后 A 档放行 62.6%，两段 OOS 一致改善）。
+    if sig.get("signal_type") == "SHORT_LONG":
+        ac_ok, ac_info = a_chase_gate(sig)
+        rec["a_chase"] = ac_info  # 审计快照：hits/chg1h/vol24/funding 随 params JSONB 落库
+        if not ac_ok:
+            ac_hits = ",".join(ac_info.get("hits") or [])
+            rec.update(decision="skipped", reason=f"a_chase {ac_hits}")
+            print(f"  [gate] {sig['symbol']} A 档追高/流动性/拥挤拦截: hits={ac_hits} "
+                  f"chg1h={ac_info.get('chg1h_pct')} "
+                  f"vol24={ac_info.get('vol_24h_usd')} "
+                  f"funding={ac_info.get('funding_rate')}")
             return rec
     # 90d 结构位闸门（2026-11-12）：B 档仅保留「收盘价突破近 90 天最高价」的信号；
     # 未破组（PF 0.79）与上市不足 90 天的新股（PF 0.67）一律停开（fail-closed）。
@@ -2396,9 +2507,16 @@ def main() -> int:
                             if rec.get("dd_24h") is not None:
                                 # 位置特征快照（距 24h 阶段高点回撤 %）：与拦截原因一起留痕
                                 _audit_patch["dd_24h"] = rec["dd_24h"]
+                            if rec.get("risk_cap") is not None:
+                                # 单笔风险预算快照（权益/止损/原名义/收缩后名义）：复盘容量约束
+                                _audit_patch["risk_cap"] = rec["risk_cap"]
                             if rec.get("pre_pool") is not None:
                                 # 前置渐进形态快照（hits/last_hit_h/gate）：事后归因「为何拦/为何放」
                                 _audit_patch["pre_pool"] = rec["pre_pool"]
+                            if rec.get("a_chase") is not None:
+                                # A 档追高/流动性/拥挤快照（hits/chg1h/vol24/funding）：
+                                # 全量留痕，便于复盘拦截与放行的真实表现
+                                _audit_patch["a_chase"] = rec["a_chase"]
                             if rec.get("b_struct") is not None:
                                 # B 档 90d 结构位快照（break_90d/high_90d/d90/bars）：
                                 # 全量留痕，便于复盘与同步监控 120d 口径的实盘表现

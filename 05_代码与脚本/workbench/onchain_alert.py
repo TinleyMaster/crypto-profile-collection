@@ -22,7 +22,7 @@ from __future__ import annotations
 import os
 import threading
 import time as _time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from functools import wraps
 from urllib.parse import urlencode
 from flask import Blueprint, render_template, jsonify, request
@@ -886,6 +886,78 @@ def onchain_alert_ranking():
         return jsonify({"ok": False, "error": str(e)}), 500
 
 
+def _fetch_price_series(cur, asset_id: int, chart: list[dict], span: int) -> tuple[list[float | None], str]:
+    """为图表时间桶补一条 as-of 价格序列（与 chart 等长，缺价处为 None）。
+
+    数据源优先级：
+      1) src_cmc.cmc_asset_quote_snapshot（约 8h 一次，走 (cmc_id, quote_time) 主键）
+         asset_id → cmc_id 经 core.asset_source_map(source_code='cmc', is_primary)。
+      2) biz.asset_market_daily 日线价兜底（覆盖更全但只有日粒度）。
+
+    as-of 语义：每个桶取其起点时刻「之前最近一条」快照价；更早无价时取之后最近一条
+    （保证长窗头部也有线）。这样价格曲线与资金柱在图上是同一时间轴，便于对照。
+    返回 (prices, source_label)；source_label 供前端图例标注数据粒度。
+    """
+    if not chart:
+        return [], "none"
+
+    bucket_times = [datetime.fromisoformat(b["bucket"].replace("Z", "+00:00")) for b in chart]
+    t_lo = bucket_times[0] - timedelta(days=2)   # 多取 2 天，供头部桶 as-of 回看
+    t_hi = bucket_times[-1] + timedelta(seconds=span)
+
+    points: list[tuple[datetime, float]] = []
+    source = "none"
+
+    # ① CMC 快照（细粒度优先）
+    cur.execute("""
+        SELECT q.quote_time AS t, q.price_usd AS p
+        FROM src_cmc.cmc_asset_quote_snapshot q
+        JOIN core.asset_source_map m
+          ON m.source_code = 'cmc' AND m.is_primary
+         AND m.source_asset_key = q.cmc_id::text
+        WHERE m.asset_id = %s
+          AND q.quote_time BETWEEN %s AND %s
+          AND q.price_usd IS NOT NULL AND q.price_usd > 0
+          AND COALESCE(q.is_anomaly, FALSE) = FALSE
+        ORDER BY q.quote_time
+    """, (asset_id, t_lo, t_hi))
+    rows = cur.fetchall()
+    if rows:
+        points = [(r["t"], float(r["p"])) for r in rows]
+        source = "cmc_quote"
+
+    # ② 日线兜底（快照缺失或过稀，< 桶数 1/3 时用日线覆盖更稳）
+    if len(points) < max(2, len(chart) // 3):
+        cur.execute("""
+            SELECT market_date AS d, price_usd AS p
+            FROM biz.asset_market_daily
+            WHERE asset_id = %s AND market_date BETWEEN %s AND %s
+              AND price_usd IS NOT NULL AND price_usd > 0
+              AND COALESCE(is_anomaly, FALSE) = FALSE
+            ORDER BY market_date
+        """, (asset_id, t_lo.date(), t_hi.date()))
+        daily = []
+        for r in cur.fetchall():
+            d = datetime(r["d"].year, r["d"].month, r["d"].day, tzinfo=timezone.utc)
+            daily.append((d, float(r["p"])))
+        # 日线与快照合并：同日以快照为准，日线只补空缺时间点
+        if len(daily) > len(points):
+            points, source = daily, "market_daily"
+
+    if not points:
+        return [None] * len(chart), "none"
+
+    import bisect
+    ts = [p[0] for p in points]
+    prices: list[float | None] = []
+    for bt in bucket_times:
+        i = bisect.bisect_right(ts, bt) - 1   # 最近一条 <= 桶起点
+        if i < 0:
+            i = 0                              # 头部无更早价：取之后最近一条
+        prices.append(round(points[i][1], 8))
+    return prices, source
+
+
 @onchain_alert_bp.route("/api/onchain-alert/token")
 @_cached_response
 def onchain_alert_token():
@@ -950,6 +1022,11 @@ def onchain_alert_token():
                         "outflow_usd": float(rec["outflow_usd"]) if rec else 0.0,
                     })
 
+                # ── 价格曲线（as-of 对齐到同一时间轴，供图上对照）──
+                prices, price_source = _fetch_price_series(cur, asset_id, chart, span)
+                for i, p in enumerate(prices):
+                    chart[i]["price_usd"] = p
+
                 # ── 流水明细（history）──
                 cur.execute(f"""
                     {cte}
@@ -1012,6 +1089,7 @@ def onchain_alert_token():
             "hours": hours,
             "bucket_span_sec": span,
             "bucket_label": _bucket_label(span),
+            "price_source": price_source,
             "totals": {
                 "inflow_usd": totals_in,
                 "outflow_usd": totals_out,

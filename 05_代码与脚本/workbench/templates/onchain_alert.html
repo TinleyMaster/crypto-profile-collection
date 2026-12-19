@@ -18,6 +18,7 @@
       --inflow: #10b981;
       --outflow: #ef4444;
       --danger: #ff5b6e;
+      --price: #fbbf24; /* 价格曲线：金色，与流入绿/流出红/净流蓝区分 */
     }
 
     * {
@@ -447,6 +448,57 @@
     .net-dot.neg {
       background: var(--outflow);
       box-shadow: 0 0 0 1px rgba(239, 68, 68, .5);
+    }
+
+    /* 价格曲线：金色，独立归一化到plot高度（与资金量纲解耦），叠加在柱图+净流线上 */
+    .price-svg {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      overflow: visible;
+      pointer-events: none;
+      z-index: 4;
+    }
+
+    .price-svg polyline {
+      fill: none;
+      stroke: var(--price);
+      stroke-width: 2;
+      stroke-dasharray: 5 3;
+      vector-effect: non-scaling-stroke;
+      stroke-linejoin: round;
+      stroke-linecap: round;
+      filter: drop-shadow(0 0 2px rgba(0, 0, 0, .9));
+    }
+
+    .price-dot {
+      position: absolute;
+      width: 6px;
+      height: 6px;
+      margin: -3px 0 0 -3px;
+      border-radius: 50%;
+      background: var(--price);
+      border: 1px solid var(--bg);
+      z-index: 5;
+      pointer-events: auto;
+      cursor: help;
+    }
+
+    .price-axis {
+      position: absolute;
+      right: 2px;
+      top: 2px;
+      bottom: 2px;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      color: var(--price);
+      font-size: 10px;
+      opacity: .85;
+      pointer-events: none;
+      z-index: 6;
+      text-shadow: 0 0 3px var(--bg);
     }
 
     .legend {
@@ -956,6 +1008,15 @@
       if (a >= 1e3) return sign + "$" + (a / 1e3).toFixed(1) + "K";
       return sign + "$" + a.toFixed(0);
     }
+    // 价格：按量级选精度，极小价用有效数字，避免 $0.00 看不出波动
+    function fmtPrice (v) {
+      if (v == null || !isFinite(v)) return "—";
+      const a = Math.abs(v);
+      if (a >= 1000) return "$" + v.toFixed(0);
+      if (a >= 1) return "$" + v.toFixed(3);
+      if (a >= 0.01) return "$" + v.toFixed(5);
+      return "$" + v.toPrecision(4);
+    }
     // 数量保留 4 位有效数字，避免 18 位小数刷屏
     function fmtQty (v) {
       if (v == null) return "—";
@@ -1392,12 +1453,37 @@
           .map(i => `<span>${fmtTime(j.chart[i].bucket)}</span>`).join("") : "";
         const latestNet = n ? nets[n - 1] : 0;
         const netLabel = (j.bucket_span_sec || 0) >= 86400 ? "当日净流" : "最新桶净流";
+        // 价格曲线：独立归一化到 plot 高度（5%~95%），与资金量纲解耦；缺价桶跳过形成断点
+        const prices = j.chart.map(h => h.price_usd);
+        const pValid = prices.filter(p => p != null && isFinite(p));
+        let priceSvg = "", priceDots = "", priceAxis = "", priceLegend = "", priceSum = "";
+        if (pValid.length) {
+          const pMin = Math.min(...pValid), pMax = Math.max(...pValid);
+          const pRange = (pMax - pMin) || 1;
+          const py = p => 950 - ((p - pMin) / pRange) * 900;   // 5%~95% 高度
+          const segs = [];  // 缺价处断开，避免跨越空洞连错线
+          let cur = [];
+          prices.forEach((p, i) => {
+            if (p == null || !isFinite(p)) { if (cur.length) segs.push(cur); cur = []; }
+            else cur.push(`${((i + 0.5) / n * 1000).toFixed(2)},${py(p).toFixed(2)}`);
+          });
+          if (cur.length) segs.push(cur);
+          priceSvg = `<svg class="price-svg" viewBox="0 0 1000 1000" preserveAspectRatio="none">${segs.map(s => `<polyline points="${s.join(" ")}"/>`).join("")}</svg>`;
+          priceDots = prices.map((p, i) => (p == null || !isFinite(p)) ? "" :
+            `<i class="price-dot" style="left:${((i + 0.5) / n * 100).toFixed(3)}%;top:${(py(p) / 10).toFixed(3)}%" title="${esc(fmtTime(j.chart[i].bucket))}  价格 ${fmtPrice(p)}"></i>`).join("");
+          const pixel = v => v >= 1000 ? "$" + v.toFixed(0) : v >= 1 ? "$" + v.toFixed(2) : "$" + v.toPrecision(3);
+          priceAxis = `<div class="price-axis"><span>${pixel(pMax)}</span><span>${pixel(pMin)}</span></div>`;
+          const srcTxt = j.price_source === "cmc_quote" ? "CMC快照" : j.price_source === "market_daily" ? "日线" : "行情";
+          priceLegend = `<span><i style="background:var(--price);border-radius:50%"></i>价格曲线 <span class="muted">(${esc(srcTxt)}·右轴)</span></span>`;
+          priceSum = `<span>价格区间<b style="color:var(--price)">${pixel(pMin)} ~ ${pixel(pMax)}</b></span>`;
+        }
         chartBox.innerHTML = `<div class="chart">
-      <div class="plot">${cols}${n ? `<svg class="net-svg" viewBox="0 0 1000 1000" preserveAspectRatio="none"><polyline points="${netPts}"/></svg>${netDots}` : ""}</div>
+      <div class="plot">${cols}${n ? `<svg class="net-svg" viewBox="0 0 1000 1000" preserveAspectRatio="none"><polyline points="${netPts}"/></svg>${netDots}` : ""}${priceSvg}${priceDots}${priceAxis}</div>
       <div class="legend">
         <span><i style="background:var(--inflow)"></i>流入（转入交易所）</span>
         <span><i style="background:var(--outflow)"></i>流出（提币离场）</span>
         <span><i style="background:var(--accent);border-radius:50%"></i>净流折线（流入−流出）</span>
+        ${priceLegend}
       </div>
       <div class="axis">${ticks}</div>
       <div class="chart-sum">
@@ -1405,6 +1491,7 @@
         <span>流出总额<b class="neg">${fmtUsd(j.totals.outflow_usd)}</b></span>
         <span>净流入<b class="${cls(j.totals.netflow_usd)}">${fmtUsd(j.totals.netflow_usd)}</b></span>
         <span>${netLabel}<b class="${cls(latestNet)}">${fmtUsd(latestNet)}</b></span>
+        ${priceSum}
       </div>
     </div>`;
 

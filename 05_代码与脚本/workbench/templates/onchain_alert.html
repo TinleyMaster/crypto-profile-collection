@@ -114,6 +114,30 @@
       outline: none;
     }
 
+    .filters input[type="number"] {
+      background: var(--panel-2);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 5px 6px;
+      font-size: 12px;
+      width: 64px;
+      outline: none;
+    }
+
+    .filters input[type="number"]:focus {
+      border-color: var(--accent);
+    }
+
+    /* 榜单排序口径提示（按占市值/按占成交额的极端值风险说明） */
+    .rank-hint {
+      padding: 6px 14px;
+      font-size: 11px;
+      line-height: 1.5;
+      color: var(--muted);
+      border-bottom: 1px solid var(--border);
+    }
+
     .btn-refresh {
       background: var(--panel-2);
       color: var(--text);
@@ -132,6 +156,12 @@
       color: var(--muted);
       font-size: 11px;
       padding: 10px 20px 0;
+    }
+
+    .updated.notes {
+      padding-top: 4px;
+      line-height: 1.5;
+      opacity: .92;
     }
 
     /* 状态行：标签新鲜度 / 漏报量提示。链路事实是标签富化只能在本机跑
@@ -156,7 +186,7 @@
 
     .layout {
       display: grid;
-      grid-template-columns: minmax(380px, 480px) 1fr;
+      grid-template-columns: minmax(420px, 580px) 1fr;
       gap: 16px;
       padding: 12px 20px 40px;
       align-items: start;
@@ -330,19 +360,35 @@
     }
 
     #rank .c-rank {
-      width: 38px;
+      width: 34px;
     }
 
     #rank .c-amt {
-      width: 78px;
+      width: 74px;
+    }
+
+    #rank .c-ratio {
+      width: 58px;
     }
 
     #rank .c-qty {
-      width: 78px;
+      width: 66px;
     }
 
     #rank .c-cap {
-      width: 62px;
+      width: 58px;
+    }
+
+    .mini-select {
+      background: var(--panel-2);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 5px;
+      padding: 2px 5px;
+      font-size: 11px;
+      font-weight: 400;
+      outline: none;
+      margin-left: 8px;
     }
 
     /* 数量为次要信息（榜单排序键是金额），弱化展示 */
@@ -542,6 +588,49 @@
       margin-top: 2px;
     }
 
+    /* 滚动资金流：近 4h / 12h / 24h 净流入、最大单笔、脉冲计数 */
+    .roll-sum {
+      display: flex;
+      gap: 18px;
+      flex-wrap: wrap;
+      margin-top: 10px;
+      padding-top: 10px;
+      border-top: 1px dashed var(--border);
+      font-size: 11px;
+      color: var(--muted);
+    }
+
+    .roll-sum b {
+      font-size: 12px;
+    }
+
+    .roll-sum em {
+      font-style: normal;
+      opacity: .85;
+    }
+
+    /* 滚动资金流口径控制：脉冲阈值模式 + 是否剔除噪音 */
+    .chart-controls {
+      display: flex;
+      gap: 14px;
+      flex-wrap: wrap;
+      align-items: center;
+      margin-bottom: 10px;
+      font-size: 11px;
+      color: var(--muted);
+    }
+
+    .chart-controls label {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      cursor: pointer;
+    }
+
+    .chart-controls input[type="checkbox"] {
+      accent-color: var(--accent);
+    }
+
     .empty {
       padding: 30px;
       text-align: center;
@@ -583,6 +672,28 @@
     .badge.large {
       background: rgba(240, 180, 41, .15);
       color: #f0b429;
+    }
+
+    .badge.low-liq {
+      background: rgba(240, 180, 41, .12);
+      color: #f0b429;
+      font-size: 9px;
+      padding: 0 4px;
+      border-radius: 3px;
+      font-weight: 600;
+      vertical-align: middle;
+      cursor: help;
+    }
+
+    .badge.no-mkt {
+      background: rgba(138, 151, 171, .18);
+      color: var(--muted);
+      font-size: 9px;
+      padding: 0 4px;
+      border-radius: 3px;
+      font-weight: 600;
+      vertical-align: middle;
+      cursor: help;
     }
 
     /* 盘面信号徽标 */
@@ -739,6 +850,74 @@
     /* 大额流水行 */
     #hist tbody tr.large-row td {
       background: rgba(240, 180, 41, .05);
+    }
+
+    /* 噪音行（做市商/跨桥/MEV/中继）：灰色淡化，可一键隐藏 */
+    #hist tbody tr.noise-row td {
+      opacity: .42;
+    }
+
+    #hist tbody tr.noise-row.large-row td {
+      opacity: .55;
+    }
+
+    #hist tbody.hide-noise tr.noise-row {
+      display: none;
+    }
+
+    .hist-bar {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+      padding: 8px 14px;
+      font-size: 11px;
+      color: var(--muted);
+      border-bottom: 1px solid var(--border);
+    }
+
+    /* 地址角色标签（流水明细 From/To 旁） */
+    .role-tag {
+      display: inline-block;
+      padding: 0 5px;
+      margin-left: 4px;
+      border-radius: 3px;
+      font-size: 10px;
+      font-weight: 600;
+      vertical-align: middle;
+      white-space: nowrap;
+      background: rgba(79, 140, 255, .13);
+      color: var(--accent);
+    }
+
+    .role-tag.mm {
+      background: rgba(240, 180, 41, .14);
+      color: #f0b429;
+    }
+
+    .role-tag.mev {
+      background: rgba(239, 68, 68, .14);
+      color: var(--outflow);
+    }
+
+    .role-tag.bridge,
+    .role-tag.relay {
+      background: rgba(167, 139, 250, .15);
+      color: #b39ddb;
+    }
+
+    .role-tag.dex {
+      background: rgba(16, 185, 129, .13);
+      color: var(--inflow);
+    }
+
+    .role-tag.token {
+      background: rgba(147, 164, 189, .14);
+      color: #93a4bd;
+    }
+
+    .ratio-cell {
+      font-size: 11px;
     }
 
     .toggle {
@@ -942,6 +1121,18 @@
       <select id="f-exchange">
         <option value="">全部交易所</option>
       </select>
+      <label class="toggle" title="仅保留市值 ≥ 该值的标的（单位：百万美元，留空/0 = 不过滤）">
+        市值≥<input type="number" id="f-minmcap" min="0" step="0.5" placeholder="如 1" />M$
+      </label>
+      <label class="toggle" title="仅保留 24h 成交额 ≥ 该值的标的（单位：百万美元，留空/0 = 不过滤）">
+        成交额≥<input type="number" id="f-minvol" min="0" step="0.5" placeholder="如 0.5" />M$
+      </label>
+      <label class="toggle" title="低流动性标的（24h 成交额 < $500K 或 |资金流/成交额| > 500%）沉底，不占据排序头部；仍可滚动查看">
+        <input type="checkbox" id="f-sinkliq" /> 低流动沉底
+      </label>
+      <label class="toggle" title="剔除行情数据缺失（市值或 24h 成交额为空）的标的，与 low-liq 区分">
+        <input type="checkbox" id="f-nomkt" /> 排除行情缺失
+      </label>
       <label class="toggle" title="剔除 USDT/USDC 等稳定币及封装代币，聚焦交易型代币异动">
         <input type="checkbox" id="f-stable" checked /> 排除稳定币
       </label>
@@ -950,13 +1141,20 @@
   </header>
 
   <div class="updated" id="updated"></div>
+  <div class="updated notes" id="notes">口径：流入 = 转入交易所（充值），流出 = 从交易所转出（提币）；同一交易所家族内部互转已剔除。流水噪音按类型打标并淡化显示（可一键隐藏）：做市商 / 跨桥 / MEV / 中继（地址标签库高/中置信度）、内部调拨（交易所跨家族互转）。排序：占市值 = 资金流 ÷ 市值，占额 = 资金流 ÷ 24h 成交额；低成交额标的的占额指标容易失真（已打 low-liq 标签，可勾选「低流动沉底」或用市值/成交额下限过滤）；按占市值排序容易出现极小市值标的极端值。市值或 24h 成交额缺失的标的打 no-mkt 标签（与 low-liq 区分），可勾选「排除行情缺失」剔除；详情页价格线优先 CMC 快照、日线兜底，仅作图上对照，不参与榜单标准化指标计算。详情页滚动资金流（4h/12h/24h）为相对当前时刻的滑动窗口（与图表对齐桶口径略有差异），可切换脉冲口径（固定金额 / 相对市值 0.5%，缺市值回退固定金额），并可勾选「剔除噪音」查看非噪音净流（做市商/MEV/中继/跨桥/内部调拨）。资金流仅是异动提示，不代表后续涨跌方向。</div>
 
   <div class="layout">
     <!-- 左：代币净流榜单 -->
     <div class="panel">
       <h2>代币榜单 <span class="muted" id="rank-view-label"></span>
         <span class="right-slot" id="rank-count"></span>
+        <select id="f-sort" class="mini-select" title="按占市值排序容易出现极小市值标的极端值；按占成交额排序时低成交额标的容易失真。可配合市值/成交额下限或低流动沉底使用">
+          <option value="amount">按金额</option>
+          <option value="mcap">按占市值</option>
+          <option value="vol">按占成交额</option>
+        </select>
       </h2>
+      <div class="rank-hint" id="rank-hint"></div>
       <div id="rank">
         <div class="empty">加载中…</div>
       </div>
@@ -966,6 +1164,18 @@
     <div class="right">
       <div class="panel">
         <h2 id="chart-title">流入/流出统计 <span class="muted" id="chart-sub"></span></h2>
+        <div class="chart-controls">
+          <label title="脉冲定义：固定金额=单笔 ≥ 固定美元阈值（默认 $1M）；相对市值=单笔 ≥ 24h 市值 × 0.5%，大币更严、小币更宽，缺市值时回退固定金额">
+            脉冲口径
+            <select id="roll-pulse-mode" class="mini-select">
+              <option value="fixed">固定金额</option>
+              <option value="mcap">相对市值</option>
+            </select>
+          </label>
+          <label title="开启后滚动资金流展示剔除噪音（做市商/MEV/中继/跨桥/内部调拨）后的净流入，用于观察真实资金趋势；脉冲数同步按非噪音流水统计">
+            <input type="checkbox" id="roll-strip-noise" /> 剔除噪音
+          </label>
+        </div>
         <div id="chart">
           <div class="empty">请选择左侧代币</div>
         </div>
@@ -996,6 +1206,7 @@
     let timer = null;
     let selectedAssetId = null;   // 切换视图/窗口时尽量保留已选代币
     let selectedSymbol = "";
+    let hideNoise = false;        // 流水明细是否隐藏做市商/跨桥/MEV 噪音行（跨刷新保留）
     let labelFreshness = null;    // 页面级：标签库新鲜度（来自 /meta）
     let lastUnlabeled = null;     // 窗口级：未打标漏报量（来自 /ranking）
 
@@ -1056,6 +1267,15 @@
       if (v == null) return "—";
       const s = v > 0 ? "+" : "";
       return s + v.toFixed(2) + "%";
+    }
+    // 标准化冲击指标：资金流 / 市值（或 24h 成交额），后端返回小数比率
+    function fmtRatio (v) {
+      if (v == null || !isFinite(v)) return "—";
+      const p = v * 100;
+      const a = Math.abs(p);
+      if (a >= 100) return (p > 0 ? "+" : "") + p.toFixed(0) + "%";
+      if (a >= 10) return (p > 0 ? "+" : "") + p.toFixed(1) + "%";
+      return (p > 0 ? "+" : "") + p.toFixed(2) + "%";
     }
     function fmtCap (v) {
       if (v == null) return "—";
@@ -1148,12 +1368,22 @@
     }
 
     function getFilters () {
+      // 门槛输入单位是百万美元，后端按美元比较；空/非法/<=0 传空串=不过滤
+      const mToUsd = sel => {
+        const v = parseFloat($(sel).value);
+        return (isFinite(v) && v > 0) ? String(Math.round(v * 1e6)) : "";
+      };
       return {
         hours: $("#f-hours").value,
         chain: $("#f-chain").value,
         exchange: $("#f-exchange").value,
         view: $("#f-view .active").dataset.v,
         exclude_stable: $("#f-stable").checked ? "1" : "0",
+        sort: $("#f-sort").value,
+        min_mcap: mToUsd("#f-minmcap"),
+        min_vol: mToUsd("#f-minvol"),
+        sink_low_liq: $("#f-sinkliq").checked ? "1" : "0",
+        exclude_no_mkt: $("#f-nomkt").checked ? "1" : "0",
         limit: 50,
       };
     }
@@ -1184,8 +1414,20 @@
         if (!j.ok) { box.innerHTML = '<div class="err">接口错误：' + esc(j.error) + '</div>'; return null; }
         lastUnlabeled = j.unlabeled || null;
 
-        $("#rank-view-label").textContent = "· " + j.view_label + " · " + windowText(j.hours);
+        const sortTxt = { amount: "按金额", mcap: "按占市值", vol: "按占成交额" }[j.sort] || "按金额";
+        $("#rank-view-label").textContent = "· " + j.view_label + " · " + windowText(j.hours) + " · " + sortTxt;
         $("#rank-count").textContent = "共 " + j.ranking.length + " 个代币";
+        const hintTxt = {
+          amount: "按金额排序：先截断再补行情，用于性能基线；如需按市值/成交额下限过滤，会自动对全量候选补行情后再筛选。",
+          mcap: "按占市值（资金流 ÷ 市值）排序：极小市值标的容易出现极端百分比，建议设置市值下限或勾选「低流动沉底」。",
+          vol: "按占成交额（资金流 ÷ 24h 成交额）排序：低成交额标的比率容易失真，已用 low-liq 标签提示，可勾选「低流动沉底」。",
+        }[j.sort] || "";
+        const hintParts = [hintTxt];
+        if (j.filters && j.filters.min_mcap) hintParts.push(`市值 ≥ ${fmtCap(j.filters.min_mcap)}`);
+        if (j.filters && j.filters.min_vol) hintParts.push(`成交额 ≥ ${fmtUsd(j.filters.min_vol)}`);
+        if (j.filters && j.filters.sink_low_liq) hintParts.push("低流动已沉底");
+        if (j.filters && j.filters.exclude_no_mkt) hintParts.push("已排除行情缺失");
+        $("#rank-hint").textContent = hintParts.filter(Boolean).join(" · ");
 
         if (!j.ranking.length) {
           box.innerHTML = '<div class="empty">当前窗口无交易所流向数据</div>';
@@ -1216,22 +1458,30 @@
           const chgTip = t.change_24h == null
             ? "24h 涨跌幅：行情源未提供（代币化股票/稀疏成交标的常见），非页面漏显"
             : "24h 涨跌幅（行情源）";
+          const lowLiqTip = `低流动性（24h 成交额 ${t.volume_24h == null ? "缺失" : fmtUsd(t.volume_24h)}，占额 ${fmtRatio(t.vol_ratio)}）：`
+            + "24h 成交额 < $500K 或 |资金流/成交额| > 500% 时该比率参考性差";
+          const lowLiq = t.low_liq ? ` <span class="badge low-liq" title="${esc(lowLiqTip)}">low-liq</span>` : "";
+          const noMkt = t.no_market_data
+            ? ` <span class="badge no-mkt" title="行情数据缺失：市值或 24h 成交额为空，占市值/占成交额比率无法计算或不可靠，可勾选「排除行情缺失」">no-mkt</span>`
+            : "";
           return `<tr${active} data-id="${t.asset_id}" data-sym="${esc(t.symbol)}">
         <td class="rankno">${t.rank}</td>
         <td><div class="token">
           <span class="coin" style="background:${coinBg(t.symbol)}">${esc((t.symbol || "?").slice(0, 1))}</span>
           <div style="min-width:0">
-            <div class="sym">${esc(t.symbol)} ${sigBadges(t.signals)}</div>
+            <div class="sym">${esc(t.symbol)}${lowLiq}${noMkt} ${sigBadges(t.signals)}</div>
             <div class="nm-line"><span class="chg ${chgCls}" title="${chgTip}">${chgTxt}</span><span class="nm" title="${esc(t.name || "")}">${esc(t.name || "")}</span></div>
           </div>
         </div></td>
         <td class="num ${cls(t.value_usd)}">${fmtUsd(t.value_usd)}</td>
+        <td class="num ratio-cell c-ratio ${cls(t.mcap_ratio)}" title="资金流 / 市值 = ${fmtRatio(t.mcap_ratio)}（市值 ${fmtCap(t.market_cap)}）">${fmtRatio(t.mcap_ratio)}</td>
+        <td class="num ratio-cell c-ratio ${cls(t.vol_ratio)}" title="资金流 / 24h 成交额 = ${fmtRatio(t.vol_ratio)}（成交额 ${fmtUsd(t.volume_24h)}）">${fmtRatio(t.vol_ratio)}</td>
         <td class="num qty-cell">${fmtQty(t.quantity)}</td>
         <td class="num qty-cell" title="市值 ${fmtCap(t.market_cap)}">${fmtCap(t.market_cap)}</td>
       </tr>`;
         }).join("");
         box.innerHTML = `${stableHtml}<table><thead><tr>
-      <th class="c-rank">排名</th><th>代币</th><th class="c-amt" style="text-align:right">金额</th><th class="c-qty" style="text-align:right">数量</th><th style="text-align:right">市值</th>
+      <th class="c-rank">排名</th><th>代币</th><th class="c-amt" style="text-align:right">金额</th><th class="c-ratio" style="text-align:right" title="资金流 / 市值：跨币种可比的冲击强度">占市值</th><th class="c-ratio" style="text-align:right" title="资金流 / 24h 成交额：流动性校准后的冲击强度">占额</th><th class="c-qty" style="text-align:right">数量</th><th style="text-align:right">市值</th>
     </tr></thead><tbody id="rank-body">${rows}</tbody></table>`;
 
         box.querySelectorAll("#rank-body tr").forEach(tr => {
@@ -1402,7 +1652,8 @@
       if (!selectedAssetId) return;
       const reqId = expectId != null ? expectId : selectedAssetId;
       const f = getFilters();
-      const qs = new URLSearchParams({ ...f, asset_id: selectedAssetId, limit: 200 }).toString();
+      const qs = new URLSearchParams({ ...f, asset_id: selectedAssetId, limit: 200,
+        pulse_mode: $("#roll-pulse-mode").value }).toString();
       const chartBox = $("#chart");
       const histBox = $("#hist");
       chartBox.classList.add("loading");
@@ -1477,6 +1728,30 @@
           priceLegend = `<span><i style="background:var(--price);border-radius:50%"></i>价格曲线 <span class="muted">(${esc(srcTxt)}·右轴)</span></span>`;
           priceSum = `<span>价格区间<b style="color:var(--price)">${pixel(pMin)} ~ ${pixel(pMax)}</b></span>`;
         }
+        const stripNoise = $("#roll-strip-noise").checked;
+        const pmode = j.rolling_pulse_mode || "fixed";
+        const pulseTxt = pmode === "mcap"
+          ? `市值 × ${((j.rolling_pulse_mcap_ratio || 0) * 100).toFixed(2)}%`
+          : `固定 ${fmtUsd(j.rolling_pulse_usd)}`;
+        const fbTxt = j.rolling_pulse_fallback ? "（该币缺市值，已回退固定金额）" : "";
+        const rollTip = `滚动窗口相对当前时刻；净流入 = 流入 − 流出；脉冲 = 单笔 ≥ ${pulseTxt}${fbTxt} 的流水；`
+          + (stripNoise
+            ? "当前展示剔除噪音（做市商/MEV/中继/跨桥/内部调拨）后的非噪音净流，括号内注明噪音笔数 / 总笔数"
+            : "当前含噪音流水，可勾选「剔除噪音」查看非噪音净流")
+          + "；清洗口径与图表一致（图表按对齐时间桶切分，头部桶可能略有差异）";
+        const rollHtml = (j.rolling || []).map(w => {
+          const d = stripNoise ? {
+            net: w.clean_netflow_usd, perH: w.clean_netflow_per_hour_usd,
+            cnt: w.clean_count, maxT: w.clean_max_transfer_usd, pulse: w.clean_pulse_count,
+          } : {
+            net: w.netflow_usd, perH: w.netflow_per_hour_usd,
+            cnt: w.count, maxT: w.max_transfer_usd, pulse: w.pulse_count,
+          };
+          const extra = stripNoise ? ` · 噪音 ${w.noise_count}/${w.count}笔` : "";
+          return `<span title="${esc(rollTip)}">近${w.hours}h ${stripNoise ? "非噪音净流 " : "净流入 "}`
+            + `<b class="${cls(d.net)}">${fmtUsd(d.net)}</b> `
+            + `<em>(${fmtUsd(d.perH)}/h · ${d.cnt}笔 · 最大单笔 ${d.maxT == null ? "—" : fmtUsd(d.maxT)} · 脉冲 ${d.pulse}${extra})</em></span>`;
+        }).join("");
         chartBox.innerHTML = `<div class="chart">
       <div class="plot">${cols}${n ? `<svg class="net-svg" viewBox="0 0 1000 1000" preserveAspectRatio="none"><polyline points="${netPts}"/></svg>${netDots}` : ""}${priceSvg}${priceDots}${priceAxis}</div>
       <div class="legend">
@@ -1493,12 +1768,34 @@
         <span>${netLabel}<b class="${cls(latestNet)}">${fmtUsd(latestNet)}</b></span>
         ${priceSum}
       </div>
+      ${rollHtml ? `<div class="roll-sum"><span>滚动资金流${stripNoise ? "（已剔除噪音）" : ""}</span>${rollHtml}</div>` : ""}
     </div>`;
 
-        // 流水明细
+        // 流水明细（含地址角色标签；做市商/跨桥/MEV/中继噪音行淡化并可一键隐藏）
         if (!j.history.length) {
           histBox.innerHTML = '<div class="empty">当前窗口无交易所流向流水</div>';
         } else {
+          const noiseCnt = j.history.filter(t => t.is_noise).length;
+          const NOISE_TXT = {
+            internal_transfer: "内部调拨", market_maker: "做市商", mev: "MEV",
+            relay: "中继", bridge: "跨桥",
+          };
+          const noiseBreak = {};
+          j.history.forEach(t => {
+            if (t.is_noise) {
+              const k = t.noise_type || "other";
+              noiseBreak[k] = (noiseBreak[k] || 0) + 1;
+            }
+          });
+          const noiseBreakTxt = Object.keys(noiseBreak)
+            .map(k => `${NOISE_TXT[k] || k} ${noiseBreak[k]}`).join(" / ");
+          const ROLE_CLASS = {
+            market_maker: "mm", mev_bot: "mev", bridge: "bridge",
+            relay_solver: "relay", dex: "dex", token: "token",
+          };
+          const roleTag = role => role
+            ? `<span class="role-tag ${ROLE_CLASS[role.type] || ""}" title="${esc(role.name || role.label)}">${esc(role.label)}</span>`
+            : "";
           const hr = j.history.map(t => {
             const dirTxt = t.direction === "inflow" ? "流入" : t.direction === "outflow" ? "流出" : "内部";
             const frm = t.from_is_exchange ? `<span class="exch-name">${esc(t.from)}</span>` : `<span class="mono">${esc(t.from)}</span>`;
@@ -1507,19 +1804,35 @@
               ? `<a href="${esc(t.explorer_url)}" target="_blank" class="mono" title="${esc(t.tx_hash)}">${esc((t.tx_hash || "").slice(0, 10))}…</a>`
               : "";
             const large = t.is_large ? ' <span class="badge large" title="单笔 ≥ $5M 大额异动">大额</span>' : "";
-            return `<tr class="${t.is_large ? "large-row" : ""}">
+            const rowCls = [t.is_large ? "large-row" : "", t.is_noise ? "noise-row" : ""].join(" ").trim();
+            const noiseTitle = t.is_noise
+              ? ` title="噪音（${esc(t.noise_label || NOISE_TXT[t.noise_type] || "做市商/跨桥/MEV/中继")}）：不计为交易方向信号"`
+              : "";
+            return `<tr class="${rowCls}"${noiseTitle}>
           <td><b>${esc(t.symbol)}</b></td>
-          <td>${frm}</td>
-          <td>${to}</td>
+          <td>${frm}${roleTag(t.from_role)}</td>
+          <td>${to}${roleTag(t.to_role)}</td>
           <td class="num">${fmtUsd(t.value_usd)}</td>
           <td class="num qty-cell">${fmtQty(t.quantity)}</td>
           <td style="white-space:nowrap">${fmtTime(t.ts)}</td>
           <td><span class="badge ${t.direction}">${dirTxt}</span>${large} ${tx}</td>
         </tr>`;
           }).join("");
-          histBox.innerHTML = `<table><thead><tr>
+          histBox.innerHTML = `<div class="hist-bar">
+        <label class="toggle" title="按地址标签识别：做市商 / 跨桥 / MEV / 中继 的调拨及交易所跨家族互转，不计为交易方向信号">
+          <input type="checkbox" id="f-hide-noise" ${hideNoise ? "checked" : ""}/> 隐藏噪音（${noiseCnt} 条）
+        </label>
+        <span>噪音行已灰色淡化；${noiseBreakTxt ? "分类：" + esc(noiseBreakTxt) + "；" : ""}标签来自地址标签库高/中置信度记录</span>
+      </div><table><thead><tr>
         <th>代币</th><th>From</th><th>To</th><th style="text-align:right">金额</th><th style="text-align:right">数量</th><th>时间</th><th>方向 / 交易</th>
       </tr></thead><tbody>${hr}</tbody></table>`;
+          const tbody = histBox.querySelector("tbody");
+          tbody.classList.toggle("hide-noise", hideNoise);
+          const cb = histBox.querySelector("#f-hide-noise");
+          cb.onchange = () => {
+            hideNoise = cb.checked;
+            tbody.classList.toggle("hide-noise", hideNoise);
+          };
         }
       } catch (e) {
         chartBox.innerHTML = '<div class="err">请求失败：' + esc(e.message) + '</div>';
@@ -1575,6 +1888,13 @@
     $("#f-chain").onchange = load;
     $("#f-exchange").onchange = load;
     $("#f-stable").onchange = load;
+    $("#f-sort").onchange = load;
+    $("#f-minmcap").onchange = load;
+    $("#f-minvol").onchange = load;
+    $("#f-sinkliq").onchange = load;
+    $("#f-nomkt").onchange = load;
+    $("#roll-pulse-mode").onchange = () => { if (selectedAssetId) loadToken(); };
+    $("#roll-strip-noise").onchange = () => { if (selectedAssetId) loadToken(); };
     document.querySelectorAll("#f-view button").forEach(b => b.onclick = () => {
       document.querySelectorAll("#f-view button").forEach(x => x.classList.remove("active"));
       b.classList.add("active");

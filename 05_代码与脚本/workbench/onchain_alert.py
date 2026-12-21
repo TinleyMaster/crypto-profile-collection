@@ -19,6 +19,7 @@
 
 from __future__ import annotations
 
+import logging
 import os
 import threading
 import time as _time
@@ -44,6 +45,24 @@ except Exception:  # 兜底：直接走环境变量
 import psycopg.rows
 
 onchain_alert_bp = Blueprint("onchain_alert", __name__)
+
+logger = logging.getLogger(__name__)
+
+# ── 可调参数区（阈值可用环境变量覆盖，调参不用改业务逻辑）──
+# 低流动性：24h 成交额 < 阈值 或 |资金流/成交额| > 阈值，vol_ratio 参考性差
+LOW_LIQ_VOLUME_USD = float(os.environ.get("ONCHAIN_LOW_LIQ_VOLUME_USD", "500000"))
+LOW_LIQ_VOL_RATIO = float(os.environ.get("ONCHAIN_LOW_LIQ_VOL_RATIO", "5.0"))
+# 滚动聚合的「脉冲」定义：单笔流水 ≥ 该美元金额
+ROLLING_PULSE_USD = float(os.environ.get("ONCHAIN_ROLLING_PULSE_USD", "1000000"))
+# 滚动聚合窗口（小时）
+ROLLING_WINDOWS = (4, 12, 24)
+# 脉冲阈值模式：fixed=固定金额（默认）/ mcap=相对 24h 市值比例；缺市值时回退 fixed
+PULSE_MODES = ("fixed", "mcap")
+DEFAULT_PULSE_MODE = os.environ.get("ONCHAIN_ROLLING_PULSE_MODE", "fixed").strip().lower()
+if DEFAULT_PULSE_MODE not in PULSE_MODES:
+    DEFAULT_PULSE_MODE = "fixed"
+ROLLING_PULSE_MCAP_RATIO = float(
+    os.environ.get("ONCHAIN_ROLLING_PULSE_MCAP_RATIO", "0.005"))
 
 # ── 短 TTL 响应缓存 ────────────────────────────────────────────────────
 # 链上数据本身 5 分钟粒度，页面又 45s 自动刷新；长窗（30d/全历史）单次要
@@ -73,6 +92,8 @@ def _cached_response(fn):
         with _RESP_CACHE_LOCK:
             hit = _RESP_CACHE.get(key)
             if hit and now - hit[0] < ttl:
+                logger.info("onchain cache hit path=%s age=%.1fs ttl=%ss",
+                            request.path, now - hit[0], ttl)
                 return jsonify(hit[1])
         resp = fn(*args, **kwargs)
         try:
@@ -149,6 +170,47 @@ MAX_WINDOW_HOURS = max(h for h in WINDOW_HOURS if h > 0)
 SIGNAL_LOOKBACK_HOURS = 24
 # 链上大额单笔高亮阈值（美元）：超过则流水明细打「大额」徽标
 LARGE_TRANSFER_USD = 5_000_000
+
+# ── 流水明细地址角色标签 ──
+# 非交易所地址按 biz.onchain_address_label 的 label_type 归类（只读 high/medium）。
+_ROLE_LABELS = {
+    "dex": "DEX",
+    "market_maker": "做市商",
+    "bridge": "跨桥",
+    "mev_bot": "MEV",
+    "relay_solver": "中继",
+    "whale": "巨鲸",
+    "smart_money": "聪明钱",
+    "project_team": "项目方",
+    "token": "代币合约",
+    "burn": "销毁",
+    "other": "其他",
+}
+# 同一地址命中多类标签时的展示优先级（越靠前越优先）
+_ROLE_PRIORITY = [
+    "market_maker", "mev_bot", "bridge", "relay_solver", "dex",
+    "project_team", "smart_money", "whale", "token", "burn", "other",
+]
+_ROLE_ORDER = {t: i for i, t in enumerate(_ROLE_PRIORITY)}
+# 榜单排序口径：amount=金额降序（默认）/ mcap=资金流占市值 / vol=资金流占 24h 成交额
+RANK_SORTS = ("amount", "mcap", "vol")
+
+# 流水噪音枚举：角色噪音（做市商/MEV/中继/跨桥）优先，其次交易所跨家族互转=内部调拨
+_NOISE_ROLE_MAP = {
+    "market_maker": "market_maker",
+    "mev_bot": "mev",
+    "relay_solver": "relay",
+    "bridge": "bridge",
+}
+_NOISE_TYPE_LABELS = {
+    "internal_transfer": "内部调拨",
+    "market_maker": "做市商",
+    "mev": "MEV",
+    "relay": "中继",
+    "bridge": "跨桥",
+}
+# 角色噪音对应的 label_type 白名单（由 _NOISE_ROLE_MAP 派生，避免两处漏改）
+_NOISE_ROLE_LABEL_SQL = "(" + ", ".join(f"'{k}'" for k in _NOISE_ROLE_MAP) + ")"
 
 # 标签新鲜度阈值（小时）：本地热跑每 30min 一次，故 >2h 视为偏旧；>26h 表示漏掉
 # 一整轮每日全量（生产上真实发生过 11 天断供，见 scheduler.py 的 enrich_reminder 注释）。
@@ -350,6 +412,15 @@ def _parse_common_args():
         limit = 50
     limit = min(200, max(1, limit))
     return hours, view, chain, exchange, limit, exclude_stable
+
+
+def _parse_positive_float(raw) -> float | None:
+    """解析正数过滤参数；空串/非法/<=0 一律视为未设置。"""
+    try:
+        v = float(raw)
+    except (TypeError, ValueError):
+        return None
+    return v if v > 0 else None
 
 
 def _bucket_span(hours: int) -> int:
@@ -787,6 +858,76 @@ def _fetch_catalyst_direction(cur, asset_id: int, days: int = 7,
     }
 
 
+def _fetch_latest_market(cur, ids: list[int]) -> dict[int, dict]:
+    """批量取最近一天行情（change_24h / market_cap / volume_24h）。
+
+    必须走 biz.v_asset_market_daily_primary：同资产同日最多 3 个数据源行
+    （fix_050，价格差可达百倍），直读基表会行膨胀并让标准化分母抖动。
+    """
+    if not ids:
+        return {}
+    cur.execute("""
+        SELECT DISTINCT ON (asset_id)
+               asset_id, change_24h, market_cap, volume_24h, market_date
+        FROM biz.v_asset_market_daily_primary
+        WHERE asset_id = ANY(%s) AND market_date <= CURRENT_DATE
+        ORDER BY asset_id, market_date DESC
+    """, (list(ids),))
+    return {a["asset_id"]: a for a in cur.fetchall()}
+
+
+def _attach_market(rows: list[dict], mkt: dict[int, dict]) -> None:
+    """把行情与标准化冲击指标挂到榜单行上（mcap_ratio / vol_ratio）。"""
+    for x in rows:
+        m = mkt.get(x["asset_id"]) or {}
+        market_cap = float(m["market_cap"]) if m.get("market_cap") is not None else None
+        volume = float(m["volume_24h"]) if m.get("volume_24h") is not None else None
+        x["change_24h"] = (float(m["change_24h"])
+                           if m.get("change_24h") is not None else None)
+        x["market_cap"] = market_cap
+        x["volume_24h"] = volume
+        x["mcap_ratio"] = (x["value_usd"] / market_cap
+                           if market_cap and market_cap > 0 else None)
+        x["vol_ratio"] = (x["value_usd"] / volume
+                          if volume and volume > 0 else None)
+        # 低流动性：成交额过小或占额比率过大，vol_ratio 参考性差
+        x["low_liq"] = bool(
+            (volume is not None and volume < LOW_LIQ_VOLUME_USD)
+            or (x["vol_ratio"] is not None and abs(x["vol_ratio"]) > LOW_LIQ_VOL_RATIO)
+        )
+        # 行情数据缺失（市值或 24h 成交额为空）：与 low_liq 区分，避免在排序里「隐身」
+        x["no_market_data"] = market_cap is None or volume is None
+
+
+def _fetch_address_roles(cur, addrs: list[str]) -> dict[tuple[str, str], dict]:
+    """批量查非交易所地址角色标签，返回 {(address, chain): {type,label,name}}。"""
+    uniq = sorted({a for a in addrs if a})
+    if not uniq:
+        return {}
+    cur.execute("""
+        SELECT address, chain, label_type, label_name, display_name
+        FROM biz.onchain_address_label
+        WHERE address = ANY(%s)
+          AND label_type <> 'exchange'
+          AND confidence IN ('high', 'medium')
+    """, (uniq,))
+    best = {}
+    for r in cur.fetchall():
+        t = r["label_type"]
+        if t not in _ROLE_LABELS:
+            continue
+        key = (r["address"], (r["chain"] or "").lower())
+        pri = _ROLE_ORDER.get(t, 99)
+        prev = best.get(key)
+        if prev is None or pri < prev[0]:
+            best[key] = (pri, {
+                "type": t,
+                "label": _ROLE_LABELS[t],
+                "name": r["display_name"] or r["label_name"] or _ROLE_LABELS[t],
+            })
+    return {k: v[1] for k, v in best.items()}
+
+
 @onchain_alert_bp.route("/onchain-alert")
 def onchain_alert_page():
     return render_template("onchain_alert.html")
@@ -795,9 +936,17 @@ def onchain_alert_page():
 @onchain_alert_bp.route("/api/onchain-alert/ranking")
 @_cached_response
 def onchain_alert_ranking():
-    """代币级净流榜单：按当前视图的美元指标降序。"""
+    """代币级净流榜单：支持按金额 / 占市值 / 占 24h 成交额排序。"""
     try:
+        t_start = _time.monotonic()
         hours, view, chain, exchange, limit, exclude_stable = _parse_common_args()
+        sort = (request.args.get("sort") or "amount").strip().lower()
+        if sort not in RANK_SORTS:
+            sort = "amount"
+        min_mcap = _parse_positive_float(request.args.get("min_mcap"))
+        min_vol = _parse_positive_float(request.args.get("min_vol"))
+        sink_low_liq = request.args.get("sink_low_liq", "0") not in ("0", "false", "False", "")
+        exclude_no_mkt = request.args.get("exclude_no_mkt", "0") not in ("0", "false", "False", "")
 
         with _get_db() as conn:
             with conn.cursor(row_factory=psycopg.rows.dict_row) as cur:
@@ -806,7 +955,7 @@ def onchain_alert_ranking():
                 rows, unlabeled, stable_summary = _fetch_ranking_bundle(
                     cur, hours, chain, exchange, exclude_stable=exclude_stable)
 
-                # 按视图派生指标并排序（跨币种数量不可比 → 一律按美元指标排名）
+                # 按视图派生指标并排序
                 ranked = []
                 for r in rows:
                     inflow_usd = float(r["inflow_usd"] or 0)
@@ -825,10 +974,54 @@ def onchain_alert_ranking():
                         "count": int(r["cnt"] or 0),
                     })
                 ranked = [x for x in ranked if x["value_usd"] != 0]
-                ranked.sort(key=lambda x: x["value_usd"], reverse=True)
-                ranked = ranked[:limit]
 
-                # 补 symbol / name / 24h 涨跌幅 / 市值
+                # 默认按金额且无门槛过滤：先截断再补行情，避免为全量候选多查一次行情；
+                # 按标准化指标排序 / 有市值或成交额门槛 / 低流动沉底：必须先给全部候选
+                # 补行情分母，才能跨币种公平比较与过滤。
+                has_mkt_filter = min_mcap is not None or min_vol is not None
+                fast_path = (sort == "amount" and not has_mkt_filter
+                             and not sink_low_liq and not exclude_no_mkt)
+                candidate_cnt = len(ranked)
+                mkt = {}
+                if fast_path:
+                    ranked.sort(key=lambda x: x["value_usd"], reverse=True)
+                    ranked = ranked[:limit]
+                    mkt = _fetch_latest_market(cur, [x["asset_id"] for x in ranked])
+                    _attach_market(ranked, mkt)
+                else:
+                    mkt = _fetch_latest_market(cur, [x["asset_id"] for x in ranked])
+                    _attach_market(ranked, mkt)
+                    if min_mcap is not None:
+                        ranked = [x for x in ranked
+                                  if x["market_cap"] is not None
+                                  and x["market_cap"] >= min_mcap]
+                    if min_vol is not None:
+                        ranked = [x for x in ranked
+                                  if x["volume_24h"] is not None
+                                  and x["volume_24h"] >= min_vol]
+                    if exclude_no_mkt:
+                        ranked = [x for x in ranked if not x["no_market_data"]]
+                    rkey = {"mcap": "mcap_ratio", "vol": "vol_ratio"}.get(sort)
+                    if rkey is None:
+                        ranked.sort(
+                            key=lambda x: (not (sink_low_liq and x["low_liq"]),
+                                           x["value_usd"]),
+                            reverse=True)
+                    else:
+                        # 缺分母（无市值/无成交额）的排最后；低流动沉底时排在更后
+                        ranked.sort(
+                            key=lambda x: (not (sink_low_liq and x["low_liq"]),
+                                           x[rkey] is not None, x[rkey] or 0.0,
+                                           x["value_usd"]),
+                            reverse=True)
+                    ranked = ranked[:limit]
+                elapsed = _time.monotonic() - t_start
+                logger.info(
+                    "onchain ranking sort=%s hours=%s path=%s candidates=%d result=%d elapsed=%.2fs",
+                    sort, hours, "fast" if fast_path else "full",
+                    candidate_cnt, len(ranked), elapsed)
+
+                # 补 symbol / name
                 ids = [x["asset_id"] for x in ranked]
                 meta = {}
                 if ids:
@@ -837,36 +1030,13 @@ def onchain_alert_ranking():
                         " FROM core.asset WHERE asset_id = ANY(%s)", (ids,))
                     for a in cur.fetchall():
                         meta[a["asset_id"]] = a
-                # 最近一天行情（change_24h / market_cap）：LATERAL 取每条最新日
-                mkt = {}
-                if ids:
-                    cur.execute("""
-                        SELECT m.asset_id, m.change_24h, m.market_cap, m.market_date
-                        FROM biz.asset_market_daily m
-                        JOIN LATERAL (
-                            SELECT MAX(market_date) AS d
-                            FROM biz.asset_market_daily
-                            WHERE asset_id = m.asset_id
-                              AND market_date <= CURRENT_DATE
-                        ) lat ON lat.d = m.market_date
-                        WHERE m.asset_id = ANY(%s) AND m.market_date = lat.d
-                    """, (ids,))
-                    for a in cur.fetchall():
-                        if a["asset_id"] not in mkt or (
-                                a["market_date"] and mkt[a["asset_id"]]["market_date"] is None):
-                            mkt[a["asset_id"]] = a
                 # 盘面信号共振（跟随所选时间窗，high/medium；每符号仍只取最新一条）
                 sig_map = _fetch_scan_signals(cur, ids, hours=hours)
                 for i, x in enumerate(ranked, 1):
                     a = meta.get(x["asset_id"]) or {}
-                    m = mkt.get(x["asset_id"]) or {}
                     x["rank"] = i
                     x["symbol"] = a.get("canonical_symbol") or f"#{x['asset_id']}"
                     x["name"] = a.get("canonical_name") or ""
-                    x["change_24h"] = (float(m["change_24h"])
-                                       if m.get("change_24h") is not None else None)
-                    x["market_cap"] = (float(m["market_cap"])
-                                       if m.get("market_cap") is not None else None)
                     x["signals"] = sig_map.get(x["asset_id"], [])
 
         return jsonify({
@@ -874,9 +1044,13 @@ def onchain_alert_ranking():
             "view": view,
             "view_label": VIEW_LABELS[view],
             "hours": hours,
+            "sort": sort,
             "generated_at": datetime.now(timezone.utc).isoformat(),
             "filters": {"chain": chain, "exchange": exchange, "limit": limit,
-                        "exclude_stable": exclude_stable},
+                        "exclude_stable": exclude_stable, "sort": sort,
+                        "min_mcap": min_mcap, "min_vol": min_vol,
+                        "sink_low_liq": sink_low_liq,
+                        "exclude_no_mkt": exclude_no_mkt},
             "total_count": len(ranked),
             "unlabeled": unlabeled,
             "stable_summary": stable_summary,
@@ -896,6 +1070,8 @@ def _fetch_price_series(cur, asset_id: int, chart: list[dict], span: int) -> tup
 
     as-of 语义：每个桶取其起点时刻「之前最近一条」快照价；更早无价时取之后最近一条
     （保证长窗头部也有线）。这样价格曲线与资金柱在图上是同一时间轴，便于对照。
+    注意：价格线只是图上对照的兜底数据源，不参与榜单标准化指标（mcap_ratio /
+    vol_ratio）计算，后者只走 biz.v_asset_market_daily_primary。
     返回 (prices, source_label)；source_label 供前端图例标注数据粒度。
     """
     if not chart:
@@ -1041,6 +1217,83 @@ def onchain_alert_token():
                 """, params + [limit])
                 hist_rows = cur.fetchall()
 
+                # ── 滚动聚合（4h/12h/24h）：净流入、最大单笔、脉冲计数 ──
+                # 与图表同口径（同 _base_cte 清洗规则、不受所选时间窗限制），用于区分
+                # 一次性大单脉冲与持续资金流入；同时算出剔除噪音后的净流。
+                raw_pulse_mode = (request.args.get("pulse_mode") or DEFAULT_PULSE_MODE).strip().lower()
+                if raw_pulse_mode not in PULSE_MODES:
+                    raw_pulse_mode = DEFAULT_PULSE_MODE
+                pulse_mode = raw_pulse_mode
+                pulse_threshold = ROLLING_PULSE_USD
+                pulse_fallback = False
+                if pulse_mode == "mcap":
+                    mk = _fetch_latest_market(cur, [asset_id]).get(asset_id) or {}
+                    mcap_val = (float(mk["market_cap"])
+                                if mk.get("market_cap") is not None else None)
+                    if mcap_val and mcap_val > 0:
+                        pulse_threshold = mcap_val * ROLLING_PULSE_MCAP_RATIO
+                    else:
+                        pulse_mode = "fixed"      # 缺市值回退固定阈值，响应里显式标记
+                        pulse_fallback = True
+
+                roll_cte, roll_params = _base_cte(24, chain, exchange, asset_id=asset_id)
+                win_cols, pulse_params = [], []
+                for w in ROLLING_WINDOWS:
+                    cond = f"block_timestamp >= NOW() - INTERVAL '{w} hours'"
+                    win_cols.append(f"""
+                        COALESCE(SUM(value_usd) FILTER (WHERE is_in AND {cond}), 0) AS inflow_{w},
+                        COALESCE(SUM(value_usd) FILTER (WHERE is_out AND {cond}), 0) AS outflow_{w},
+                        COUNT(*) FILTER (WHERE (is_in OR is_out) AND {cond}) AS cnt_{w},
+                        MAX(value_usd) FILTER (WHERE (is_in OR is_out) AND {cond}) AS max_{w},
+                        COUNT(*) FILTER (WHERE (is_in OR is_out) AND {cond}
+                                          AND value_usd >= %s) AS pulse_{w},
+                        COALESCE(SUM(value_usd) FILTER (
+                            WHERE is_in AND NOT is_noise AND {cond}), 0) AS clean_inflow_{w},
+                        COALESCE(SUM(value_usd) FILTER (
+                            WHERE is_out AND NOT is_noise AND {cond}), 0) AS clean_outflow_{w},
+                        COUNT(*) FILTER (
+                            WHERE (is_in OR is_out) AND NOT is_noise AND {cond}) AS clean_cnt_{w},
+                        MAX(value_usd) FILTER (
+                            WHERE (is_in OR is_out) AND NOT is_noise AND {cond}) AS clean_max_{w},
+                        COUNT(*) FILTER (WHERE (is_in OR is_out) AND NOT is_noise AND {cond}
+                                          AND value_usd >= %s) AS clean_pulse_{w}
+                    """)
+                    pulse_params.extend([pulse_threshold, pulse_threshold])
+                # 噪音判定与流水明细同口径：角色标签（做市商/MEV/中继/跨桥，high/medium）
+                # 优先，其次交易所跨家族互转（is_in AND is_out = 内部调拨）。
+                noise_sql = f"""
+                    SELECT fl.*,
+                           (
+                               (fl.is_in AND fl.is_out)
+                               OR (fl.f_ex IS NULL AND EXISTS (
+                                   SELECT 1 FROM biz.onchain_address_label l
+                                   WHERE l.address = fl.from_address
+                                     AND lower(coalesce(l.chain, '')) = lower(coalesce(fl.chain, ''))
+                                     AND l.label_type IN {_NOISE_ROLE_LABEL_SQL}
+                                     AND l.confidence IN ('high', 'medium')))
+                               OR (fl.t_ex IS NULL AND EXISTS (
+                                   SELECT 1 FROM biz.onchain_address_label l
+                                   WHERE l.address = fl.to_address
+                                     AND lower(coalesce(l.chain, '')) = lower(coalesce(fl.chain, ''))
+                                     AND l.label_type IN {_NOISE_ROLE_LABEL_SQL}
+                                     AND l.confidence IN ('high', 'medium')))
+                           ) AS is_noise
+                    FROM flagged fl
+                """
+                cur.execute(
+                    f"{roll_cte} SELECT {', '.join(win_cols)} FROM ({noise_sql}) f",
+                    roll_params + pulse_params)
+                roll_row = cur.fetchone() or {}
+
+                # ── 地址角色标签（做市商/跨桥/MEV/DEX 等，只读 onchain_address_label）──
+                role_keys = []
+                for r in hist_rows:
+                    if r["f_ex"] is None and r["from_address"]:
+                        role_keys.append(r["from_address"])
+                    if r["t_ex"] is None and r["to_address"]:
+                        role_keys.append(r["to_address"])
+                roles = _fetch_address_roles(cur, role_keys)
+
                 # ── 代币基础信息 ──
                 cur.execute(
                     "SELECT canonical_symbol, canonical_name FROM core.asset WHERE asset_id = %s",
@@ -1061,6 +1314,20 @@ def onchain_alert_token():
             direction = "inflow" if (r["is_in"] and not r["is_out"]) else (
                 "outflow" if (r["is_out"] and not r["is_in"]) else "internal")
             value_usd = float(r["value_usd"]) if r["value_usd"] is not None else 0.0
+            chain_key = (r["chain"] or "").lower()
+            f_role = (None if r["f_ex"] is not None
+                      else roles.get((r["from_address"], chain_key)))
+            t_role = (None if r["t_ex"] is not None
+                      else roles.get((r["to_address"], chain_key)))
+            noise_types = [_NOISE_ROLE_MAP[x["type"]]
+                           for x in (f_role, t_role)
+                           if x and x["type"] in _NOISE_ROLE_MAP]
+            if noise_types:
+                noise_type = noise_types[0]
+            elif direction == "internal":
+                noise_type = "internal_transfer"   # 交易所跨家族互转=内部调拨
+            else:
+                noise_type = None
             history.append({
                 "ts": r["block_timestamp"].isoformat(),
                 "symbol": symbol,
@@ -1068,6 +1335,11 @@ def onchain_alert_token():
                 "to": _pick_label(r["t_ex"], r["to_label_names"], r["to_address"]),
                 "from_is_exchange": r["f_ex"] is not None,
                 "to_is_exchange": r["t_ex"] is not None,
+                "from_role": f_role,
+                "to_role": t_role,
+                "is_noise": noise_type is not None,
+                "noise_type": noise_type,
+                "noise_label": _NOISE_TYPE_LABELS.get(noise_type) if noise_type else None,
                 "quantity": float(r["value"]) if r["value"] is not None else 0.0,
                 "value_usd": value_usd,
                 "is_large": value_usd >= LARGE_TRANSFER_USD,
@@ -1075,6 +1347,38 @@ def onchain_alert_token():
                 "chain_disp": _chain_disp(r["chain"]),
                 "tx_hash": r["tx_hash"],
                 "explorer_url": _explorer_url(r["chain"], r["tx_hash"]),
+            })
+
+        rolling = []
+        for w in ROLLING_WINDOWS:
+            in_w = float(roll_row.get(f"inflow_{w}") or 0)
+            out_w = float(roll_row.get(f"outflow_{w}") or 0)
+            net_w = in_w - out_w
+            max_w = roll_row.get(f"max_{w}")
+            cnt_w = int(roll_row.get(f"cnt_{w}") or 0)
+            c_in = float(roll_row.get(f"clean_inflow_{w}") or 0)
+            c_out = float(roll_row.get(f"clean_outflow_{w}") or 0)
+            c_net = c_in - c_out
+            c_max = roll_row.get(f"clean_max_{w}")
+            c_cnt = int(roll_row.get(f"clean_cnt_{w}") or 0)
+            rolling.append({
+                "hours": w,
+                "inflow_usd": in_w,
+                "outflow_usd": out_w,
+                "netflow_usd": net_w,
+                "netflow_per_hour_usd": round(net_w / w, 2),
+                "count": cnt_w,
+                "max_transfer_usd": float(max_w) if max_w is not None else None,
+                "pulse_count": int(roll_row.get(f"pulse_{w}") or 0),
+                "clean_inflow_usd": c_in,
+                "clean_outflow_usd": c_out,
+                "clean_netflow_usd": c_net,
+                "clean_netflow_per_hour_usd": round(c_net / w, 2),
+                "clean_count": c_cnt,
+                "clean_max_transfer_usd": float(c_max) if c_max is not None else None,
+                "clean_pulse_count": int(roll_row.get(f"clean_pulse_{w}") or 0),
+                "noise_count": cnt_w - c_cnt,
+                "noise_ratio": round((cnt_w - c_cnt) / cnt_w, 4) if cnt_w else 0.0,
             })
 
         totals_in = sum(b["inflow_usd"] for b in chart)
@@ -1103,6 +1407,13 @@ def onchain_alert_token():
             },
             "chart": chart,
             "history": history,
+            "rolling": rolling,
+            "rolling_pulse_usd": round(pulse_threshold, 2),
+            "rolling_pulse_mode": pulse_mode,
+            "rolling_pulse_mode_requested": raw_pulse_mode,
+            "rolling_pulse_fallback": pulse_fallback,
+            "rolling_pulse_fixed_usd": ROLLING_PULSE_USD,
+            "rolling_pulse_mcap_ratio": ROLLING_PULSE_MCAP_RATIO,
         })
     except Exception as e:
         return jsonify({"ok": False, "error": str(e)}), 500

@@ -9,6 +9,8 @@
      不预测涨跌方向、不提供交易建议；
   3. 当日 pre2 命中为 0 也照常发信，如实写明「命中 0」。
 
+正文一律使用简单文本对齐（无嵌套表格），避免邮件客户端渲染错乱。
+
 用法：
   python catalyst_pre2_daily_mail.py                 # 生成报告并打印摘要，不发信、不写快照
   python catalyst_pre2_daily_mail.py --mail          # 生成报告 + 写当日快照 + 发邮件
@@ -64,13 +66,26 @@ from crypto_research.clients.notifier import EmailNotifier  # noqa: E402
 
 SUBJECT = "【Catalyst Pre2 事前波动前兆 | 每日监控报告】"
 FIXED_DISCLAIMER = "pre2 仅识别波动前兆，无法预判涨跌"
+FULL_DISCLAIMER = (
+    "pre2 仅识别波动前兆，无法预判涨跌；为独立观察清单，不升级 A/B 可动作池；"
+    "全部是历史统计，不构成投资建议，尾部样本存在稀疏风险。"
+)
 BLOCKED_FIELDS = ["s.resonance_score", "s.resonance_state", "biz.catalyst_resonance.*"]
 
+# 报告头部固定注释：预警触发规则（仅以下三条，满足任一才展示【风险预警】）
+RISK_RULES_NOTE = (
+    "预警触发规则注释：仅当 ①exante_leak_alert>0；②pre2=2 绝对 big13 环比下跌>15%；"
+    "③lift 环比下滑>30% 时展示【风险预警】；环比 = 近30天 vs OOS 基准（上一稳定期）；"
+    "出现 lift 下降必附归因，区分「市场基线抬升」与「因子本身绝对概率衰减」。"
+)
+
 # 风险预警阈值（lift = big13(pre2=2) / big13(pre2=0)）
-LIFT_DROP_ALERT_PCT = 30.0   # 近 30 天 lift 相对 OOS 基准下滑 >= 30%
-LIFT_MIN_ALERT = 2.0         # 或近 30 天 lift < 2.0（历史 IS/OOS 区间 4.39~9.71）
-BASELINE_SHIFT_PCT = 20.0    # 定性备注中「市场整体基线显著变化」阈值
-HIST_WINDOW_DAYS = 30        # 近 30 天滚动窗口
+HI_BIG13_DROP_ALERT_PCT = 15.0  # pre2=2 绝对 big13 环比下跌 > 15%
+LIFT_DROP_ALERT_PCT = 30.0      # lift 环比下滑 > 30%
+BASELINE_SHIFT_PCT = 20.0       # 定性备注中「市场基线显著变化」阈值
+HIST_WINDOW_DAYS = 30           # 近 30 天滚动窗口
+MAX_HIT_ROWS = 10               # 正文最多展示前 10 条命中标的
+ALL_KEY = "ALL"                 # 全池基线分层键
 
 
 # ----------------------------------------------------------------------
@@ -105,6 +120,7 @@ def _open_pool_hits(conn, as_of: date | None = None, with_details: bool = True) 
         raw = conn.execute(f"""
             SELECT a.canonical_symbol AS symbol,
                    a.canonical_name AS name,
+                   COALESCE(NULLIF(ac.title_cn, ''), ac.title) AS catalyst_title,
                    g_ex.prelaunch_ret_24h,
                    ex.exante_mcap,
                    ex.exante_vol20,
@@ -115,6 +131,7 @@ def _open_pool_hits(conn, as_of: date | None = None, with_details: bool = True) 
                     AND ex.exante_feature_date >= s.created_at::date) AS exante_leak_alert
             FROM biz.catalyst_signal s
             JOIN core.asset a ON a.asset_id = s.asset_id
+            JOIN biz.asset_catalyst ac ON ac.catalyst_id = s.catalyst_id
             {EXANTE_JOIN_SQL}
             WHERE s.status = 'open'
               {date_clause}
@@ -124,6 +141,7 @@ def _open_pool_hits(conn, as_of: date | None = None, with_details: bool = True) 
         for r in raw:
             rows.append({
                 "symbol": r["symbol"], "name": r["name"],
+                "catalyst_title": r["catalyst_title"] or "",
                 "prelaunch_ret_24h": _f(r["prelaunch_ret_24h"]),
                 "exante_mcap": _f(r["exante_mcap"]),
                 "vol20": _f(r["exante_vol20"]),
@@ -142,9 +160,9 @@ def _open_pool_hits(conn, as_of: date | None = None, with_details: bool = True) 
 
 
 def _layers(conn) -> dict:
-    """与 /api/catalyst/exante/monitor 同口径分层 + 近 30 天滚动窗口。
+    """与 /api/catalyst/exante/monitor 同口径分层 + 近 30 天滚动窗口 + 全池基线。
 
-    返回 {(period, pre2): {...}}，period ∈ IS / OOS / 30D。
+    返回 {(period, pre2_or_ALL): {...}}，period ∈ IS / OOS / 30D。
     """
     conn.execute("""
         CREATE TEMP TABLE tmp_pre2_mail_md ON COMMIT DROP AS
@@ -185,12 +203,14 @@ def _layers(conn) -> dict:
               AND o.excess_72h BETWEEN -100 AND 100
               AND o.base_time >= '2026-09-01'
         )
-        SELECT p, pre2, COUNT(*) AS n,
+        SELECT p,
+               CASE WHEN GROUPING(pre2) = 1 THEN 'ALL' ELSE pre2::text END AS bucket,
+               COUNT(*) AS n,
                ROUND(AVG(ABS(excess_72h))::numeric, 2) AS abs72,
                ROUND(100*AVG(CASE WHEN ABS(excess_72h) >= 13.41 THEN 1 ELSE 0 END)::numeric, 1) AS big13,
                ROUND(100*AVG(CASE WHEN ABS(excess_72h) >= 19.26 THEN 1 ELSE 0 END)::numeric, 1) AS big19,
                ROUND(AVG(hit_72h::int)::numeric, 4) AS hit72
-        FROM base GROUP BY 1,2 ORDER BY 1,2
+        FROM base GROUP BY GROUPING SETS ((p, pre2), (p)) ORDER BY 1,2
     """, [EXANTE_VOL20_MIN, EXANTE_VRATIO_MIN, EXANTE_VOL20_MIN, EXANTE_VRATIO_MIN]).fetchall()
 
     # 近 30 天滚动窗口（与 FULL 完全同口径，仅缩窄 base_time）
@@ -213,25 +233,28 @@ def _layers(conn) -> dict:
               AND o.excess_72h BETWEEN -100 AND 100
               AND o.base_time >= NOW() - (%s::int * INTERVAL '1 day')
         )
-        SELECT grp, p, pre2, COUNT(*) AS n,
+        SELECT grp, p,
+               CASE WHEN GROUPING(pre2) = 1 THEN 'ALL' ELSE pre2::text END AS bucket,
+               COUNT(*) AS n,
                ROUND(AVG(ABS(excess_72h))::numeric, 2) AS abs72,
                ROUND(100*AVG(CASE WHEN ABS(excess_72h) >= 13.41 THEN 1 ELSE 0 END)::numeric, 1) AS big13,
                ROUND(100*AVG(CASE WHEN ABS(excess_72h) >= 19.26 THEN 1 ELSE 0 END)::numeric, 1) AS big19,
                ROUND(AVG(hit_72h::int)::numeric, 4) AS hit72
-        FROM base GROUP BY 1,2,3 ORDER BY 1,2,3
+        FROM base GROUP BY GROUPING SETS ((grp, p, pre2), (grp, p)) ORDER BY 1,2,3
     """, [EXANTE_VOL20_MIN, EXANTE_VRATIO_MIN, EXANTE_VOL20_MIN, EXANTE_VRATIO_MIN, HIST_WINDOW_DAYS]).fetchall()
 
     out = {}
     for r in list(raw) + list(raw30):
         n = int(r["n"])
-        key = (r["p"], int(r["pre2"]))
+        bucket = ALL_KEY if r["bucket"] == "ALL" else int(r["bucket"])
+        key = (r["p"], bucket)
         out[key] = {
-            "period": r["p"], "pre2": int(r["pre2"]), "n": n,
+            "period": r["p"], "pre2": bucket, "n": n,
             "abs72": _f(r["abs72"]), "big13": _f(r["big13"], 1),
             "big19": _f(r["big19"], 1), "hit72": _f(r["hit72"], 4),
             "sparse_warning": (
                 "统计不稳定，不可交易（样本不足 %d）" % EXANTE_SPARSE_WARN_N
-                if n < EXANTE_SPARSE_WARN_N else None
+                if bucket != ALL_KEY and n < EXANTE_SPARSE_WARN_N else None
             ),
         }
     return out
@@ -262,33 +285,35 @@ def _save_snapshot(snap: dict) -> None:
 
 
 def _seven_day_baseline(conn, today: date, today_hits: int, save: bool) -> dict:
-    """近 7 个 UTC 自然日（含今日）open 池 pre2 命中均值。
+    """近 7 个 UTC 自然日（含今日）open 池 pre2 命中数与【日期-命中数量】成对序列。
 
     优先取每日实盘快照；缺日则按同口径回算补齐（s.created_at::date <= d 且 status='open'），
     并标注回算天数，随每日快照落盘自动替换为实盘值。
     """
     snaps = _load_snapshots()
     values = []
+    pairs = []
     estimated_days = 0
     for i in range(6, -1, -1):
         d = (today - timedelta(days=i)).isoformat()
         if d == today.isoformat():
-            values.append(today_hits)
+            v = today_hits
             if save:
-                _save_snapshot({"date": d, "hits": today_hits, "saved_at": datetime.now(timezone.utc).isoformat()})
-            continue
-        if d in snaps:
-            values.append(int(snaps[d]["hits"]))
+                _save_snapshot({"date": d, "hits": v, "saved_at": datetime.now(timezone.utc).isoformat()})
+        elif d in snaps:
+            v = int(snaps[d]["hits"])
         else:
-            estimated = _open_pool_hits(conn, as_of=date.fromisoformat(d), with_details=False)["hits"]
-            values.append(estimated)
+            v = _open_pool_hits(conn, as_of=date.fromisoformat(d), with_details=False)["hits"]
             estimated_days += 1
             if save:
-                _save_snapshot({"date": d, "hits": estimated, "estimated": True,
+                _save_snapshot({"date": d, "hits": v, "estimated": True,
                                 "saved_at": datetime.now(timezone.utc).isoformat()})
+        values.append(v)
+        pairs.append({"date": d, "hits": v})
     avg7 = sum(values) / len(values)
     return {
         "values": values,
+        "pairs": pairs,
         "avg7": round(avg7, 2),
         "delta": round(today_hits - avg7, 2),
         "ratio": round(today_hits / avg7, 2) if avg7 > 0 else None,
@@ -308,6 +333,23 @@ def _lift(layers: dict, period: str) -> float | None:
     return round(hi["big13"] / lo["big13"], 2)
 
 
+def _pool_baseline(layers: dict, period: str) -> dict | None:
+    """全池基线 big13/big19（优先取 DB 端 GROUPING SETS 汇总，缺失时按 N 加权回退）。"""
+    d = layers.get((period, ALL_KEY))
+    if d and d.get("big13") is not None:
+        return d
+    groups = [g for g in (layers.get((period, k)) for k in (0, 1, 2)) if g and g.get("n")]
+    tot = sum(g["n"] for g in groups)
+    if not tot:
+        return None
+    def _w(key):
+        parts = [(g["n"], g[key]) for g in groups if g.get(key) is not None]
+        return round(sum(n * v for n, v in parts) / sum(n for n, _ in parts), 1) if parts else None
+    return {"period": period, "pre2": ALL_KEY, "n": tot,
+            "big13": _w("big13"), "big19": _w("big19"),
+            "hit72": _w("hit72"), "abs72": _w("abs72")}
+
+
 def _assess(layers: dict, snap: dict) -> dict:
     oos_lift = _lift(layers, "OOS") or _lift(layers, "IS")
     d30_lift = _lift(layers, "30D")
@@ -315,81 +357,113 @@ def _assess(layers: dict, snap: dict) -> dict:
     d30_base = (layers.get(("30D", 0)) or {}).get("big13")
     oos_hi = (layers.get(("OOS", 2)) or {}).get("big13")
     d30_hi = (layers.get(("30D", 2)) or {}).get("big13")
+    oos_hi19 = (layers.get(("OOS", 2)) or {}).get("big19")
+    d30_hi19 = (layers.get(("30D", 2)) or {}).get("big19")
+    oos_hi_n = (layers.get(("OOS", 2)) or {}).get("n", 0)
     d30_hi_n = (layers.get(("30D", 2)) or {}).get("n", 0)
     d30_lo_n = (layers.get(("30D", 0)) or {}).get("n", 0)
+    oos_pool = _pool_baseline(layers, "OOS")
+    d30_pool = _pool_baseline(layers, "30D")
 
-    sparse = d30_hi_n < EXANTE_SPARSE_WARN_N or d30_lo_n < EXANTE_SPARSE_WARN_N
+    sparse = d30_hi_n < EXANTE_SPARSE_WARN_N or d30_lo_n < EXANTE_SPARSE_WARN_N or oos_hi_n < EXANTE_SPARSE_WARN_N
 
-    # 先做归因：lift = big13(pre2=2) / big13(pre2=0)，分母（市场基线）抬升本身会压低 lift
-    driver = "unknown"
-    base_shift = lift_shift = hi_shift = None
-    if None not in (oos_base, d30_base, oos_hi, d30_hi, oos_lift, d30_lift) and oos_base > 0 and oos_lift > 0:
+    # 环比 = 近 30 天 vs OOS 基准；lift = big13(pre2=2) / big13(pre2=0)
+    base_shift = hi_shift = lift_shift = hi_drop_pct = lift_drop_pct = None
+    if None not in (oos_base, d30_base, oos_hi, d30_hi, oos_lift, d30_lift) and \
+            oos_base > 0 and oos_hi > 0 and oos_lift > 0:
         base_shift = round((d30_base - oos_base) / oos_base * 100, 1)
-        lift_shift = round((d30_lift - oos_lift) / oos_lift * 100, 1)
         hi_shift = round((d30_hi - oos_hi) / oos_hi * 100, 1)
-        if abs(hi_shift) < 15 and abs(base_shift) >= BASELINE_SHIFT_PCT:
-            driver = "baseline"       # pre2=2 绝对水平稳定，lift 变化由市场基线驱动
+        lift_shift = round((d30_lift - oos_lift) / oos_lift * 100, 1)
+        hi_drop_pct = round((oos_hi - d30_hi) / oos_hi * 100, 1)
+        lift_drop_pct = round((oos_lift - d30_lift) / oos_lift * 100, 1)
+
+    # 归因：lift = pre2=2 绝对概率 / 市场基线(pre2=0)，分母抬升本身即会压低 lift
+    driver = "unknown"
+    if None not in (base_shift, hi_shift, lift_shift):
+        if base_shift >= BASELINE_SHIFT_PCT and hi_shift > -15:
+            driver = "baseline"
         elif hi_shift <= -15 and base_shift < BASELINE_SHIFT_PCT:
-            driver = "factor_decay"   # pre2=2 绝对水平下滑且基线未同步上行
-        elif abs(base_shift) >= BASELINE_SHIFT_PCT and abs(lift_shift) >= BASELINE_SHIFT_PCT and lift_shift > 0:
-            driver = "both_up"
+            driver = "factor_decay"
+        elif hi_shift <= -15 and base_shift >= BASELINE_SHIFT_PCT:
+            driver = "mixed"
+        elif lift_shift < 0:
+            driver = "baseline" if base_shift > hi_shift else "factor_decay"
         else:
             driver = "stable"
 
-    lift_drop_pct = None
-    if d30_lift is not None and oos_lift and oos_lift > 0:
-        lift_drop_pct = round((oos_lift - d30_lift) / oos_lift * 100, 1)
+    sparse_tail = "；尾部样本稀疏，归因仅供参考" if sparse else ""
+    if driver == "baseline":
+        attribution = ("市场基线抬升（lift 分母 pre2=0 big13 %+.1f%%），"
+                       "pre2=2 绝对概率仅 %+.1f%%，属市场基线变化而非因子绝对效果衰减%s"
+                       % (base_shift, hi_shift, sparse_tail))
+    elif driver in ("factor_decay", "mixed"):
+        attribution = ("因子本身绝对概率衰减（pre2=2 big13 %+.1f%%），同期市场基线 %+.1f%%，"
+                       "非单纯分母抬升%s" % (hi_shift, base_shift, sparse_tail))
+    elif None not in (base_shift, hi_shift, lift_shift):
+        attribution = ("市场基线变化 %+.1f%% 与 pre2=2 绝对概率变化 %+.1f%% 共同作用"
+                       "（lift %+.1f%%）%s" % (base_shift, hi_shift, lift_shift, sparse_tail))
+    else:
+        attribution = "近 30 天分层样本不足，无法稳健归因%s" % sparse_tail
 
+    # 仅三条风险预警触发条件
     risk_flags = []
-    if snap["leak_alerts"] > 0:
-        risk_flags.append("exante_leak_alert 泄露告警 %d 条（全量 open 池逐条校验）" % snap["leak_alerts"])
-    if any(r["exante_leak_alert"] for r in snap["rows"]):
-        risk_flags.append("当日命中清单存在特征日期不早于 created_at 的标的")
-    if lift_drop_pct is not None and lift_drop_pct >= LIFT_DROP_ALERT_PCT:
-        suffix = ("；归因：全样本基线 big13 抬升 %+.1f%%，pre2=2 绝对 big13 由 %.1f%% 变为 %.1f%%（%+.1f%%），"
-                  "属市场基线变化而非因子绝对效果衰减" % (base_shift, oos_hi, d30_hi, hi_shift)) \
-            if driver == "baseline" and not sparse else ""
-        risk_flags.append("pre2 lift 大幅下滑：OOS %.2fx → 近30天 %.2fx（-%s%%）%s"
-                          % (oos_lift, d30_lift, lift_drop_pct, suffix))
-    if d30_lift is not None and d30_lift < LIFT_MIN_ALERT:
-        risk_flags.append("pre2 近30天 lift %.2fx 低于预警线 %.1fx" % (d30_lift, LIFT_MIN_ALERT))
+    hit_leaks = sum(1 for r in snap["rows"] if r["exante_leak_alert"])
+    if snap["leak_alerts"] > 0 or hit_leaks > 0:
+        risk_flags.append("① exante_leak_alert>0：全量 open 池时序防泄漏告警 %d 条（当日命中清单 %d 条）"
+                          % (snap["leak_alerts"], hit_leaks))
+    if hi_drop_pct is not None and hi_drop_pct > HI_BIG13_DROP_ALERT_PCT:
+        risk_flags.append("② pre2=2 绝对 big13 环比下跌 %.1f%% > %.0f%%（OOS %.1f%% → 近30天 %.1f%%）"
+                          % (hi_drop_pct, HI_BIG13_DROP_ALERT_PCT, oos_hi, d30_hi))
+    if lift_drop_pct is not None and lift_drop_pct > LIFT_DROP_ALERT_PCT:
+        risk_flags.append("③ lift 环比下滑 %.1f%% > %.0f%%（OOS %.2fx → 近30天 %.2fx）；归因：%s"
+                          % (lift_drop_pct, LIFT_DROP_ALERT_PCT, oos_lift, d30_lift, attribution))
+
+    def _p(v):
+        return "—" if v is None else "%.1f%%" % v
+
+    def _d(v):
+        return "—" if v is None else "%+.1f%%" % v
 
     notes = []
-    if driver == "unknown" or sparse:
-        notes.append("近 30 天分层样本 pre2=2 n=%d、pre2=0 n=%d；统计不稳定，不可交易，仅陈述观测值。"
-                     % (d30_hi_n, d30_lo_n) if sparse else
-                     "近 30 天分层样本不足，无法区分市场基线变化与因子效果变化；统计不稳定，不可交易。")
-    elif driver == "baseline":
-        notes.append("以市场整体波动基线变化为主：全样本 big13 由 OOS %.1f%% 变为近30天 %.1f%%（%+.1f%%），"
-                     "推高分母使 lift 由 %.2fx 降至 %.2fx（%+.1f%%）；但 pre2=2 档绝对 big13 保持 %.1f%% → %.1f%%（%+.1f%%），"
-                     "因子本身效果未见衰减。"
-                     % (oos_base, d30_base, base_shift, oos_lift, d30_lift, lift_shift,
-                        oos_hi, d30_hi, hi_shift))
-    elif driver == "factor_decay" or (lift_drop_pct is not None and lift_drop_pct >= LIFT_DROP_ALERT_PCT):
-        notes.append("pre2 因子本身效果出现衰减：pre2=2 绝对 big13 由 OOS %.1f%% 降至近30天 %.1f%%（%+.1f%%），"
-                     "lift 由 %.2fx 降至 %.2fx（%+.1f%%）；同期全样本基线 big13 由 %.1f%% 变为 %.1f%%（%+.1f%%）。"
-                     % (oos_hi, d30_hi, hi_shift, oos_lift, d30_lift, lift_shift,
-                        oos_base, d30_base, base_shift))
-    elif driver == "both_up":
-        notes.append("市场基线与 pre2 相对区分度同步抬升：big13 基线 %+.1f%%、lift %+.1f%%（OOS %.2fx → 近30天 %.2fx），"
-                     "pre2=2 绝对 big13 %.1f%% → %.1f%%。"
-                     % (base_shift, lift_shift, oos_lift, d30_lift, oos_hi, d30_hi))
+    if sparse:
+        notes.append("【统计稳定性】近30天 pre2=2 N=%d、pre2=0 N=%d（低于 %d），"
+                     "统计不稳定，不可交易；以下仅为事实观测。"
+                     % (d30_hi_n, d30_lo_n, EXANTE_SPARSE_WARN_N))
+    notes.append("市场基线变化：lift 分母 pre2=0 big13 由 OOS %s 变为近30天 %s（%s）；"
+                 "全池基线 big13 %s → %s、big19 %s → %s。"
+                 % (_p(oos_base), _p(d30_base), _d(base_shift),
+                    _p(oos_pool.get("big13") if oos_pool else None),
+                    _p(d30_pool.get("big13") if d30_pool else None),
+                    _p(oos_pool.get("big19") if oos_pool else None),
+                    _p(d30_pool.get("big19") if d30_pool else None)))
+    notes.append("因子绝对效果变化：pre2=2 绝对 big13 由 OOS %s 变为近30天 %s（%s）；"
+                 "big19 %s → %s（%s）。"
+                 % (_p(oos_hi), _p(d30_hi), _d(hi_shift),
+                    _p(oos_hi19), _p(d30_hi19),
+                    "—" if None in (oos_hi19, d30_hi19) else "%+.1f%%" % ((d30_hi19 - oos_hi19) / oos_hi19 * 100)
+                    if oos_hi19 else "—"))
+    if lift_shift is not None and lift_shift < 0:
+        notes.append("lift 下降归因（%+.1f%%，%.2fx → %.2fx）：%s。"
+                     % (lift_shift, oos_lift, d30_lift, attribution))
     else:
-        notes.append("近 30 天与 OOS 基准相比，基线 big13 变动 %+.1f%%、pre2=2 绝对 big13 变动 %+.1f%%、"
-                     "lift 变动 %+.1f%%（%.2fx → %.2fx），未见明显结构性衰减。"
-                     % (base_shift, hi_shift, lift_shift, oos_lift, d30_lift))
+        notes.append("lift 变化：%s（OOS %s → 近30天 %s），未见 lift 下降。"
+                     % (_d(lift_shift),
+                        "—" if oos_lift is None else "%.2fx" % oos_lift,
+                        "—" if d30_lift is None else "%.2fx" % d30_lift))
 
     return {
         "risk_flags": risk_flags,
         "is_risk_alert": bool(risk_flags),
-        "oos_lift": oos_lift, "d30_lift": d30_lift, "lift_drop_pct": lift_drop_pct,
+        "oos_lift": oos_lift, "d30_lift": d30_lift,
+        "lift_drop_pct": lift_drop_pct, "hi_drop_pct": hi_drop_pct,
         "oos_base_big13": oos_base, "d30_base_big13": d30_base,
-        "driver": driver, "sparse": sparse, "notes": notes,
+        "driver": driver, "attribution": attribution,
+        "sparse": sparse, "notes": notes,
     }
 
 
 # ----------------------------------------------------------------------
-# 邮件渲染
+# 邮件渲染（纯文本对齐，禁止复杂嵌套表格）
 # ----------------------------------------------------------------------
 
 def _fmt_mcap(v):
@@ -409,123 +483,141 @@ def _fmt_pct(v, digits=1):
     return ("%+." + str(digits) + "f%%") % v if v is not None else "—"
 
 
-def _tr(cells: list, header: bool = False) -> str:
-    tag = "th" if header else "td"
-    bg = "background:#f3f4f6;font-weight:600;" if header else ""
-    return "<tr>" + "".join(
-        '<%s style="padding:7px 9px;border:1px solid #e5e7eb;font-size:12px;%s">%s</%s>'
-        % (tag, bg, _html.escape(str(c)), tag) for c in cells
-    ) + "</tr>"
+def _fmt_num(v, digits=2, suffix=""):
+    return ("%." + str(digits) + "f%s") % (v, suffix) if v is not None else "—"
+
+
+def _pct(v, digits=1):
+    return ("%." + str(digits) + "f%%") % v if v is not None else "—"
+
+
+def _ratio(a, b):
+    return round(a / b, 2) if a is not None and b not in (None, 0) else None
+
+
+def _block(title: str, lines: list) -> str:
+    """简单文本块：单色背景 + 等宽预排版，不使用任何表格。"""
+    return ('<div style="margin:18px 0 6px;font-size:14px;font-weight:700;color:#111827">%s</div>'
+            '<div style="background:#f9fafb;border:1px solid #e5e7eb;border-radius:8px;padding:10px 14px">'
+            '<pre style="margin:0;font-family:ui-monospace,SFMono-Regular,Consolas,monospace;'
+            'font-size:12px;line-height:1.75;white-space:pre-wrap;word-break:break-word;color:#1f2937">%s</pre>'
+            '</div>' % (_html.escape(title), _html.escape("\n".join(str(x) for x in lines))))
 
 
 def render_html(today: date, snap: dict, base7: dict, layers: dict, assess: dict) -> str:
+    bj_date = (today + timedelta(days=1)).isoformat()  # UTC 日期 +8h 对应的北京时间日期
     s = []
     s.append('<div style="font-family:-apple-system,BlinkMacSystemFont,Segoe UI,sans-serif;max-width:860px;margin:auto;padding:16px;background:#f9fafb;color:#111827">')
     s.append('<div style="background:#1e293b;color:#fff;padding:18px 22px;border-radius:10px 10px 0 0">'
              '<div style="font-size:19px;font-weight:700">%s</div>'
-             '<div style="font-size:12px;opacity:.85;margin-top:6px">统计日期 %s (UTC) · 特征严格早于信号生成时间 · 不混入事后特征 · 不预测涨跌方向</div>'
-             '</div>' % (SUBJECT, today.isoformat()))
-    s.append('<div style="background:#fff;border:1px solid #e5e7eb;border-top:none;padding:18px 22px;border-radius:0 0 10px 10px">')
+             '<div style="font-size:12px;opacity:.9;margin-top:6px">统计日期：%s (UTC) / %s (北京时间 UTC+8)</div>'
+             '<div style="font-size:12px;opacity:.95;margin-top:5px">'
+             '前提：特征严格早于信号生成时间，不混入事后特征；本系统<strong>不预测涨跌方向</strong>。</div>'
+             '<div style="font-size:11px;opacity:.82;margin-top:7px;line-height:1.6">%s</div>'
+             '</div>' % (_html.escape(SUBJECT), today.isoformat(), bj_date, _html.escape(RISK_RULES_NOTE)))
+    s.append('<div style="background:#fff;border:1px solid #e5e7eb;border-top:none;padding:16px 22px;border-radius:0 0 10px 10px">')
 
-    # 风险预警置顶
-    if assess["is_risk_alert"]:
-        s.append('<div style="background:#fef2f2;border:1px solid #fca5a5;border-radius:8px;padding:12px 14px;margin-bottom:16px">'
-                 '<div style="font-size:14px;font-weight:700;color:#991b1b">【⚠️ 风险预警】</div>'
-                 '<ul style="margin:6px 0 0;padding-left:20px;color:#7f1d1d;font-size:12px;line-height:1.7">'
-                 + "".join("<li>%s</li>" % _html.escape(f) for f in assess["risk_flags"])
-                 + '</ul>'
-                 + ('<div style="font-size:11.5px;color:#991b1b;margin-top:6px">如涉及泄露告警，禁止使用的事后字段（blocked_fields）：<code>%s</code></div>'
-                    % _html.escape(", ".join(BLOCKED_FIELDS)) if snap["leak_alerts"] > 0 else '')
-                 + '</div>')
-
-    s.append('<div style="background:#eff6ff;border-left:3px solid #3b82f6;padding:10px 12px;border-radius:0 6px 6px 0;font-size:12px;color:#1e40af;margin-bottom:16px">'
+    # 固定提示（开头）
+    s.append('<div style="background:#eff6ff;border-left:3px solid #3b82f6;padding:10px 12px;border-radius:0 6px 6px 0;font-size:12px;color:#1e40af;margin-bottom:14px">'
              '<b>固定提示：%s。</b> 本报告仅输出统计事实，不提供交易建议；pre2 为独立观察清单，不升级 A/B 可动作池。'
              '</div>' % FIXED_DISCLAIMER)
 
-    # 1. 概览
-    s.append('<div style="font-size:14px;font-weight:700;margin:14px 0 8px">一、概览</div>')
-    s.append('<table style="border-collapse:collapse;width:100%">')
-    s.append(_tr(["项目", "数值", "说明"], header=True))
-    s.append(_tr(["当日全量 open 池 pre2 命中", "%d 条" % snap["hits"],
-                  "open 池总数 %d 条；按 vol20≥%s 且 vratio≥%s 筛选（独立于 G1/G2 分池）"
-                  % (snap["open_total"], EXANTE_VOL20_MIN, EXANTE_VRATIO_MIN)]))
-    s.append(_tr(["近 7 日均值", "%.2f 条" % base7["avg7"],
-                  "近 7 个 UTC 自然日：%s%s"
-                  % (", ".join(str(x) for x in base7["values"]),
-                     "（其中 %d 天为按同口径回算，随每日快照落盘自动替换为实盘值）" % base7["estimated_days"]
-                     if base7["estimated_days"] else "")]))
-    diff_txt = "%+.2f 条" % base7["delta"] + ("（%.2fx）" % base7["ratio"] if base7["ratio"] else "")
-    s.append(_tr(["当日 vs 近 7 日均值", diff_txt, "命中 0 时照常发信并如实标注"]))
-    s.append('</table>')
+    # 风险预警（仅命中 ① / ② / ③ 三条规则时展示）
+    if assess["is_risk_alert"]:
+        lines = ["【⚠️ 风险预警】"]
+        lines += ["  " + f for f in assess["risk_flags"]]
+        if snap["leak_alerts"] > 0 or any(r["exante_leak_alert"] for r in snap["rows"]):
+            lines.append("  存在泄露，禁止参与事前筛选的 blocked_fields：" + ", ".join(BLOCKED_FIELDS))
+        s.append('<div style="background:#fef2f2;border:1px solid #fca5a5;border-radius:8px;padding:12px 14px;margin-bottom:16px">'
+                 '<pre style="margin:0;font-family:ui-monospace,SFMono-Regular,Consolas,monospace;'
+                 'font-size:12px;line-height:1.75;white-space:pre-wrap;word-break:break-word;color:#7f1d1d">%s</pre>'
+                 '</div>' % _html.escape("\n".join(lines)))
 
-    # 2. 监控指标
-    s.append('<div style="font-size:14px;font-weight:700;margin:20px 0 8px">二、监控指标（pre2 分层）</div>')
-    s.append('<div style="font-size:11.5px;color:#6b7280;margin-bottom:6px">'
-             'big13 = |72h 超额收益| ≥ 13.41%% 的概率；big19 = ≥ 19.26%%；方向命中率仅作随机性对照；'
-             'lift = big13(pre2=2) / big13(pre2=0)；样本不足 %d 标注「统计不稳定，不可交易」。</div>' % EXANTE_SPARSE_WARN_N)
-    s.append('<table style="border-collapse:collapse;width:100%">')
-    s.append(_tr(["时段", "pre2 层", "样本 n", "big13", "big19", "方向命中率", "平均|超额|", "lift", "稳定性"], header=True))
+    # 一、概览
+    ov = [
+        "今日 pre2 命中总条数：%d 条" % snap["hits"],
+        "近 7 天【日期-命中数量】成对序列：",
+    ]
+    for p in base7["pairs"]:
+        ov.append("  %s - %d 条" % (p["date"], p["hits"]))
+    ov.append("近 7 日均值：%.2f 条（今日 %+.2f 条）" % (base7["avg7"], base7["delta"]))
+    ov.append("全量 open 池：%d 条；筛选规则 vol20≥%s 且 vratio≥%s（独立于 G1/G2 事件评分）"
+              % (snap["open_total"], EXANTE_VOL20_MIN, EXANTE_VRATIO_MIN))
+    if base7["estimated_days"]:
+        ov.append("注：其中 %d 天为按同口径回算，随每日快照落盘自动替换为实盘值。" % base7["estimated_days"])
+    s.append(_block("一、概览", ov))
+
+    # 二、监控指标（pre2=0 / 1 / 2 三组 + 全池基线）
+    mon = [
+        "注释：方向命中率仅做随机性对照，不代表预测能力（本系统不预测涨跌方向）；",
+        "      big13 = |72h 超额收益| ≥ 13.41%，big19 = ≥ 19.26%；",
+        "      lift = 同一时段该组 big13 / pre2=0 组 big13；",
+        "      N < %d 追加【⚠️统计不稳定，不可交易】。" % EXANTE_SPARSE_WARN_N,
+        "",
+    ]
     for period, label in [("IS", "IS 9–10月"), ("OOS", "OOS 11–12月"), ("30D", "近 30 天")]:
-        lf = _lift(layers, period)
+        mon.append("[%s]" % label)
+        base0 = (layers.get((period, 0)) or {}).get("big13")
         for pre2 in (0, 1, 2):
             d = layers.get((period, pre2))
             if not d:
                 continue
-            warn = d["sparse_warning"] or "—"
-            s.append(_tr([
-                label, "pre2=%d%s" % (pre2, "（命中）" if pre2 == 2 else ""), d["n"],
-                "%.1f%%" % d["big13"] if d["big13"] is not None else "—",
-                "%.1f%%" % d["big19"] if d["big19"] is not None else "—",
-                "%.2f%%" % (d["hit72"] * 100) if d["hit72"] is not None else "—",
-                "%.2f%%" % d["abs72"] if d["abs72"] is not None else "—",
-                ("%.2fx" % lf) if (pre2 == 2 and lf is not None) else "—",
-                warn,
-            ]))
-    s.append('</table>')
+            lf = 1.0 if pre2 == 0 else _ratio(d.get("big13"), base0)
+            line = ("  pre2=%d | N=%d | big13=%s | big19=%s | 方向命中率=%s | lift=%s"
+                    % (pre2, d["n"], _pct(d.get("big13")), _pct(d.get("big19")),
+                       _pct(d["hit72"] * 100 if d["hit72"] is not None else None, 2),
+                       "—" if lf is None else "%.2fx" % lf))
+            if d["sparse_warning"]:
+                line += "  【⚠️统计不稳定，不可交易】"
+            mon.append(line)
+        pool = _pool_baseline(layers, period)
+        mon.append("  全池基线 | big13=%s | big19=%s"
+                   % (_pct(pool.get("big13") if pool else None),
+                      _pct(pool.get("big19") if pool else None)))
+        mon.append("")
+    s.append(_block("二、监控指标（pre2=0 / pre2=1 / pre2=2 三组 + 全池基线）", mon))
 
-    # 3. 安全校验
-    s.append('<div style="font-size:14px;font-weight:700;margin:20px 0 8px">三、安全校验（时序防泄漏）</div>')
-    s.append('<table style="border-collapse:collapse;width:100%">')
-    s.append(_tr(["校验项", "结果"], header=True))
-    s.append(_tr(["exante_leak_alert（全量 open 逐条）",
-                  "告警 %d 条 / 校验 %d 条" % (snap["leak_alerts"], snap["open_total"])]))
-    s.append(_tr(["当日命中清单 leak_alert",
-                  "告警 %d 条" % sum(1 for r in snap["rows"] if r["exante_leak_alert"])]))
-    s.append(_tr(["blocked_fields（事后字段排除）", ", ".join(BLOCKED_FIELDS) + " → 未参与事前筛选"]))
-    s.append(_tr(["特征时间纪律", "market_date < catalyst_signal.created_at::date；无日线 %d 条" % snap["no_market_daily"]]))
-    s.append('</table>')
-
-    # 4. 定性备注
-    s.append('<div style="font-size:14px;font-weight:700;margin:20px 0 8px">四、定性备注（基线变化 vs 因子衰减）</div>')
-    s.append('<div style="font-size:12px;color:#374151;line-height:1.8;background:#f9fafb;border:1px solid #e5e7eb;border-radius:8px;padding:10px 12px">'
-             + "".join("<div>• %s</div>" % _html.escape(n) for n in assess["notes"])
-             + '</div>')
-
-    # 5. 命中标的清单
-    s.append('<div style="font-size:14px;font-weight:700;margin:20px 0 8px">五、命中标的清单（%d 条）</div>' % snap["hits"])
-    if not snap["rows"]:
-        s.append('<div style="background:#f3f4f6;border-radius:8px;padding:14px;font-size:13px;color:#4b5563">当日命中 0（全量 open 池无标的满足 vol20≥%s 且 vratio≥%s）。</div>'
-                 % (EXANTE_VOL20_MIN, EXANTE_VRATIO_MIN))
+    # 三、安全校验
+    leak_n = snap["leak_alerts"]
+    hit_leak_n = sum(1 for r in snap["rows"] if r["exante_leak_alert"])
+    safe = [
+        "时序防泄漏告警条数：%d 条（全量 open 池逐条校验 %d 条）" % (leak_n, snap["open_total"]),
+        "当日命中清单 leak_alert：%d 条" % hit_leak_n,
+        "特征时间纪律：market_date < catalyst_signal.created_at::date；无日线 %d 条" % snap["no_market_daily"],
+    ]
+    if leak_n > 0 or hit_leak_n > 0:
+        safe.append("存在泄露，禁止参与事前筛选的 blocked_fields：" + ", ".join(BLOCKED_FIELDS))
     else:
-        s.append('<table style="border-collapse:collapse;width:100%">')
-        s.append(_tr(["标的名称", "vol20（事前20日波动率）", "vratio（事前量比）", "prelaunch_ret_24h", "事前市值"], header=True))
-        for r in snap["rows"]:
+        safe.append("无时序防泄漏告警")
+    s.append(_block("三、安全校验（时序防泄漏）", safe))
+
+    # 四、定性备注
+    s.append(_block("四、定性备注（明确区分：市场基线变化 vs 因子绝对效果变化）", assess["notes"]))
+
+    # 五、命中标的清单（正文最多前 10 条）
+    hits_lines = ["共 %d 条，正文展示前 %d 条：" % (snap["hits"], min(MAX_HIT_ROWS, len(snap["rows"])))]
+    if not snap["rows"]:
+        hits_lines = ["当日命中 0（全量 open 池无标的满足 vol20≥%s 且 vratio≥%s）。"
+                      % (EXANTE_VOL20_MIN, EXANTE_VRATIO_MIN)]
+    else:
+        for i, r in enumerate(snap["rows"][:MAX_HIT_ROWS], 1):
             name = r["symbol"] or "—"
             if r["name"] and r["name"] != r["symbol"]:
                 name = "%s / %s" % (r["symbol"], r["name"])
-            s.append(_tr([
-                name,
-                "%.2f" % r["vol20"] if r["vol20"] is not None else "—",
-                "%.2fx" % r["vratio"] if r["vratio"] is not None else "—",
-                _fmt_pct(r["prelaunch_ret_24h"], 2),
-                _fmt_mcap(r["exante_mcap"]),
-            ]))
-        s.append('</table>')
+            hits_lines.append(
+                "%d. 标的名称：%s | vol20：%s | vratio：%s | prelaunch_ret_24h：%s | 事前市值 USD：%s"
+                % (i, name, _fmt_num(r["vol20"]), _fmt_num(r["vratio"], 2, "x"),
+                   _fmt_pct(r["prelaunch_ret_24h"], 2), _fmt_mcap(r["exante_mcap"])))
+            hits_lines.append("   催化剂事件标题：%s" % (r.get("catalyst_title") or "（无标题）"))
+        remain = snap["hits"] - min(MAX_HIT_ROWS, snap["hits"])
+        if remain > 0:
+            hits_lines.append("剩余 %d 条，请至决策台页面查看完整列表" % remain)
+    s.append(_block("五、命中标的清单（%d 条）" % snap["hits"], hits_lines))
 
-    s.append('<div style="margin-top:20px;padding:10px 12px;background:#fffbeb;border:1px solid #fde68a;border-radius:8px;font-size:11.5px;color:#92400e;line-height:1.6">'
-             '<b>固定提示：%s。</b> 所有数值为历史统计事实，不构成投资建议，不预测涨跌方向。'
-             'pre2 基于事件前已存在的市场状态，独立于 G1/G2 事件评分；尾部样本存在稀疏风险。</div>'
-             % FIXED_DISCLAIMER)
+    # 文末固定免责
+    s.append('<div style="margin-top:18px;padding:12px 14px;background:#fffbeb;border:1px solid #fde68a;border-radius:8px;'
+             'font-size:12px;color:#92400e;line-height:1.7"><b>固定免责：</b>%s</div>'
+             % _html.escape(FULL_DISCLAIMER))
     s.append('</div></div>')
     return "".join(s)
 
@@ -543,15 +635,18 @@ def build_report(save: bool = True) -> dict:
     assess = _assess(layers, snap)
     return {
         "date": today.isoformat(),
+        "date_beijing": (today + timedelta(days=1)).isoformat(),
         "subject": SUBJECT,
         "risk_alert": assess["is_risk_alert"],
         "risk_flags": assess["risk_flags"],
+        "risk_rules_note": RISK_RULES_NOTE,
         "fixed_disclaimer": FIXED_DISCLAIMER,
+        "full_disclaimer": FULL_DISCLAIMER,
         "overview": {
             "hits": snap["hits"], "open_total": snap["open_total"],
             "avg7": base7["avg7"], "delta": base7["delta"],
             "ratio": base7["ratio"], "values": base7["values"],
-            "estimated_days": base7["estimated_days"],
+            "pairs": base7["pairs"], "estimated_days": base7["estimated_days"],
         },
         "safety": {
             "leak_alerts": snap["leak_alerts"],
@@ -560,9 +655,12 @@ def build_report(save: bool = True) -> dict:
             "blocked_fields": BLOCKED_FIELDS,
             "uses_resonance": False,
         },
-        "layers": sorted(layers.values(), key=lambda x: (["IS", "OOS", "30D"].index(x["period"]), x["pre2"])),
+        "layers": sorted((v for v in layers.values() if v["pre2"] != ALL_KEY),
+                         key=lambda x: (["IS", "OOS", "30D"].index(x["period"]), x["pre2"])),
+        "pool_baselines": {p: _pool_baseline(layers, p) for p in ("IS", "OOS", "30D")},
         "assessment": assess,
         "hits_list": snap["rows"],
+        "hits_list_shown": snap["rows"][:MAX_HIT_ROWS],
         "html": render_html(today, snap, base7, layers, assess),
     }
 
@@ -583,17 +681,20 @@ def main() -> int:
         print(json.dumps(payload, ensure_ascii=False, indent=2))
     else:
         o = report["overview"]
-        print("%s  %s" % (report["date"], "【⚠️ 风险预警】" if report["risk_alert"] else ""))
-        print("当日 pre2 命中: %d / open %d；近7日均值 %.2f（%+.2f）"
+        print("%s (UTC) / %s (北京时间)  %s"
+              % (report["date"], report["date_beijing"],
+                 "【⚠️ 风险预警】" if report["risk_alert"] else ""))
+        print("今日 pre2 命中: %d / open %d；近7日均值 %.2f（%+.2f）"
               % (o["hits"], o["open_total"], o["avg7"], o["delta"]))
-        print("安全校验: leak_alerts=%d, uses_resonance=False, blocked_fields=%s"
-              % (report["safety"]["leak_alerts"], ", ".join(BLOCKED_FIELDS)))
-        print("OOS lift=%s, 近30天 lift=%s；%s"
-              % (report["assessment"]["oos_lift"], report["assessment"]["d30_lift"],
-                 "；".join(report["assessment"]["notes"])))
+        print("近7天序列: " + ", ".join("%s-%d" % (p["date"], p["hits"]) for p in o["pairs"]))
+        print("安全校验: leak_alerts=%d, uses_resonance=False"
+              % report["safety"]["leak_alerts"])
+        print("OOS lift=%s, 近30天 lift=%s" % (report["assessment"]["oos_lift"], report["assessment"]["d30_lift"]))
+        for n in report["assessment"]["notes"]:
+            print("  " + n)
         for f in report["risk_flags"]:
             print("  ⚠️ " + f)
-        print(FIXED_DISCLAIMER)
+        print(FULL_DISCLAIMER)
 
     if args.mail:
         settings = get_settings(require_database=False)
@@ -602,7 +703,7 @@ def main() -> int:
             print("SMTP 未配置，邮件未发送", file=sys.stderr)
             return 2
         ok, msg = notifier.send(
-            report["subject"] if not report["risk_alert"] else report["subject"],
+            report["subject"],
             report["html"],
             from_name="Catalyst Pre2 监控",
         )

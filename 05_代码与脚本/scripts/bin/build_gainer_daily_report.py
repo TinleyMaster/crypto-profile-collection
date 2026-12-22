@@ -675,6 +675,7 @@ def _a_chase_board(ac_rows: list[dict], anchor: date, days: int) -> str:
             contribs[g] = -st["pnl_pp"]
     total_contrib = sum(contribs.values())
     multi_share = (contribs.get("multi", 0.0) / total_contrib) if total_contrib > 0 else None
+    multi_txt = "—" if multi_share is None else f"{multi_share * 100:.1f}%"
     vol24 = gstats(gs_all["vol24_only"])
 
     # ── 表 C：chg1h_only 按周跟踪（连续 2 周假想 pnl 转正 → 预警）───────────
@@ -779,7 +780,7 @@ def _a_chase_board(ac_rows: list[dict], anchor: date, days: int) -> str:
       {''.join(grp_trs)}
     </table>
     <p style="margin:6px 0 0;color:#777;font-size:12px">
-      拦截减亏贡献（亏损组 −pnl）：multi {multi_share * 100:.1f}% 占比（总减亏 {total_contrib:.1f}pp）。
+      拦截减亏贡献（亏损组 −pnl）：multi {multi_txt} 占比（总减亏 {total_contrib:.1f}pp）。
       固定备注：① 本闸门是 tradeoff——以牺牲 vol24_only 正期望样本为代价，剔除
       multi / chg1h_only / funding_only 高左尾集群；② 分组 pnl 为事件等权，与实盘仓位分层
       （chg24∈[50,75%) 半仓）存在口径差，仅用于因子归因，不作绩效绝对值。</p>

@@ -66,6 +66,49 @@ def _row_to_signal(row: dict) -> dict:
     return item
 
 
+# 决策台信号列表公共列（普通模式与事件收敛模式共用，避免两处字段漂移）
+SIGNAL_SELECT_COLS = """
+    s.signal_id,
+    s.catalyst_id,
+    s.asset_id,
+    a.canonical_symbol AS symbol,
+    a.canonical_name AS asset_name,
+    ac.title AS catalyst_title,
+    ac.title_cn AS catalyst_title_cn,
+    ac.source_code AS source,
+    ac.source_url,
+    ac.published_at,
+    ac.ai_summary,
+    ac.ai_sentiment,
+    s.kind,
+    s.base_strength,
+    s.resonance_score,
+    s.resonance_state,
+    s.persistence,
+    s.persistence_verified,
+    s.fundamental_pass,
+    s.technical_state,
+    s.entry_trigger,
+    s.entry_price,
+    s.stop_loss,
+    s.take_profit,
+    s.rr_ratio,
+    s.composite_score,
+    s.tier,
+    s.confidence,
+    s.regime,
+    s.status,
+    s.expires_at,
+    s.created_at,
+    s.updated_at,
+    EXISTS (
+        SELECT 1 FROM biz.catalyst_second_order so
+        WHERE so.catalyst_id = s.catalyst_id
+          AND so.asset_id = s.asset_id
+    ) AS is_second_order
+"""
+
+
 # ============================================================
 # 健康指标
 # ============================================================
@@ -300,11 +343,15 @@ def list_signals():
         kind:     structural/event/sentiment/noise，可逗号分隔
         technical_state: up/range/down，可逗号分隔
         order:    2（仅二阶）/ direct（仅直连），默认全部
-        hours:    时间窗口（小时），默认 168（7天）
+        hours:    信号创建时间窗口（小时），默认 168（7天），0 = 不限
+        event_hours: 事件发布时间窗口（小时），默认 0（不限）
+        sentiment: bullish/bearish/neutral（AI 情绪），可逗号分隔
         q:        搜索币种 / 资产名 / 事件标题 / AI 摘要
-        limit:    每页条数，默认 20，最大 100
+        group_by_event: 1/true 时按 catalyst_id 收敛为事件卡（同事件多资产只出 1 条，
+                      附 symbols 影响币种列表与 signal_count）；默认 0 保持信号对口径
+        limit:    每页条数，默认 20，最大 200
         offset:   分页偏移，默认 0
-        sort:     排序字段：composite_score/created_at/expires_at，默认 composite_score
+        sort:     排序字段：composite_score/created_at/expires_at/base_strength/rr_ratio，默认 composite_score
         order_dir: asc/desc，默认 desc
     """
     try:
@@ -312,16 +359,19 @@ def list_signals():
         status = request.args.get("status", "open").strip()
         kind = request.args.get("kind", "").strip()
         tech_state = request.args.get("technical_state", "").strip()
+        sentiment = request.args.get("sentiment", "").strip()
         order_filter = request.args.get("order", "").strip().lower()
         q = request.args.get("q", "").strip()
         hours = int(request.args.get("hours", 168))  # 7天
+        event_hours = int(request.args.get("event_hours", 0))
+        group_by_event = request.args.get("group_by_event", "").strip().lower() in ("1", "true", "yes")
         limit = min(int(request.args.get("limit", 20)), 200)
         offset = int(request.args.get("offset", 0))
         sort = request.args.get("sort", "composite_score").strip()
         order_dir = request.args.get("order_dir", "desc").strip().lower()
 
         # 排序字段白名单
-        sort_allowed = {"composite_score", "created_at", "expires_at", "base_strength"}
+        sort_allowed = {"composite_score", "created_at", "expires_at", "base_strength", "rr_ratio"}
         if sort not in sort_allowed:
             sort = "composite_score"
         if order_dir not in ("asc", "desc"):
@@ -353,6 +403,16 @@ def list_signals():
             placeholders = ",".join(["%s"] * len(states))
             where.append(f"s.technical_state IN ({placeholders})")
             params.extend(states)
+
+        if sentiment:
+            sents = [s.strip() for s in sentiment.split(",") if s.strip()]
+            placeholders = ",".join(["%s"] * len(sents))
+            where.append(f"ac.ai_sentiment IN ({placeholders})")
+            params.extend(sents)
+
+        if event_hours > 0:
+            where.append("ac.published_at >= NOW() - (%s || ' hours')::interval")
+            params.append(str(event_hours))
 
         if q:
             like = f"%{q}%"
@@ -388,61 +448,58 @@ def list_signals():
         where_sql = " AND ".join(where)
 
         with db.get_conn() as conn:
-            # 总数
+            # 总数与列表共用同一组 JOIN / WHERE；事件收敛模式按 catalyst_id 去重计数
+            count_expr = "COUNT(DISTINCT s.catalyst_id)" if group_by_event else "COUNT(*)"
             total_row = conn.execute(
-                f"SELECT COUNT(*) AS cnt FROM biz.catalyst_signal s {join_sql} WHERE {where_sql}",
+                f"SELECT {count_expr} AS cnt FROM biz.catalyst_signal s {join_sql} WHERE {where_sql}",
                 params,
             ).fetchone()
             total = total_row["cnt"]
 
-            # 列表：关联 catalyst 标题 + asset 信息 + 二阶标记
-            sql = f"""
-                SELECT
-                    s.signal_id,
-                    s.catalyst_id,
-                    s.asset_id,
-                    a.canonical_symbol AS symbol,
-                    a.canonical_name AS asset_name,
-                    ac.title AS catalyst_title,
-                    ac.title_cn AS catalyst_title_cn,
-                    ac.source_code AS source,
-                    ac.source_url,
-                    ac.published_at,
-                    ac.ai_summary,
-                    ac.ai_sentiment,
-                    s.kind,
-                    s.base_strength,
-                    s.resonance_score,
-                    s.resonance_state,
-                    s.persistence,
-                    s.persistence_verified,
-                    s.fundamental_pass,
-                    s.technical_state,
-                    s.entry_trigger,
-                    s.entry_price,
-                    s.stop_loss,
-                    s.take_profit,
-                    s.rr_ratio,
-                    s.composite_score,
-                    s.tier,
-                    s.confidence,
-                    s.regime,
-                    s.status,
-                    s.expires_at,
-                    s.created_at,
-                    s.updated_at,
-                    -- 二阶标记
-                    EXISTS (
-                        SELECT 1 FROM biz.catalyst_second_order so
-                        WHERE so.catalyst_id = s.catalyst_id
-                          AND so.asset_id = s.asset_id
-                    ) AS is_second_order
-                FROM biz.catalyst_signal s
-                {join_sql}
-                WHERE {where_sql}
-                ORDER BY s.{sort} {order_dir}
-                LIMIT %s OFFSET %s
-            """
+            if group_by_event:
+                group_order_col = {
+                    "composite_score": "agg.group_score",
+                    "created_at": "agg.group_created_at",
+                    "expires_at": "agg.group_expires_at",
+                    "base_strength": "p.base_strength",
+                    "rr_ratio": "p.rr_ratio",
+                }[sort]
+                # 同事件多资产只出 1 条（取最高分信号作主卡），附影响币种列表与信号对数
+                sql = f"""
+                    WITH filtered AS (
+                        SELECT {SIGNAL_SELECT_COLS}
+                        FROM biz.catalyst_signal s
+                        {join_sql}
+                        WHERE {where_sql}
+                    ), picked AS (
+                        SELECT DISTINCT ON (catalyst_id) *
+                        FROM filtered
+                        ORDER BY catalyst_id, composite_score DESC NULLS LAST, signal_id
+                    ), agg AS (
+                        SELECT catalyst_id,
+                               ARRAY_AGG(DISTINCT symbol ORDER BY symbol) AS symbols,
+                               COUNT(*) AS signal_count,
+                               MAX(composite_score) AS group_score,
+                               MAX(created_at) AS group_created_at,
+                               MIN(expires_at) AS group_expires_at
+                        FROM filtered
+                        GROUP BY catalyst_id
+                    )
+                    SELECT p.*, agg.symbols, agg.signal_count
+                    FROM picked p
+                    JOIN agg ON agg.catalyst_id = p.catalyst_id
+                    ORDER BY {group_order_col} {order_dir} NULLS LAST, p.catalyst_id
+                    LIMIT %s OFFSET %s
+                """
+            else:
+                sql = f"""
+                    SELECT {SIGNAL_SELECT_COLS}
+                    FROM biz.catalyst_signal s
+                    {join_sql}
+                    WHERE {where_sql}
+                    ORDER BY s.{sort} {order_dir} NULLS LAST, s.signal_id
+                    LIMIT %s OFFSET %s
+                """
             rows = conn.execute(sql, params + [limit, offset]).fetchall()
 
         signals = [_row_to_signal(dict(r)) for r in rows]
@@ -455,6 +512,7 @@ def list_signals():
             "offset": offset,
             "sort": sort,
             "order_dir": order_dir,
+            "group_by_event": group_by_event,
         })
     except Exception as e:
         return jsonify({"ok": False, "error": str(e)}), 500
@@ -656,6 +714,13 @@ def get_overview():
                 SELECT MAX(created_at) AS ts FROM biz.asset_catalyst
                 WHERE source_code LIKE 'kol_catalyst_%'
             """).fetchone()["ts"]
+            ev = conn.execute("""
+                SELECT
+                    COUNT(DISTINCT catalyst_id) AS total_events,
+                    COUNT(DISTINCT catalyst_id) FILTER (WHERE tier IN ('A', 'B')) AS actionable_events,
+                    COUNT(DISTINCT catalyst_id) FILTER (WHERE tier = 'C') AS watch_events
+                FROM biz.catalyst_signal WHERE status = 'open'
+            """).fetchone()
 
         total_open = sum(tier_open.values())
         return jsonify({
@@ -666,6 +731,9 @@ def get_overview():
                 "total_open": total_open,
                 "actionable_open": tier_open.get("A", 0) + tier_open.get("B", 0),
                 "watch_open": tier_open.get("C", 0),
+                "total_open_events": ev["total_events"],
+                "actionable_events": ev["actionable_events"],
+                "watch_events": ev["watch_events"],
                 "new_24h": new_24h,
                 "avg_score": avg_score,
                 "source_count_7d": source_count,
@@ -673,6 +741,7 @@ def get_overview():
                 "fast_latest_run": fast.isoformat() if fast else None,
                 "slow_latest_run": slow.isoformat() if slow else None,
                 "note": "统计口径：一条记录 = 一个（事件 × 资产）信号对",
+                "note_events": "事件收敛视图：同一事件多资产合并为一张卡，按 catalyst_id 去重",
             },
             "dict_cn": USER_DICT_CN,
         })

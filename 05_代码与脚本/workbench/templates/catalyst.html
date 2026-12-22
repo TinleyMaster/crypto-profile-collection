@@ -117,6 +117,13 @@
             font-size: 16px; font-weight: 700; color: #f3f4f6; letter-spacing: .3px;
         }
         .asset-name { font-size: 12px; color: #8a92a0; }
+        .sym-row { display: inline-flex; gap: 5px; flex-wrap: wrap; align-items: center; }
+        .sym-chip {
+            background: #1b2433; border: 1px solid #2c3b52; color: #e6e8eb;
+            border-radius: 5px; padding: 1px 8px; font-size: 12px; font-weight: 650;
+        }
+        .sym-chip.primary { background: #1e3a5f; border-color: #3b82f6; color: #dbeafe; }
+        .sym-chip.more { background: #171a21; border-color: #2a2f3a; color: #8a92a0; font-weight: 400; }
         .card-score {
             margin-left: auto; font-size: 12px; color: #9ca3af; white-space: nowrap;
         }
@@ -162,12 +169,18 @@
         .source-body a:hover { text-decoration: underline; }
         .source-body .orig { color: #c7ccd6; word-break: break-word; }
         .source-body .meta-line { color: #6b7280; font-size: 11px; margin-top: 4px; }
+        .trade-owner { font-size: 11px; color: #7d8aa0; margin-top: 8px; }
+        .card-reason { margin-top: 8px; font-size: 12px; color: #7d8aa0; }
+        .card-reason b { color: #a8b3c4; font-weight: 600; }
+        .card-reason a { color: #93c5fd; text-decoration: none; }
+        .card-reason a:hover { text-decoration: underline; }
 
         .empty {
             text-align: center; color: #6b7280; padding: 48px 0; font-size: 13px;
             background: #171a21; border: 1px solid #1e222a; border-radius: 9px;
         }
         .more-wrap { text-align: center; margin-top: 16px; }
+        .more-wrap .pager-info { font-size: 12px; color: #6b7280; margin-bottom: 8px; }
         .loading { color: #6b7280; font-size: 13px; padding: 20px; text-align: center; }
 
         @media (max-width: 768px) {
@@ -196,13 +209,25 @@
 
         <div class="filters" id="filters">
             <input type="text" id="f-q" placeholder="搜索币种 / 事件关键词…" onkeydown="if(event.key==='Enter')load(true)">
+            <select id="f-window" onchange="load(true)" title="按信号创建时间筛选">
+                <option value="0">全部时间</option>
+                <option value="24">近 24 小时新增</option>
+                <option value="168">近 7 天新增</option>
+            </select>
+            <select id="f-sentiment" onchange="load(true)" title="按事件方向筛选">
+                <option value="">全部方向</option>
+                <option value="bullish">只看利好</option>
+                <option value="bearish">只看利空</option>
+                <option value="neutral">只看中性</option>
+            </select>
             <select id="f-sort" onchange="load(true)">
                 <option value="score">质量分从高到低</option>
                 <option value="new">最新发布</option>
                 <option value="rr">盈亏比从高到低</option>
                 <option value="expiry">即将过期</option>
             </select>
-            <label><input type="checkbox" id="f-hide-trade"> 隐藏交易参数（截图模式）</label>
+            <label title="同事件影响多个币种时合并为一张卡，避免刷屏"><input type="checkbox" id="f-group" checked onchange="onGroupChange()"> 按事件收敛</label>
+            <label><input type="checkbox" id="f-hide-trade" onchange="load(true)"> 隐藏交易参数（截图模式）</label>
             <label><input type="checkbox" id="f-autorefresh" onchange="toggleAuto()"> 自动刷新(60s)</label>
             <button class="btn" onclick="load(true)">刷新</button>
         </div>
@@ -238,6 +263,7 @@
         let currentTab = 'action';
         let offset = 0;
         let loaded = 0;
+        let totalRows = 0;
         const LIMIT = 30;
         let autoTimer = null;
 
@@ -332,24 +358,32 @@
             load(true);
         }
 
+        function groupMode() {
+            return document.getElementById('f-group').checked;
+        }
+
         function renderTabs() {
+            const byEvent = groupMode();
             const counts = {
-                action: overview.actionable_open,
-                watch: overview.watch_open,
+                action: byEvent ? overview.actionable_events : overview.actionable_open,
+                watch: byEvent ? overview.watch_events : overview.watch_open,
                 events: null
             };
+            const unit = byEvent ? '个事件' : '条信号';
             document.getElementById('tabs').innerHTML = TABS.map(t => {
                 const active = t.key === currentTab ? ' active' : '';
-                const cnt = counts[t.key] != null ? `<span class="cnt">${counts[t.key]}</span>` : '';
+                const cnt = counts[t.key] != null ? `<span class="cnt">${counts[t.key]} ${unit}</span>` : '';
                 return `<button class="tab${active}" onclick="switchTab('${t.key}')">${esc(t.label)}${cnt}</button>`;
             }).join('');
         }
 
         function renderOverview() {
             const o = overview;
+            const byEvent = groupMode();
+            const ab = byEvent ? o.actionable_events : o.actionable_open;
             const cards = [
                 { label: '重点关注（A）', value: o.tier_open ? (o.tier_open.A || 0) : '—', cls: 'v-a', sub: '最高优先级，出现即看' },
-                { label: '可跟踪（B）', value: o.tier_open ? (o.tier_open.B || 0) : '—', cls: 'v-b', sub: '默认展示的可动作信号' },
+                { label: '可跟踪（B）', value: o.tier_open ? (o.tier_open.B || 0) : '—', cls: 'v-b', sub: byEvent ? '条信号 · 可动作事件看下方' : '默认展示的可动作信号' },
                 { label: '仅观察（C）', value: o.watch_open != null ? o.watch_open : '—', cls: 'v-c', sub: '强度不足，不主动推送' },
                 { label: '24h 新增信号', value: o.new_24h != null ? o.new_24h : '—', cls: 'v-n', sub: '全档位新增' },
                 { label: '平均质量分', value: o.avg_score != null ? o.avg_score : '—', cls: 'v-n', sub: '全部 open 信号' }
@@ -362,27 +396,58 @@
                 </div>`).join('');
 
             const stale = !o.slow_latest_run || (Date.now() - new Date(o.slow_latest_run.replace(' ', 'T')).getTime()) > 4 * 3600 * 1000;
-            const warn = o.actionable_open === 0 ? '<span class="warn">⚠️ 当前无 A/B 级可动作信号，建议切到「观察池」</span>' : '';
+            const warn = (ab || 0) === 0 ? '<span class="warn">⚠️ 当前无 A/B 级可动作信号，建议切到「观察池」</span>' : '';
+            const scope = byEvent
+                ? `可动作 ${esc(o.actionable_open)} 条信号对 / ${esc(o.actionable_events)} 个不同事件 · ${esc(o.note_events || '按事件去重')}`
+                : esc(o.note || '一条记录 = 一个（事件 × 资产）信号对');
             document.getElementById('status-bar').innerHTML = `
                 <span class="dot${stale ? ' stale' : ''}"></span>
                 <span>决策管道更新：${esc(o.slow_latest_run ? o.slow_latest_run.replace('T', ' ').slice(0, 16) : '未知')} UTC</span>
                 <span>信源 ${esc(o.source_count_7d != null ? o.source_count_7d : '—')} 个 · 深度复核覆盖 ${esc(o.g5_coverage_pct != null ? o.g5_coverage_pct + '%' : '—')}</span>
                 ${warn}
-                <span class="scope">${esc(o.note || '一条记录 = 一个（事件 × 资产）信号对')}</span>`;
+                <span class="scope">${scope}</span>`;
         }
 
-        function renderTrade(r, hide) {
+        function renderTrade(r, hide, owner) {
             if (hide || r.status !== 'open') return '';
             const ep = r.entry_price, sl = r.stop_loss, tp = r.take_profit;
             if (!r.entry_trigger && ep == null && sl == null && tp == null && r.rr_ratio == null) return '';
             const upPct = pct(ep, tp), dnPct = pct(ep, sl);
-            return `<div class="trade">
+            return `${owner ? `<div class="trade-owner">以下为最高分信号（${esc(owner)}）的参考参数</div>` : ''}
+            <div class="trade">
                 ${r.entry_trigger ? `<div class="trade-item trade-trigger"><div class="k">触发条件</div><div class="v">${esc(r.entry_trigger)}</div></div>` : ''}
                 ${ep != null ? `<div class="trade-item"><div class="k">参考入场</div><div class="v">${esc(price(ep))}</div></div>` : ''}
                 ${sl != null ? `<div class="trade-item"><div class="k">止损</div><div class="v down">${esc(price(sl))}${dnPct != null ? ' (' + esc(dnPct) + ')' : ''}</div></div>` : ''}
                 ${tp != null ? `<div class="trade-item"><div class="k">目标</div><div class="v up">${esc(price(tp))}${upPct != null ? ' (' + esc(upPct) + ')' : ''}</div></div>` : ''}
                 ${r.rr_ratio != null ? `<div class="trade-item"><div class="k">盈亏比</div><div class="v">${esc(num(r.rr_ratio, 2))}</div></div>` : ''}
             </div>`;
+        }
+
+        function symbolsHtml(r) {
+            const syms = Array.isArray(r.symbols) ? r.symbols.filter(Boolean) : [];
+            if (!syms.length) {
+                return `<span class="symbol">${esc(r.symbol || '未知标的')}</span>${r.asset_name ? `<span class="asset-name">${esc(r.asset_name)}</span>` : ''}`;
+            }
+            const chips = syms.slice(0, 4).map(s =>
+                `<span class="sym-chip${s === r.symbol ? ' primary' : ''}">${esc(s)}</span>`
+            ).join('');
+            const more = syms.length > 4 ? `<span class="sym-chip more">等 ${syms.length} 个</span>` : '';
+            return `<span class="sym-row">${chips}${more}</span>`;
+        }
+
+        function tierReason(r) {
+            if (r.tier === 'A') {
+                return '<div class="card-reason"><b>重点关注依据（可见指标）：</b>已满足最高档，优先核对入场条件</div>';
+            }
+            const why = [];
+            if (r.resonance_state === 'confirmed') why.push('价格已充分反应');
+            else if (r.resonance_state === 'divergent') why.push('价格与事件方向背离');
+            else if (r.resonance_state === 'pending') why.push('价格尚未反应');
+            if (r.fundamental_pass === false) why.push('基本面闸门未过');
+            if (r.technical_state === 'down') why.push('技术面下行');
+            if (r.composite_score != null && r.composite_score < 80) why.push('综合分 ' + r.composite_score + ' 未达 A 档');
+            const txt = why.length ? why.slice(0, 2).join('、') : '综合强度暂未达最高档';
+            return `<div class="card-reason"><b>为何不是 A（可见指标）：</b>${esc(txt)} · <a href="/catalyst/trace?catalyst_id=${esc(r.catalyst_id)}">看 7 步链路</a></div>`;
         }
 
         function renderSignalCard(r, hideTrade) {
@@ -395,6 +460,7 @@
             const warn = ['confirmed', 'divergent'].includes(r.resonance_state);
             const techCn = r.technical_state ? tr('technical_state', r.technical_state, '') : '';
             const kindCn = r.kind ? tr('kind', r.kind, '') : '';
+            const byEvent = Array.isArray(r.symbols) && r.symbols.length > 0;
             const orig = r.catalyst_title_cn || r.catalyst_title || '（无原文标题）';
             const url = safeUrl(r.source_url);
 
@@ -404,8 +470,7 @@
                     <span class="badge state-${esc(r.status || 'open')}">${esc(tr('status', r.status, '观察'))}</span>
                     ${sent ? `<span class="badge ${sentCls}">${esc(sent)}</span>` : ''}
                     ${r.is_second_order ? '<span class="badge second">二阶扩散</span>' : ''}
-                    <span class="symbol">${esc(r.symbol || '未知标的')}</span>
-                    ${r.asset_name ? `<span class="asset-name">${esc(r.asset_name)}</span>` : ''}
+                    ${symbolsHtml(r)}
                     <span class="card-score">质量分 <b>${esc(r.composite_score != null ? r.composite_score : '—')}</b>${r.expires_at ? ' · ' + esc(remainText(r.expires_at)) : ''}</span>
                 </div>
                 <div class="headline${isJunkTitle(headlineOf(r)) ? ' muted' : ''}">${esc(headlineOf(r))}</div>
@@ -415,15 +480,17 @@
                     ${r.fundamental_pass === true ? '<span class="ctx-chip ok">基本面 ✓</span>' : ''}
                     ${techCn ? `<span class="ctx-chip">技术面 ${esc(techCn)}</span>` : ''}
                     ${r.published_at ? `<span class="ctx-chip">${esc(relTime(r.published_at))}</span>` : ''}
+                    ${byEvent && r.signal_count > 1 ? `<span class="ctx-chip">影响 ${esc(r.signal_count)} 条信号对</span>` : ''}
                 </div>
-                ${renderTrade(r, hideTrade)}
+                ${renderTrade(r, hideTrade, byEvent ? r.symbol : '')}
+                ${byEvent ? tierReason(r) : ''}
                 <details class="source">
                     <summary>展开溯源（原文 / 信源 / 决策链路）</summary>
                     <div class="source-body">
                         <div class="orig">${esc(orig)}</div>
                         <div class="meta-line">
                             信源：${esc(r.source || '未知')} · 发布：${esc(r.published_at ? String(r.published_at).replace('T', ' ').slice(0, 19) : '未知')}
-                            · 事件 #${esc(r.catalyst_id)} · 资产 #${esc(r.asset_id)}
+                            · 事件 #${esc(r.catalyst_id)}${byEvent ? '' : ' · 资产 #' + esc(r.asset_id)}
                         </div>
                         <div class="meta-line">
                             <a href="/catalyst/trace?catalyst_id=${esc(r.catalyst_id)}">查看该事件 7 步决策链路 ↗</a>
@@ -462,6 +529,12 @@
             </div>`;
         }
 
+        function onGroupChange() {
+            renderOverview();
+            renderTabs();
+            load(true);
+        }
+
         function buildParams(reset) {
             if (reset) { offset = 0; loaded = 0; }
             const p = new URLSearchParams();
@@ -473,8 +546,12 @@
                 p.set('window_days', '2');
             } else {
                 p.set('status', 'open');
-                p.set('hours', '0');  // 与 overview 的 open 总数严格同源，不被 7 天默认窗口截断
+                // 0 = 不限，与 overview 的 open 总数严格同源，不被 7 天默认窗口截断
+                p.set('hours', document.getElementById('f-window').value);
+                const sent = document.getElementById('f-sentiment').value;
+                if (sent) p.set('sentiment', sent);
                 p.set('tier', currentTab === 'action' ? 'A,B' : 'C');
+                if (groupMode()) p.set('group_by_event', '1');
                 const sort = document.getElementById('f-sort').value;
                 p.set('sort', sort === 'new' ? 'created_at' : sort === 'rr' ? 'rr_ratio' : sort === 'expiry' ? 'expires_at' : 'composite_score');
                 p.set('order_dir', sort === 'expiry' ? 'asc' : 'desc');
@@ -506,6 +583,7 @@
                 const json = await resp.json();
                 if (!json.ok) throw new Error(json.error || '请求失败');
                 const rows = currentTab === 'events' ? (json.data && json.data.events) || [] : json.data || [];
+                totalRows = json.total != null ? json.total : (currentTab === 'events' ? (json.data && json.data.total) || 0 : rows.length);
                 const hide = document.getElementById('f-hide-trade').checked;
                 const html = rows.map(r => currentTab === 'events' ? renderEventCard(r) : renderSignalCard(r, hide)).join('');
                 if (reset) {
@@ -515,17 +593,16 @@
                 }
                 loaded += rows.length;
                 offset += rows.length;
-                if (rows.length === LIMIT) {
-                    document.getElementById('more-wrap').innerHTML =
-                        '<button class="btn ghost" onclick="load(false)">加载更多</button>';
-                }
+                const unit = groupMode() ? '个事件' : '条信号';
+                document.getElementById('more-wrap').innerHTML = rows.length
+                    ? `<div class="pager-info">已加载 ${loaded} / 共 ${totalRows} ${unit}</div>` +
+                      (rows.length === LIMIT && loaded < totalRows
+                          ? '<button class="btn ghost" onclick="load(false)">加载更多</button>' : '')
+                    : '';
             } catch (e) {
                 if (reset) el.innerHTML = '<div class="empty">加载失败：' + esc(e.message) + '</div>';
             }
         }
-
-        // 交易参数开关即时生效（无额外请求）
-        document.getElementById('f-hide-trade').addEventListener('change', () => load(true));
 
         loadOverview();
         load(true);

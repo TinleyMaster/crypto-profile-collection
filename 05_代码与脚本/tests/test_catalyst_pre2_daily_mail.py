@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import html as _html
 import importlib.util
+import json
 from datetime import date
 from pathlib import Path
 
@@ -172,6 +173,33 @@ def test_overview_pairs_and_simple_text_layout():
     assert "方向命中率仅做随机性对照，不代表预测能力" in html
     assert "全池基线 | big13=" in html
     assert "pre2=0 |" in html and "pre2=1 |" in html and "pre2=2 |" in html
+
+
+def test_daily_fact_table_row_builder():
+    ddl = CODE_ROOT / "scripts" / "sql" / "biz" / "catalyst_pre2_daily.sql"
+    assert ddl.exists()
+    assert "CREATE TABLE IF NOT EXISTS biz.catalyst_pre2_daily" in ddl.read_text(encoding="utf-8")
+    assert "ON CONFLICT (report_date)" in M._UPSERT_SQL
+    assert "SNAPSHOT_FILE" not in dir(M)
+
+    snap = _snap(hits=20, rows=[_row(1)])
+    layers = _layers()
+    base7 = _base7(20)
+    assess = M._assess(layers, snap)
+    row = M._build_metric_row(date(2026, 12, 22), snap, base7, layers, assess)
+    assert set(row) == set(M._UPSERT_COLS)
+    assert row["report_date"] == "2026-12-22"
+    assert row["hit_source"] == "live"
+    assert row["pre2_hits"] == 20
+    assert row["leak_alerts"] == 0
+    assert row["risk_alert"] is True
+    assert row["oos_lift"] == M._lift(layers, "OOS")
+    parsed_layers = json.loads(row["layers"])
+    assert parsed_layers["OOS"]["2"]["big13"] == 75.3
+    assert parsed_layers["OOS"]["0"]["lift"] == 1.0
+    assert parsed_layers["OOS"]["ALL"]["big13"] == 20.0
+    assert json.loads(row["pool_baselines"])["30D"]["big13"] == 26.0
+    assert json.loads(row["hits_snapshot"])[0]["catalyst_title"] == "事件标题 1"
 
 
 def test_hit_list_truncated_to_ten():

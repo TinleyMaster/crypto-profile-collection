@@ -12,10 +12,12 @@
 正文一律使用简单文本对齐（无嵌套表格），避免邮件客户端渲染错乱。
 
 用法：
-  python catalyst_pre2_daily_mail.py                 # 生成报告并打印摘要，不发信、不写快照
-  python catalyst_pre2_daily_mail.py --mail          # 生成报告 + 写当日快照 + 发邮件
+  python catalyst_pre2_daily_mail.py                 # 生成报告并打印摘要，不发信、不落库
+  python catalyst_pre2_daily_mail.py --save          # 生成报告 + 落库（不发信）
+  python catalyst_pre2_daily_mail.py --mail          # 生成报告 + 落库 + 发邮件
   python catalyst_pre2_daily_mail.py --mail --out x.html
   python catalyst_pre2_daily_mail.py --json          # 输出结构化 JSON（便于核验）
+  python catalyst_pre2_daily_mail.py --history 14    # 查看已落库的近 N 天事实表
 
 收件人：复用 crypto_research.config.Settings.smtp_to（ADMIN_EMAIL 由 SMTP 配置统一决定）。
 """
@@ -33,7 +35,7 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 CODE_ROOT = SCRIPT_DIR.parent.parent          # 05_代码与脚本/
 SCRIPTS_SRC = CODE_ROOT / "scripts" / "src"
 WORKBENCH = CODE_ROOT / "workbench"
-SNAPSHOT_FILE = CODE_ROOT / "scripts" / "data" / "catalyst_pre2_daily_snapshot.jsonl"
+DAILY_TABLE = "biz.catalyst_pre2_daily"  # DDL: scripts/sql/biz/catalyst_pre2_daily.sql
 
 for p in (str(SCRIPTS_SRC), str(WORKBENCH)):
     if p not in sys.path:
@@ -260,56 +262,128 @@ def _layers(conn) -> dict:
     return out
 
 
-def _load_snapshots() -> dict:
-    if not SNAPSHOT_FILE.exists():
-        return {}
-    out = {}
-    for line in SNAPSHOT_FILE.read_text(encoding="utf-8").splitlines():
-        if not line.strip():
-            continue
-        try:
-            d = json.loads(line)
-            out[d["date"]] = d
-        except Exception:
-            continue
-    return out
+_UPSERT_COLS = [
+    "report_date", "open_total", "pre2_hits", "avg7", "delta7", "hit_source",
+    "leak_alerts", "hit_leak_alerts", "no_market_daily", "oos_lift", "d30_lift",
+    "lift_drop_pct", "hi_drop_pct", "driver", "risk_alert",
+    "pool_baselines", "layers", "risk_flags", "notes", "hits_snapshot",
+]
+_UPSERT_SQL = (
+    "INSERT INTO %s (%s) VALUES (%s) "
+    "ON CONFLICT (report_date) DO UPDATE SET %s, updated_at = NOW()"
+    % (DAILY_TABLE,
+       ", ".join(_UPSERT_COLS),
+       ", ".join("%s" for _ in _UPSERT_COLS),
+       ", ".join("%s = EXCLUDED.%s" % (c, c) for c in _UPSERT_COLS if c != "report_date"))
+)
 
 
-def _save_snapshot(snap: dict) -> None:
-    SNAPSHOT_FILE.parent.mkdir(parents=True, exist_ok=True)
-    snaps = _load_snapshots()
-    snaps[snap["date"]] = snap
-    with SNAPSHOT_FILE.open("w", encoding="utf-8") as f:
-        for k in sorted(snaps):
-            f.write(json.dumps(snaps[k], ensure_ascii=False) + "\n")
+def _ensure_table(conn) -> None:
+    """幂等建表（执行 scripts/sql/biz/catalyst_pre2_daily.sql，与迁移文件单一同源）。"""
+    sql_path = CODE_ROOT / "scripts" / "sql" / "biz" / "catalyst_pre2_daily.sql"
+    if not sql_path.exists():
+        raise RuntimeError("缺少建表脚本：%s" % sql_path)
+    for stmt in sql_path.read_text(encoding="utf-8").split(";"):
+        body = "\n".join(line for line in stmt.splitlines()
+                         if not line.strip().startswith("--")).strip()
+        if body:
+            conn.execute(body)
+
+
+def _upsert_daily(conn, row: dict) -> None:
+    conn.execute(_UPSERT_SQL, [row[c] for c in _UPSERT_COLS])
+
+
+def _upsert_backfill(conn, d: date, hits: int) -> None:
+    """缺日按同口径回算后先落库，后续该日实盘 UPSERT 覆盖为完整行。"""
+    conn.execute(
+        "INSERT INTO %s (report_date, pre2_hits, hit_source) VALUES (%%s, %%s, 'backfill') "
+        "ON CONFLICT (report_date) DO UPDATE SET pre2_hits = EXCLUDED.pre2_hits, "
+        "hit_source = CASE WHEN %s.hit_source = 'live' THEN 'live' ELSE 'backfill' END, "
+        "updated_at = NOW()" % (DAILY_TABLE, DAILY_TABLE),
+        (d.isoformat(), hits),
+    )
+
+
+def _load_daily_hits(conn, start: date, end: date) -> dict:
+    rows = conn.execute(
+        "SELECT report_date::text AS d, pre2_hits FROM %s "
+        "WHERE report_date >= %%s AND report_date <= %%s" % DAILY_TABLE,
+        (start.isoformat(), end.isoformat()),
+    ).fetchall()
+    return {r["d"]: int(r["pre2_hits"]) for r in rows}
+
+
+def _build_metric_row(today: date, snap: dict, base7: dict, layers: dict,
+                      assess: dict, source: str = "live") -> dict:
+    """构造 biz.catalyst_pre2_daily 一行（纯函数，便于单测核验口径）。"""
+    layers_json = {}
+    for period in ("IS", "OOS", "30D"):
+        layers_json[period] = {}
+        base0 = (layers.get((period, 0)) or {}).get("big13")
+        for b in (0, 1, 2, ALL_KEY):
+            d = layers.get((period, b))
+            if not d:
+                continue
+            lf = 1.0 if b == 0 else _ratio(d.get("big13"), base0)
+            layers_json[period][str(b)] = {
+                "n": d["n"], "big13": d["big13"], "big19": d["big19"],
+                "hit72": d["hit72"], "abs72": d["abs72"], "lift": lf,
+                "sparse_warning": d["sparse_warning"],
+            }
+    pools_json = {}
+    for p in ("IS", "OOS", "30D"):
+        d = _pool_baseline(layers, p)
+        pools_json[p] = {"n": d["n"], "big13": d["big13"], "big19": d["big19"]} if d else None
+    return {
+        "report_date": today.isoformat(),
+        "open_total": snap["open_total"],
+        "pre2_hits": snap["hits"],
+        "avg7": base7["avg7"],
+        "delta7": base7["delta"],
+        "hit_source": source,
+        "leak_alerts": snap["leak_alerts"],
+        "hit_leak_alerts": sum(1 for r in snap["rows"] if r["exante_leak_alert"]),
+        "no_market_daily": snap["no_market_daily"],
+        "oos_lift": assess["oos_lift"],
+        "d30_lift": assess["d30_lift"],
+        "lift_drop_pct": assess["lift_drop_pct"],
+        "hi_drop_pct": assess["hi_drop_pct"],
+        "driver": assess["driver"],
+        "risk_alert": bool(assess["is_risk_alert"]),
+        "pool_baselines": json.dumps(pools_json, ensure_ascii=False),
+        "layers": json.dumps(layers_json, ensure_ascii=False),
+        "risk_flags": json.dumps(assess["risk_flags"], ensure_ascii=False),
+        "notes": json.dumps(assess["notes"], ensure_ascii=False),
+        "hits_snapshot": json.dumps(snap["rows"], ensure_ascii=False),
+    }
 
 
 def _seven_day_baseline(conn, today: date, today_hits: int, save: bool) -> dict:
     """近 7 个 UTC 自然日（含今日）open 池 pre2 命中数与【日期-命中数量】成对序列。
 
-    优先取每日实盘快照；缺日则按同口径回算补齐（s.created_at::date <= d 且 status='open'），
-    并标注回算天数，随每日快照落盘自动替换为实盘值。
+    优先读 biz.catalyst_pre2_daily 已落库记录；缺日按同口径回算补齐（s.created_at::date <= d
+    且 status='open'），落库后后续运行直接读取，当日实盘 UPSERT 覆盖。
     """
-    snaps = _load_snapshots()
+    _ensure_table(conn)
+    recorded = _load_daily_hits(conn, today - timedelta(days=6), today - timedelta(days=1))
     values = []
     pairs = []
     estimated_days = 0
     for i in range(6, -1, -1):
         d = (today - timedelta(days=i)).isoformat()
         if d == today.isoformat():
-            v = today_hits
-            if save:
-                _save_snapshot({"date": d, "hits": v, "saved_at": datetime.now(timezone.utc).isoformat()})
-        elif d in snaps:
-            v = int(snaps[d]["hits"])
+            v, source = today_hits, "live"
+        elif d in recorded:
+            v, source = recorded[d], "recorded"
         else:
             v = _open_pool_hits(conn, as_of=date.fromisoformat(d), with_details=False)["hits"]
+            source = "backfill"
             estimated_days += 1
             if save:
-                _save_snapshot({"date": d, "hits": v, "estimated": True,
-                                "saved_at": datetime.now(timezone.utc).isoformat()})
+                _upsert_backfill(conn, date.fromisoformat(d), v)
         values.append(v)
-        pairs.append({"date": d, "hits": v})
+        pairs.append({"date": d, "hits": v, "source": source})
     avg7 = sum(values) / len(values)
     return {
         "values": values,
@@ -544,7 +618,7 @@ def render_html(today: date, snap: dict, base7: dict, layers: dict, assess: dict
     ov.append("全量 open 池：%d 条；筛选规则 vol20≥%s 且 vratio≥%s（独立于 G1/G2 事件评分）"
               % (snap["open_total"], EXANTE_VOL20_MIN, EXANTE_VRATIO_MIN))
     if base7["estimated_days"]:
-        ov.append("注：其中 %d 天为按同口径回算，随每日快照落盘自动替换为实盘值。" % base7["estimated_days"])
+        ov.append("注：其中 %d 天为按同口径回算，随每日实盘落库自动覆盖。" % base7["estimated_days"])
     s.append(_block("一、概览", ov))
 
     # 二、监控指标（pre2=0 / 1 / 2 三组 + 全池基线）
@@ -632,7 +706,10 @@ def build_report(save: bool = True) -> dict:
         snap = _open_pool_hits(conn, with_details=True)
         layers = _layers(conn)
         base7 = _seven_day_baseline(conn, today, snap["hits"], save=save)
-    assess = _assess(layers, snap)
+        assess = _assess(layers, snap)
+        metric_row = _build_metric_row(today, snap, base7, layers, assess)
+        if save:
+            _upsert_daily(conn, metric_row)
     return {
         "date": today.isoformat(),
         "date_beijing": (today + timedelta(days=1)).isoformat(),
@@ -661,18 +738,44 @@ def build_report(save: bool = True) -> dict:
         "assessment": assess,
         "hits_list": snap["rows"],
         "hits_list_shown": snap["rows"][:MAX_HIT_ROWS],
+        "metric_row": metric_row,
         "html": render_html(today, snap, base7, layers, assess),
     }
 
 
+def _print_history(conn, days: int) -> None:
+    rows = conn.execute(
+        "SELECT report_date::text AS d, pre2_hits, avg7, hit_source, leak_alerts, "
+        "oos_lift, d30_lift, lift_drop_pct, driver, risk_alert "
+        "FROM %s ORDER BY report_date DESC LIMIT %%s" % DAILY_TABLE,
+        (days,),
+    ).fetchall()
+    print("日期(UTC) | 命中 | 近7日均值 | 来源 | 泄露 | OOS lift | 30D lift | lift下滑% | 归因 | 风险预警")
+    for r in reversed(rows):
+        print("%s | %d | %s | %s | %d | %s | %s | %s | %s | %s" % (
+            r["d"], r["pre2_hits"], r["avg7"], r["hit_source"], r["leak_alerts"],
+            r["oos_lift"], r["d30_lift"], r["lift_drop_pct"], r["driver"] or "—",
+            "是" if r["risk_alert"] else "否",
+        ))
+    print("共 %d 行（表：%s）" % (len(rows), DAILY_TABLE))
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Catalyst Pre2 事前波动前兆 · 每日监控邮件")
-    parser.add_argument("--mail", action="store_true", help="发送邮件并落当日快照")
+    parser.add_argument("--mail", action="store_true", help="发送邮件并落库")
+    parser.add_argument("--save", action="store_true", help="落库但不发信")
+    parser.add_argument("--history", type=int, default=None, metavar="N", help="查看已落库近 N 天事实表")
     parser.add_argument("--out", type=str, default=None, help="保存 HTML 报告到指定路径")
     parser.add_argument("--json", action="store_true", help="输出结构化 JSON（不含 HTML）")
     args = parser.parse_args()
 
-    report = build_report(save=args.mail)
+    if args.history is not None:
+        with db.get_conn() as conn:
+            _ensure_table(conn)
+            _print_history(conn, args.history)
+        return 0
+
+    report = build_report(save=(args.mail or args.save))
     if args.out:
         Path(args.out).write_text(report["html"], encoding="utf-8")
 

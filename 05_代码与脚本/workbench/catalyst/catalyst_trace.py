@@ -364,6 +364,35 @@ TRACE_METRIC_LEGEND = {
     "technical": {"label": "技术面", "desc": "G5 技术面状态：up/range/down"},
 }
 
+# 面向用户的术语人话词典（决策台唯一事实源，经 /api/catalyst/overview 下发前端）。
+# 与 TRACE_METRIC_LEGEND 分工：前者供审计页研发读字段，后者供决策台翻译枚举值。
+USER_DICT_CN = {
+    "tier": {"A": "重点关注", "B": "可跟踪", "C": "仅观察"},
+    "status": {
+        "open": "可动作", "watch": "观察池", "invalid": "已失效",
+        "expired": "已过期", "done": "已结束",
+    },
+    "resonance_state": {
+        "confirmed": "价格已充分反应（别追高）",
+        "weak": "价格弱反应（可继续跟踪）",
+        "pending": "价格尚未反应（未进信号池）",
+        "divergent": "价格与事件方向背离（别接飞刀）",
+    },
+    "technical_state": {"up": "上行", "range": "震荡", "down": "下行"},
+    "kind": {
+        "structural": "结构性", "event": "一次性事件",
+        "sentiment": "情绪面", "noise": "噪声",
+    },
+    "persistence": {
+        "structural": "持续", "one_off": "一次性", "decaying": "衰减",
+    },
+    "ai_sentiment": {
+        "bullish": "利好", "positive": "利好",
+        "bearish": "利空", "negative": "利空",
+        "neutral": "中性",
+    },
+}
+
 
 def trace_stage_rank(stage) -> int:
     """阶段在管道中的序号；未知阶段排最后。"""

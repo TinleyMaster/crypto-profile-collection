@@ -181,7 +181,8 @@ check(all("label" in v and "desc" in v for v in ct.TRACE_METRIC_LEGEND.values())
       "每个图例项都含 label/desc")
 
 print("== 7. 前端模板接线（源码守卫） ==")
-_html_path = os.path.join(_HERE, "templates", "catalyst.html")
+# 2026-12-22 路由分工：/catalyst 改为决策台，原审计页迁至 catalyst_trace.html
+_html_path = os.path.join(_HERE, "templates", "catalyst_trace.html")
 with open(_html_path, encoding="utf-8") as fh:
     html = fh.read()
 check("关键决策" in html and "view" in html, "含「关键决策」默认视图 tab")

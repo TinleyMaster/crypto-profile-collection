@@ -931,6 +931,7 @@ try:
     from catalyst.catalyst_trace import (  # noqa: E402
         TRACE_STAGE_ORDER,
         TRACE_METRIC_LEGEND,
+        USER_DICT_CN,
         trace_stage_sort_key,
         trace_is_key_row,
         trace_derive_pass_reason,
@@ -941,6 +942,7 @@ except Exception as _e:  # pragma: no cover - 导入失败时页面降级（不�
 
     TRACE_STAGE_ORDER = []
     TRACE_METRIC_LEGEND = {}
+    USER_DICT_CN = {}
 
     def trace_stage_sort_key(item):
         return 0
@@ -956,9 +958,15 @@ except Exception as _e:  # pragma: no cover - 导入失败时页面降级（不�
 
 
 @app.route("/catalyst")
-def catalyst_trace_page():
-    """催化剂逐步追溯子页面：每条催化剂在每步筛选（通过/被拦 + 原因 + 数值）的日志。"""
+def catalyst_dashboard_page():
+    """催化剂决策台：面向投研决策的可动作信号 / 观察池 / 事件流。"""
     return render_template("catalyst.html")
+
+
+@app.route("/catalyst/trace")
+def catalyst_trace_page():
+    """催化剂管道逐步追溯子页面（审计/调参用）：每步筛选的通过/被拦 + 原因 + 数值。"""
+    return render_template("catalyst_trace.html")
 
 
 @app.route("/api/catalyst/trace")

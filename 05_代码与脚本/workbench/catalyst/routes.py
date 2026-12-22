@@ -26,6 +26,7 @@ if str(SCRIPTS_SRC) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_SRC))
 
 from . import db  # noqa: E402
+from .catalyst_trace import USER_DICT_CN  # noqa: E402
 
 catalyst_bp = Blueprint("catalyst", __name__, url_prefix="/api/catalyst")
 
@@ -300,6 +301,7 @@ def list_signals():
         technical_state: up/range/down，可逗号分隔
         order:    2（仅二阶）/ direct（仅直连），默认全部
         hours:    时间窗口（小时），默认 168（7天）
+        q:        搜索币种 / 资产名 / 事件标题 / AI 摘要
         limit:    每页条数，默认 20，最大 100
         offset:   分页偏移，默认 0
         sort:     排序字段：composite_score/created_at/expires_at，默认 composite_score
@@ -311,6 +313,7 @@ def list_signals():
         kind = request.args.get("kind", "").strip()
         tech_state = request.args.get("technical_state", "").strip()
         order_filter = request.args.get("order", "").strip().lower()
+        q = request.args.get("q", "").strip()
         hours = int(request.args.get("hours", 168))  # 7天
         limit = min(int(request.args.get("limit", 20)), 200)
         offset = int(request.args.get("offset", 0))
@@ -351,12 +354,24 @@ def list_signals():
             where.append(f"s.technical_state IN ({placeholders})")
             params.extend(states)
 
+        if q:
+            like = f"%{q}%"
+            where.append("""(
+                a.canonical_symbol ILIKE %s OR a.canonical_name ILIKE %s
+                OR ac.title ILIKE %s OR COALESCE(ac.title_cn, '') ILIKE %s
+                OR COALESCE(ac.ai_summary, '') ILIKE %s
+            )""")
+            params.extend([like] * 5)
+
         if hours > 0:
             where.append("s.created_at >= NOW() - (%s || ' hours')::interval")
             params.append(str(hours))
 
-        # 直连/二阶过滤
-        join_sql = ""
+        # 总数与列表共用同一组 JOIN，保证 q 搜索可用且两处计数口径一致
+        join_sql = """
+            JOIN core.asset a ON a.asset_id = s.asset_id
+            JOIN biz.asset_catalyst ac ON ac.catalyst_id = s.catalyst_id
+        """
         if order_filter == "2":
             where.append("""
                 EXISTS (SELECT 1 FROM biz.catalyst_second_order so
@@ -391,8 +406,10 @@ def list_signals():
                     ac.title AS catalyst_title,
                     ac.title_cn AS catalyst_title_cn,
                     ac.source_code AS source,
+                    ac.source_url,
                     ac.published_at,
                     ac.ai_summary,
+                    ac.ai_sentiment,
                     s.kind,
                     s.base_strength,
                     s.resonance_score,
@@ -421,8 +438,7 @@ def list_signals():
                           AND so.asset_id = s.asset_id
                     ) AS is_second_order
                 FROM biz.catalyst_signal s
-                JOIN core.asset a ON a.asset_id = s.asset_id
-                JOIN biz.asset_catalyst ac ON ac.catalyst_id = s.catalyst_id
+                {join_sql}
                 WHERE {where_sql}
                 ORDER BY s.{sort} {order_dir}
                 LIMIT %s OFFSET %s
@@ -579,6 +595,86 @@ def get_stats():
                 "source_count": source_count,
                 "g5_coverage_pct": g5_coverage_pct,
             }
+        })
+    except Exception as e:
+        return jsonify({"ok": False, "error": str(e)}), 500
+
+
+# ============================================================
+# 决策台首屏聚合（P0）
+# ============================================================
+
+@catalyst_bp.route("/overview")
+def get_overview():
+    """催化剂决策台首屏：分级收敛计数 + 数据新鲜度 + 术语人话词典。
+
+    口径：biz.catalyst_signal 一行 = 一个（事件 × 资产）信号对；
+    与 /api/catalyst/signals 的默认总数严格同源，不做额外去重。
+    """
+    try:
+        with db.get_conn() as conn:
+            tier_rows = conn.execute("""
+                SELECT tier, COUNT(*) AS cnt FROM biz.catalyst_signal
+                WHERE status = 'open' GROUP BY tier
+            """).fetchall()
+            tier_open = {str(r["tier"] or "未分级"): r["cnt"] for r in tier_rows}
+
+            status_rows = conn.execute("""
+                SELECT status, COUNT(*) AS cnt FROM biz.catalyst_signal
+                GROUP BY status
+            """).fetchall()
+            status_counts = {str(r["status"]): r["cnt"] for r in status_rows}
+
+            new_24h = conn.execute("""
+                SELECT COUNT(*) AS cnt FROM biz.catalyst_signal
+                WHERE created_at >= NOW() - INTERVAL '24 hours'
+            """).fetchone()["cnt"]
+
+            avg_row = conn.execute("""
+                SELECT AVG(composite_score) AS v FROM biz.catalyst_signal
+                WHERE status = 'open'
+            """).fetchone()
+            avg_score = round(float(avg_row["v"]), 1) if avg_row["v"] is not None else None
+
+            source_count = conn.execute("""
+                SELECT COUNT(DISTINCT source_code) AS cnt FROM biz.asset_catalyst
+                WHERE created_at >= NOW() - INTERVAL '7 days'
+            """).fetchone()["cnt"]
+
+            g5 = conn.execute("""
+                SELECT COUNT(*) AS total,
+                       COUNT(*) FILTER (WHERE technical_state IS NOT NULL) AS has_g5
+                FROM biz.catalyst_signal WHERE status = 'open'
+            """).fetchone()
+            g5_coverage_pct = round(100.0 * g5["has_g5"] / g5["total"], 1) if g5["total"] else 0.0
+
+            slow = conn.execute("""
+                SELECT MAX(updated_at) AS ts FROM biz.catalyst_signal
+                WHERE status = 'open'
+            """).fetchone()["ts"]
+            fast = conn.execute("""
+                SELECT MAX(created_at) AS ts FROM biz.asset_catalyst
+                WHERE source_code LIKE 'kol_catalyst_%'
+            """).fetchone()["ts"]
+
+        total_open = sum(tier_open.values())
+        return jsonify({
+            "ok": True,
+            "overview": {
+                "tier_open": tier_open,
+                "status_counts": status_counts,
+                "total_open": total_open,
+                "actionable_open": tier_open.get("A", 0) + tier_open.get("B", 0),
+                "watch_open": tier_open.get("C", 0),
+                "new_24h": new_24h,
+                "avg_score": avg_score,
+                "source_count_7d": source_count,
+                "g5_coverage_pct": g5_coverage_pct,
+                "fast_latest_run": fast.isoformat() if fast else None,
+                "slow_latest_run": slow.isoformat() if slow else None,
+                "note": "统计口径：一条记录 = 一个（事件 × 资产）信号对",
+            },
+            "dict_cn": USER_DICT_CN,
         })
     except Exception as e:
         return jsonify({"ok": False, "error": str(e)}), 500

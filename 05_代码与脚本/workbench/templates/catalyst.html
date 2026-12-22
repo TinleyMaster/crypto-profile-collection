@@ -4,13 +4,9 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>催化剂追溯 - 投研工作台</title>
+    <title>催化剂决策台 - 投研工作台</title>
     <style>
-        * {
-            margin: 0;
-            padding: 0;
-            box-sizing: border-box;
-        }
+        * { margin: 0; padding: 0; box-sizing: border-box; }
 
         body {
             font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
@@ -19,385 +15,166 @@
             line-height: 1.6;
         }
 
-        .container {
-            max-width: 1400px;
-            margin: 0 auto;
-            padding: 20px 24px 60px;
-        }
+        .container { max-width: 1240px; margin: 0 auto; padding: 20px 24px 60px; }
 
         header {
-            margin-bottom: 20px;
-            padding-bottom: 12px;
-            border-bottom: 1px solid #1e222a;
-            display: flex;
-            justify-content: space-between;
-            align-items: flex-end;
-            flex-wrap: wrap;
-            gap: 10px;
+            display: flex; justify-content: space-between; align-items: flex-end;
+            flex-wrap: wrap; gap: 12px; margin-bottom: 20px;
+            padding-bottom: 14px; border-bottom: 1px solid #1e222a;
         }
-
-        header h1 {
-            font-size: 22px;
-            font-weight: 600;
+        header h1 { font-size: 22px; font-weight: 650; letter-spacing: .2px; }
+        header p { color: #8a92a0; font-size: 13px; margin-top: 4px; }
+        .nav-link {
+            color: #93c5fd; text-decoration: none; font-size: 13px;
+            border: 1px solid #2a3446; background: #151b26;
+            border-radius: 6px; padding: 6px 12px;
         }
+        .nav-link:hover { border-color: #3b82f6; color: #dbeafe; }
 
-        header p {
-            color: #8a92a0;
-            font-size: 13px;
-            margin-top: 4px;
+        /* L0 结论条 */
+        .kpi-grid {
+            display: grid; gap: 12px; margin-bottom: 14px;
+            grid-template-columns: repeat(auto-fit, minmax(175px, 1fr));
         }
-
-        .back-link {
-            color: #3b82f6;
-            text-decoration: none;
-            font-size: 13px;
+        .kpi {
+            background: #171a21; border: 1px solid #1e222a;
+            border-radius: 10px; padding: 14px 16px;
         }
+        .kpi-label { font-size: 12px; color: #8a92a0; }
+        .kpi-value { font-size: 26px; font-weight: 700; line-height: 1.25; margin-top: 2px; }
+        .kpi-sub { font-size: 11px; color: #6b7280; margin-top: 2px; }
+        .v-a { color: #fbbf24; }
+        .v-b { color: #60a5fa; }
+        .v-c { color: #9ca3af; }
+        .v-n { color: #e6e8eb; }
 
-        .back-link:hover {
-            text-decoration: underline;
+        .status-bar {
+            display: flex; align-items: center; gap: 12px; flex-wrap: wrap;
+            background: #12151b; border: 1px solid #1e222a; border-radius: 8px;
+            padding: 9px 14px; font-size: 12px; color: #8a92a0; margin-bottom: 18px;
         }
+        .status-bar .dot { width: 7px; height: 7px; border-radius: 50%; background: #22c55e; display: inline-block; }
+        .status-bar .dot.stale { background: #f59e0b; }
+        .status-bar .warn { color: #fbbf24; }
+        .status-bar .scope { margin-left: auto; color: #6b7280; }
 
-        /* 视图快捷 tab */
-        .tabs {
-            display: flex;
-            gap: 6px;
-            flex-wrap: wrap;
-            margin-bottom: 12px;
-        }
-
+        /* L1 视图 */
+        .tabs { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 14px; }
         .tab {
-            background: #171a21;
-            border: 1px solid #2a2f3a;
-            color: #c7ccd6;
-            border-radius: 6px;
-            padding: 6px 13px;
-            font-size: 13px;
-            cursor: pointer;
+            background: #171a21; border: 1px solid #2a2f3a; color: #c7ccd6;
+            border-radius: 7px; padding: 7px 15px; font-size: 13px; cursor: pointer;
         }
+        .tab:hover { border-color: #3b82f6; }
+        .tab.active { background: #1d4ed8; border-color: #1d4ed8; color: #fff; font-weight: 600; }
+        .tab .cnt { font-size: 11px; opacity: .8; margin-left: 5px; }
 
-        .tab:hover {
-            border-color: #3b82f6;
-        }
-
-        .tab.active {
-            background: #1d4ed8;
-            border-color: #1d4ed8;
-            color: #fff;
-        }
-
-        .tab .cnt {
-            color: #9ca3af;
-            font-size: 11px;
-            margin-left: 4px;
-        }
-
-        .tab.active .cnt {
-            color: #dbeafe;
-        }
-
-        /* 筛选栏 */
+        /* L2 筛选 */
         .filters {
-            display: flex;
-            gap: 10px;
-            flex-wrap: wrap;
-            margin-bottom: 18px;
-            align-items: center;
+            display: flex; gap: 10px; flex-wrap: wrap; align-items: center;
+            background: #12151b; border: 1px solid #1e222a;
+            border-radius: 8px; padding: 10px 12px; margin-bottom: 16px;
         }
-
-        .filters input,
-        .filters select {
-            background: #171a21;
-            border: 1px solid #2a2f3a;
-            color: #e6e8eb;
-            border-radius: 6px;
-            padding: 7px 10px;
-            font-size: 13px;
-            outline: none;
+        .filters input[type="text"], .filters select {
+            background: #171a21; border: 1px solid #2a2f3a; color: #e6e8eb;
+            border-radius: 6px; padding: 6px 10px; font-size: 13px; outline: none;
         }
-
-        .filters input:focus,
-        .filters select:focus {
-            border-color: #3b82f6;
+        .filters input[type="text"] { width: 240px; }
+        .filters input:focus, .filters select:focus { border-color: #3b82f6; }
+        .filters label { font-size: 12px; color: #9ca3af; display: flex; align-items: center; gap: 5px; cursor: pointer; }
+        .btn {
+            background: #1d4ed8; color: #fff; border: none; border-radius: 6px;
+            padding: 7px 14px; font-size: 13px; cursor: pointer;
         }
+        .btn:hover { background: #2563eb; }
+        .btn.ghost { background: #171a21; border: 1px solid #2a2f3a; color: #c7ccd6; }
+        .btn.ghost:hover { border-color: #3b82f6; }
 
-        .filters .btn {
-            background: #1d4ed8;
-            color: #fff;
-            border: none;
-            border-radius: 6px;
-            padding: 8px 16px;
-            font-size: 13px;
-            cursor: pointer;
+        /* L3 信号卡片 */
+        .signal-card {
+            background: #171a21; border: 1px solid #1e222a;
+            border-left: 3px solid #3b82f6; border-radius: 9px;
+            padding: 14px 18px; margin-bottom: 10px;
         }
+        .signal-card.tier-A { border-left-color: #fbbf24; }
+        .signal-card.tier-B { border-left-color: #3b82f6; }
+        .signal-card.tier-C { border-left-color: #4b5563; }
 
-        .filters .btn:hover {
-            background: #2563eb;
-        }
-
-        .filters label {
-            font-size: 12px;
-            color: #8a92a0;
-            display: flex;
-            align-items: center;
-            gap: 4px;
-            cursor: pointer;
-        }
-
-        .meta {
-            font-size: 12px;
-            color: #6b7280;
-            margin-bottom: 16px;
-        }
-
-        /* 分步统计卡片 */
-        .grid-title {
-            font-size: 13px;
-            color: #c7ccd6;
-            margin: 4px 0 6px;
-            font-weight: 600;
-        }
-
-        .grid-note {
-            font-size: 12px;
-            color: #8a92a0;
-            margin-bottom: 12px;
-        }
-
-        .grid {
-            display: grid;
-            gap: 12px;
-            grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
-            margin-bottom: 24px;
-        }
-
-        .card {
-            background: #171a21;
-            border: 1px solid #1e222a;
-            border-radius: 10px;
-            padding: 14px 16px;
-        }
-
-        .card .stage-name {
-            font-size: 12px;
-            color: #8a92a0;
-            margin-bottom: 8px;
-            font-weight: 500;
-        }
-
-        .card .nums {
-            display: flex;
-            gap: 18px;
-        }
-
-        .card .nums .num {
-            font-size: 22px;
-            font-weight: 700;
-        }
-
-        .card .nums .lbl {
-            font-size: 11px;
-            color: #6b7280;
-        }
-
-        .card .nums .num.pass {
-            color: #22c55e;
-        }
-
-        .card .nums .num.drop {
-            color: #ef4444;
-        }
-
-        /* 日志列表 */
-        .log-row {
-            background: #171a21;
-            border: 1px solid #1e222a;
-            border-left: 3px solid #4b5563;
-            border-radius: 8px;
-            padding: 10px 14px;
-            margin-bottom: 8px;
-        }
-
-        .log-row.passed {
-            border-left-color: #22c55e;
-        }
-
-        .log-row.dropped {
-            border-left-color: #ef4444;
-        }
-
-        .log-row .top {
-            display: flex;
-            align-items: center;
-            gap: 8px;
-            flex-wrap: wrap;
-        }
-
+        .card-top { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
         .badge {
-            display: inline-block;
-            padding: 2px 8px;
-            border-radius: 4px;
-            font-size: 11px;
-            font-weight: 700;
+            display: inline-block; padding: 2px 8px; border-radius: 5px;
+            font-size: 11px; font-weight: 650; white-space: nowrap;
         }
-
-        .badge.stage {
-            background: #1e3a5f;
-            color: #93c5fd;
+        .badge.tier-A { background: #3b2d06; color: #fcd34d; }
+        .badge.tier-B { background: #172554; color: #93c5fd; }
+        .badge.tier-C { background: #262b36; color: #d1d5db; }
+        .badge.state-open { background: #0d2b1d; color: #86efac; }
+        .badge.state-watch { background: #262b36; color: #9ca3af; }
+        .badge.sent-pos { background: #3b1015; color: #fca5a5; }
+        .badge.sent-neg { background: #0a2b1c; color: #86efac; }
+        .badge.sent-neu { background: #262b36; color: #9ca3af; }
+        .badge.second { background: #2e1a47; color: #c4b5fd; }
+        .symbol {
+            font-size: 16px; font-weight: 700; color: #f3f4f6; letter-spacing: .3px;
         }
-
-        .badge.pass {
-            background: #052e16;
-            color: #4ade80;
+        .asset-name { font-size: 12px; color: #8a92a0; }
+        .card-score {
+            margin-left: auto; font-size: 12px; color: #9ca3af; white-space: nowrap;
         }
+        .card-score b { font-size: 15px; color: #e6e8eb; }
 
-        .badge.drop {
-            background: #450a0a;
-            color: #f87171;
-        }
-
-        .id-chip {
-            font-size: 11px;
-            color: #7d8aa0;
-            cursor: pointer;
-            background: #111827;
-            border: 1px solid #232a36;
-            border-radius: 4px;
-            padding: 1px 6px;
-        }
-
-        .id-chip:hover {
-            background: #1e3a5f;
-            color: #93c5fd;
-        }
-
-        .time {
-            margin-left: auto;
-            font-size: 11px;
-            color: #6b7280;
-            flex-shrink: 0;
-        }
-
-        /* 行首：标题 · 币种（人话，优先） */
         .headline {
-            margin-top: 8px;
-            display: flex;
-            align-items: baseline;
-            gap: 8px;
-            flex-wrap: wrap;
+            margin-top: 8px; font-size: 14px; color: #e6e8eb; font-weight: 500;
         }
+        .headline.muted { color: #6b7280; font-weight: 400; }
 
-        .headline .sym {
-            font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-            font-size: 13px;
-            font-weight: 700;
-            color: #fbbf24;
-            background: #231a05;
-            border: 1px solid #4a3a0a;
-            border-radius: 4px;
-            padding: 1px 7px;
+        .context {
+            margin-top: 7px; display: flex; gap: 8px; flex-wrap: wrap; align-items: center;
+            font-size: 12px; color: #9ca3af;
         }
+        .ctx-chip {
+            background: #111827; border: 1px solid #232a36;
+            border-radius: 4px; padding: 2px 8px;
+        }
+        .ctx-chip.warn { background: #2b1e07; border-color: #5a3f0b; color: #fbbf24; }
+        .ctx-chip.ok { background: #0d2318; border-color: #1e4630; color: #86efac; }
 
-        .headline .title-text {
-            font-size: 14px;
-            color: #e6e8eb;
-            font-weight: 500;
+        .trade {
+            margin-top: 10px; display: grid; gap: 8px;
+            grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+            background: #12151b; border: 1px solid #1e222a;
+            border-radius: 7px; padding: 10px 12px;
         }
+        .trade-item .k { font-size: 11px; color: #6b7280; }
+        .trade-item .v { font-size: 13px; font-weight: 600; color: #e6e8eb; margin-top: 1px; }
+        .trade-item .v.up { color: #ef4444; }
+        .trade-item .v.down { color: #22c55e; }
+        .trade-trigger { grid-column: 1 / -1; }
 
-        .headline .title-text.muted {
-            color: #6b7280;
-            font-weight: 400;
+        .source {
+            margin-top: 10px; font-size: 12px; color: #7d8aa0;
         }
-
-        .reason {
-            margin-top: 6px;
-            font-size: 12px;
-            color: #fca5a5;
-            background: #1f1115;
-            border-radius: 5px;
-            padding: 5px 8px;
+        .source summary { cursor: pointer; color: #93c5fd; }
+        .source-body {
+            margin-top: 8px; padding: 10px 12px; background: #11141a;
+            border: 1px solid #1e222a; border-radius: 6px; line-height: 1.7;
         }
-
-        .reason.pass-reason {
-            color: #86efac;
-            background: #0d1f14;
-        }
-
-        .metrics {
-            margin-top: 8px;
-            display: flex;
-            gap: 6px;
-            flex-wrap: wrap;
-        }
-
-        .metric {
-            font-size: 11px;
-            color: #9ca3af;
-            background: #111827;
-            border: 1px solid #232a36;
-            border-radius: 4px;
-            padding: 2px 7px;
-            font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-        }
-
-        .metric[title] {
-            cursor: help;
-        }
+        .source-body a { color: #93c5fd; text-decoration: none; }
+        .source-body a:hover { text-decoration: underline; }
+        .source-body .orig { color: #c7ccd6; word-break: break-word; }
+        .source-body .meta-line { color: #6b7280; font-size: 11px; margin-top: 4px; }
 
         .empty {
-            text-align: center;
-            color: #6b7280;
-            padding: 40px 0;
-            font-size: 13px;
+            text-align: center; color: #6b7280; padding: 48px 0; font-size: 13px;
+            background: #171a21; border: 1px solid #1e222a; border-radius: 9px;
         }
+        .more-wrap { text-align: center; margin-top: 16px; }
+        .loading { color: #6b7280; font-size: 13px; padding: 20px; text-align: center; }
 
-        /* 字段图例 */
-        .legend {
-            background: #12151b;
-            border: 1px solid #1e222a;
-            border-radius: 8px;
-            padding: 10px 14px;
-            margin-bottom: 18px;
-            font-size: 12px;
-        }
-
-        .legend summary {
-            cursor: pointer;
-            color: #93c5fd;
-            font-size: 13px;
-        }
-
-        .legend table {
-            margin-top: 10px;
-            border-collapse: collapse;
-            width: 100%;
-        }
-
-        .legend th,
-        .legend td {
-            text-align: left;
-            padding: 4px 10px 4px 0;
-            vertical-align: top;
-            border-bottom: 1px solid #1a1f27;
-        }
-
-        .legend th {
-            color: #8a92a0;
-            font-weight: 500;
-        }
-
-        .legend td.k {
-            font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-            color: #fbbf24;
-            white-space: nowrap;
-        }
-
-        .legend td.l {
-            color: #d1d5db;
-            white-space: nowrap;
-        }
-
-        .legend td.d {
-            color: #8a92a0;
+        @media (max-width: 768px) {
+            .container { padding: 14px 12px 40px; }
+            .filters input[type="text"] { width: 100%; }
+            .trade { grid-template-columns: repeat(2, 1fr); }
+            .card-score { margin-left: 0; }
         }
     </style>
 </head>
@@ -406,218 +183,351 @@
     <div class="container">
         <header>
             <div>
-                <h1>📡 催化剂逐步追溯</h1>
-                <p>每个 catalyst 在每一步筛选（L1 分类 → G1 分级 → G2 共振 → G6 信号 → 二阶/G3-G5）的 通过/被拦 + 原因 + 关键数值</p>
+                <h1>🚀 催化剂决策台</h1>
+                <p>从海量消息收敛到可跟踪信号：先看档位与价格状态，再看出入场参考，最后按需溯源</p>
             </div>
-            <a class="back-link" href="/">← 返回工作台</a>
+            <a class="nav-link" href="/catalyst/trace">🔍 管道追溯审计 ↗</a>
         </header>
+
+        <div class="kpi-grid" id="kpi"></div>
+        <div class="status-bar" id="status-bar">加载中…</div>
 
         <div class="tabs" id="tabs"></div>
 
-        <div class="filters">
-            <input type="date" id="f-date" title="日期">
-            <input type="text" id="f-cat" placeholder="催化剂 ID…" style="width:120px">
-            <input type="text" id="f-q" placeholder="搜索 标题 / 币种 / 催化剂ID…">
-            <button class="btn" onclick="load()">查询</button>
-            <label><input type="checkbox" id="f-autorefresh" onchange="toggleAuto()"> 自动刷新(30s)</label>
+        <div class="filters" id="filters">
+            <input type="text" id="f-q" placeholder="搜索币种 / 事件关键词…" onkeydown="if(event.key==='Enter')load(true)">
+            <select id="f-sort" onchange="load(true)">
+                <option value="score">质量分从高到低</option>
+                <option value="new">最新发布</option>
+                <option value="rr">盈亏比从高到低</option>
+                <option value="expiry">即将过期</option>
+            </select>
+            <label><input type="checkbox" id="f-hide-trade"> 隐藏交易参数（截图模式）</label>
+            <label><input type="checkbox" id="f-autorefresh" onchange="toggleAuto()"> 自动刷新(60s)</label>
+            <button class="btn" onclick="load(true)">刷新</button>
         </div>
 
-        <div class="meta" id="meta">加载中…</div>
-
-        <div class="grid-title">各步骤当日计数</div>
-        <div class="grid-note">说明：每张卡 = 该步骤当日 trace 的独立计数（通过/被拦），<b>不是串联漏斗</b>；同一催化剂会在多步各计一次。默认「关键决策」视图已折叠 G6 通过洪水，但卡片数字仍为该步骤当日全量。</div>
-        <div class="grid" id="summary"></div>
-
-        <details class="legend" id="legend"></details>
-
-        <div id="entries">
-            <div class="empty">加载中…</div>
-        </div>
+        <div id="entries"><div class="loading">加载中…</div></div>
+        <div class="more-wrap" id="more-wrap"></div>
     </div>
 
     <script>
-        const STAGE_CN = {
-            "L1_classify": "L1 分类",
-            "G1_grade": "G1 分级",
-            "G2_resonance": "G2 共振",
-            "G6_signal": "G6 信号",
-            "SO_second_order": "二阶展开",
-            "SO_resonance_refresh": "二阶共振刷新",
-            "G3G5_recalc": "G3-G5 重算",
+        const DEFAULT_DICT = {
+            tier: { A: '重点关注', B: '可跟踪', C: '仅观察' },
+            status: { open: '可动作', watch: '观察池', invalid: '已失效', expired: '已过期', done: '已结束' },
+            resonance_state: {
+                confirmed: '价格已充分反应（别追高）',
+                weak: '价格弱反应（可继续跟踪）',
+                pending: '价格尚未反应（未进信号池）',
+                divergent: '价格与事件方向背离（别接飞刀）'
+            },
+            technical_state: { up: '上行', range: '震荡', down: '下行' },
+            kind: { structural: '结构性', event: '一次性事件', sentiment: '情绪面', noise: '噪声' },
+            ai_sentiment: { bullish: '利好', positive: '利好', bearish: '利空', negative: '利空', neutral: '中性' }
         };
 
-        // 快捷视图 tab：key=折叠 G6 通过的决策视图；空=全部；passed0=仅被拦；其余=单阶段
         const TABS = [
-            { key: "key", label: "关键决策" },
-            { key: "", label: "全部" },
-            { key: "passed0", label: "仅被拦" },
-            { key: "L1_classify", label: "L1 分类" },
-            { key: "G1_grade", label: "G1 分级" },
-            { key: "G2_resonance", label: "G2 共振" },
-            { key: "G6_signal", label: "G6 信号" },
-            { key: "SO_second_order", label: "二阶展开" },
-            { key: "G3G5_recalc", label: "G3-G5 重算" },
+            { key: 'action', label: '可动作' },
+            { key: 'watch', label: '观察池' },
+            { key: 'events', label: '今日事件流' },
+            { key: 'trace', label: '管道追溯审计 ↗' }
         ];
 
-        let currentTab = "key";
-        let legendMap = {};
+        let dict = DEFAULT_DICT;
+        let overview = {};
+        let currentTab = 'action';
+        let offset = 0;
+        let loaded = 0;
+        const LIMIT = 30;
         let autoTimer = null;
 
-        function toggleAuto () {
+        function esc(s) {
+            return String(s == null ? '' : s).replace(/[&<>"']/g, c => ({
+                '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+            })[c]);
+        }
+
+        function tr(group, val, fallback) {
+            const m = dict[group] || DEFAULT_DICT[group] || {};
+            return m[val] || fallback || val || '';
+        }
+
+        function safeUrl(u) {
+            if (!u || typeof u !== 'string') return '';
+            return /^https?:\/\//i.test(u) ? u : '';
+        }
+
+        function num(v, digits) {
+            if (v == null || v === '') return null;
+            const n = Number(v);
+            return Number.isFinite(n) ? (digits == null ? String(n) : n.toFixed(digits)) : null;
+        }
+
+        function price(v) {
+            const n = num(v);
+            if (n == null) return '';
+            return '$' + (Math.abs(n) >= 100 ? n.toFixed(2) : n >= 1 ? n.toFixed(4) : n.toPrecision(4));
+        }
+
+        function pct(entry, target) {
+            const e = Number(entry), t = Number(target);
+            if (!e || !Number.isFinite(t)) return null;
+            const p = (t - e) / e * 100;
+            return (p >= 0 ? '+' : '') + p.toFixed(1) + '%';
+        }
+
+        function isJunkTitle(t) {
+            if (!t) return true;
+            const s = String(t).trim();
+            return s.length < 6 || /^作者\s*[:：]/.test(s) || /^[\W_]+$/.test(s);
+        }
+
+        function headlineOf(r) {
+            if (!isJunkTitle(r.catalyst_title_cn)) return r.catalyst_title_cn;
+            if (r.ai_summary && String(r.ai_summary).trim()) return r.ai_summary;
+            if (!isJunkTitle(r.catalyst_title)) return r.catalyst_title;
+            return '（该事件未提供可读标题，请展开溯源查看）';
+        }
+
+        function relTime(iso) {
+            if (!iso) return '';
+            const t = new Date(String(iso).replace(' ', 'T'));
+            if (isNaN(t.getTime())) return '';
+            const mins = Math.round((Date.now() - t.getTime()) / 60000);
+            if (mins < 1) return '刚刚';
+            if (mins < 60) return mins + ' 分钟前';
+            const hrs = Math.round(mins / 60);
+            if (hrs < 48) return hrs + ' 小时前';
+            return Math.round(hrs / 24) + ' 天前';
+        }
+
+        function remainText(iso) {
+            if (!iso) return '';
+            const t = new Date(String(iso).replace(' ', 'T'));
+            if (isNaN(t.getTime())) return '';
+            const hrs = Math.round((t.getTime() - Date.now()) / 3600000);
+            if (hrs <= 0) return '已过期';
+            if (hrs < 48) return '剩 ' + hrs + ' 小时';
+            return '剩 ' + Math.round(hrs / 24) + ' 天';
+        }
+
+        function toggleAuto() {
             if (document.getElementById('f-autorefresh').checked) {
-                autoTimer = setInterval(load, 30000);
+                autoTimer = setInterval(() => load(true), 60000);
             } else if (autoTimer) {
                 clearInterval(autoTimer);
                 autoTimer = null;
             }
         }
 
-        function esc (s) {
-            return String(s == null ? "" : s).replace(/[&<>"']/g, c => ({
-                '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
-            })[c]);
-        }
-
-        function fmtMetric (v) {
-            if (v == null || v === "null") return "—";
-            if (v === true) return "是";
-            if (v === false) return "否";
-            if (typeof v === 'number') return (Number.isInteger(v) ? v : v.toFixed(4));
-            return v;
-        }
-
-        function metricTip (k) {
-            const l = legendMap[k];
-            return l ? `${l.label}：${l.desc}` : "";
-        }
-
-        function renderTabs () {
-            const el = document.getElementById('tabs');
-            el.innerHTML = TABS.map(t => {
-                const active = t.key === currentTab ? ' active' : '';
-                return `<button class="tab${active}" onclick="switchTab('${t.key}')">${esc(t.label)}</button>`;
-            }).join('');
-        }
-
-        function switchTab (key) {
-            currentTab = key;
-            renderTabs();
-            load();
-        }
-
-        function renderLegend (legend) {
-            legendMap = legend || {};
-            const keys = Object.keys(legendMap);
-            const el = document.getElementById('legend');
-            if (!keys.length) { el.style.display = 'none'; return; }
-            const rows = keys.map(k => {
-                const l = legendMap[k] || {};
-                return `<tr><td class="k">${esc(k)}</td><td class="l">${esc(l.label || '')}</td><td class="d">${esc(l.desc || '')}</td></tr>`;
-            }).join('');
-            el.innerHTML = `<summary>📖 字段说明（点击展开）</summary>
-                <table><thead><tr><th>字段</th><th>含义</th><th>取值 / 说明</th></tr></thead>
-                <tbody>${rows}</tbody></table>`;
-        }
-
-        async function load () {
-            const params = new URLSearchParams();
-            const d = document.getElementById('f-date').value;
-            const cat = document.getElementById('f-cat').value.trim();
-            const q = document.getElementById('f-q').value.trim();
-            if (currentTab === "key") params.set('view', 'key');
-            else if (currentTab === "passed0") params.set('passed', '0');
-            else if (currentTab) params.set('stage', currentTab);
-            if (d) params.set('date', d);
-            if (cat) params.set('catalyst_id', cat);
-            if (q) params.set('q', q);
-            params.set('limit', 300);
-
-            try {
-                const resp = await fetch('/api/catalyst/trace?' + params.toString());
-                const json = await resp.json();
-                if (!json.ok) throw new Error(json.error || '请求失败');
-                render(json);
-            } catch (e) {
-                document.getElementById('entries').innerHTML = '<div class="empty">加载失败: ' + esc(e.message) + '</div>';
-            }
-        }
-
-        function render (json) {
-            renderLegend(json.legend);
-
-            document.getElementById('meta').textContent =
-                `日期 ${json.date} · 共 ${json.total} 条 · 当前显示前 ${json.entries.length} 条` +
-                (json.dates.length ? `（可用日志日期：${json.dates.slice(0, 10).join(', ')}${json.dates.length > 10 ? '…' : ''}）` : '');
-
-            // 分步统计
-            const sg = document.getElementById('summary');
-            if (!json.summary.length) {
-                sg.innerHTML = '<div class="card" style="grid-column:1/-1;color:#6b7280">当日无 trace 数据，请先运行管道（phase_catalyst_pipeline.py --fast --slow）生成逐步追溯日志</div>';
-            } else {
-                sg.innerHTML = json.summary.map(s => `
-                    <div class="card">
-                        <div class="stage-name">${esc(STAGE_CN[s.stage] || s.stage)}</div>
-                        <div class="nums">
-                            <div><div class="num pass">${s.passed}</div><div class="lbl">通过</div></div>
-                            <div><div class="num drop">${s.dropped}</div><div class="lbl">被拦</div></div>
-                        </div>
-                    </div>`).join('');
-            }
-
-            // 日志列表
-            const el = document.getElementById('entries');
-            if (!json.entries.length) {
-                el.innerHTML = '<div class="empty">该筛选条件下无日志</div>';
+        function switchTab(key) {
+            if (key === 'trace') {
+                window.location.href = '/catalyst/trace';
                 return;
             }
-            el.innerHTML = json.entries.map(r => {
-                const stageName = STAGE_CN[r.stage] || r.stage || '?';
-                const pass = !!r.passed;
-                const catChip = r.catalyst_id != null ?
-                    `<span class="id-chip" title="点击过滤该催化剂" onclick="filterCat(${r.catalyst_id})">catalyst #${r.catalyst_id}</span>` : '';
-                const assetChip = r.asset_id != null ?
-                    `<span class="id-chip" title="打开该资产投研页" onclick="filterAsset(${r.asset_id})">asset #${r.asset_id}</span>` : '';
+            currentTab = key;
+            document.getElementById('filters').style.display = 'flex';
+            renderTabs();
+            load(true);
+        }
 
-                // 行首：事件标题 · 币种（人话优先；裸 ID 降为次要 chip）
-                let headline = '';
-                if (r.symbol) headline += `<span class="sym">${esc(r.symbol)}</span>`;
-                if (r.title) headline += `<span class="title-text">${esc(r.title)}</span>`;
-                if (!headline) {
-                    headline = `<span class="title-text muted">（无标题 · catalyst #${r.catalyst_id != null ? r.catalyst_id : '?'}）</span>`;
-                }
-
-                const reasonHtml = r.reason ?
-                    `<div class="reason${pass ? ' pass-reason' : ''}">${pass ? '✓' : '⚠'} ${esc(r.reason)}</div>` : '';
-                const metricsHtml = Object.entries(r.metrics || {}).length ?
-                    `<div class="metrics">${Object.entries(r.metrics).map(([k, v]) =>
-                        `<span class="metric" title="${esc(metricTip(k))}">${esc(k)}=${esc(fmtMetric(v))}</span>`).join('')}</div>` : '';
-                return `
-                <div class="log-row ${pass ? 'passed' : 'dropped'}">
-                    <div class="top">
-                        <span class="badge stage">${esc(stageName)}</span>
-                        <span class="badge ${pass ? 'pass' : 'drop'}">${pass ? '✓ 通过' : '✗ 被拦'}</span>
-                        ${catChip}${assetChip}
-                        <span class="time">${esc(r.ts || '')}</span>
-                    </div>
-                    <div class="headline">${headline}</div>
-                    ${reasonHtml}
-                    ${metricsHtml}
-                </div>`;
+        function renderTabs() {
+            const counts = {
+                action: overview.actionable_open,
+                watch: overview.watch_open,
+                events: null
+            };
+            document.getElementById('tabs').innerHTML = TABS.map(t => {
+                const active = t.key === currentTab ? ' active' : '';
+                const cnt = counts[t.key] != null ? `<span class="cnt">${counts[t.key]}</span>` : '';
+                return `<button class="tab${active}" onclick="switchTab('${t.key}')">${esc(t.label)}${cnt}</button>`;
             }).join('');
         }
 
-        function filterCat (id) {
-            document.getElementById('f-cat').value = id;
-            load();
+        function renderOverview() {
+            const o = overview;
+            const cards = [
+                { label: '重点关注（A）', value: o.tier_open ? (o.tier_open.A || 0) : '—', cls: 'v-a', sub: '最高优先级，出现即看' },
+                { label: '可跟踪（B）', value: o.tier_open ? (o.tier_open.B || 0) : '—', cls: 'v-b', sub: '默认展示的可动作信号' },
+                { label: '仅观察（C）', value: o.watch_open != null ? o.watch_open : '—', cls: 'v-c', sub: '强度不足，不主动推送' },
+                { label: '24h 新增信号', value: o.new_24h != null ? o.new_24h : '—', cls: 'v-n', sub: '全档位新增' },
+                { label: '平均质量分', value: o.avg_score != null ? o.avg_score : '—', cls: 'v-n', sub: '全部 open 信号' }
+            ];
+            document.getElementById('kpi').innerHTML = cards.map(c => `
+                <div class="kpi">
+                    <div class="kpi-label">${esc(c.label)}</div>
+                    <div class="kpi-value ${c.cls}">${esc(c.value)}</div>
+                    <div class="kpi-sub">${esc(c.sub)}</div>
+                </div>`).join('');
+
+            const stale = !o.slow_latest_run || (Date.now() - new Date(o.slow_latest_run.replace(' ', 'T')).getTime()) > 4 * 3600 * 1000;
+            const warn = o.actionable_open === 0 ? '<span class="warn">⚠️ 当前无 A/B 级可动作信号，建议切到「观察池」</span>' : '';
+            document.getElementById('status-bar').innerHTML = `
+                <span class="dot${stale ? ' stale' : ''}"></span>
+                <span>决策管道更新：${esc(o.slow_latest_run ? o.slow_latest_run.replace('T', ' ').slice(0, 16) : '未知')} UTC</span>
+                <span>信源 ${esc(o.source_count_7d != null ? o.source_count_7d : '—')} 个 · 深度复核覆盖 ${esc(o.g5_coverage_pct != null ? o.g5_coverage_pct + '%' : '—')}</span>
+                ${warn}
+                <span class="scope">${esc(o.note || '一条记录 = 一个（事件 × 资产）信号对')}</span>`;
         }
 
-        function filterAsset (id) {
-            window.open('/research/' + id, '_blank');
+        function renderTrade(r, hide) {
+            if (hide || r.status !== 'open') return '';
+            const ep = r.entry_price, sl = r.stop_loss, tp = r.take_profit;
+            if (!r.entry_trigger && ep == null && sl == null && tp == null && r.rr_ratio == null) return '';
+            const upPct = pct(ep, tp), dnPct = pct(ep, sl);
+            return `<div class="trade">
+                ${r.entry_trigger ? `<div class="trade-item trade-trigger"><div class="k">触发条件</div><div class="v">${esc(r.entry_trigger)}</div></div>` : ''}
+                ${ep != null ? `<div class="trade-item"><div class="k">参考入场</div><div class="v">${esc(price(ep))}</div></div>` : ''}
+                ${sl != null ? `<div class="trade-item"><div class="k">止损</div><div class="v down">${esc(price(sl))}${dnPct != null ? ' (' + esc(dnPct) + ')' : ''}</div></div>` : ''}
+                ${tp != null ? `<div class="trade-item"><div class="k">目标</div><div class="v up">${esc(price(tp))}${upPct != null ? ' (' + esc(upPct) + ')' : ''}</div></div>` : ''}
+                ${r.rr_ratio != null ? `<div class="trade-item"><div class="k">盈亏比</div><div class="v">${esc(num(r.rr_ratio, 2))}</div></div>` : ''}
+            </div>`;
         }
 
-        // 初始化
-        renderTabs();
-        load();
+        function renderSignalCard(r, hideTrade) {
+            const tier = r.tier || 'C';
+            const tierCn = tr('tier', tier, '未分级');
+            const sent = r.ai_sentiment ? tr('ai_sentiment', r.ai_sentiment, '') : '';
+            const sentCls = ['bullish', 'positive'].includes(r.ai_sentiment) ? 'sent-pos'
+                : ['bearish', 'negative'].includes(r.ai_sentiment) ? 'sent-neg' : 'sent-neu';
+            const resCn = tr('resonance_state', r.resonance_state, '价格反应未知');
+            const warn = ['confirmed', 'divergent'].includes(r.resonance_state);
+            const techCn = r.technical_state ? tr('technical_state', r.technical_state, '') : '';
+            const kindCn = r.kind ? tr('kind', r.kind, '') : '';
+            const orig = r.catalyst_title_cn || r.catalyst_title || '（无原文标题）';
+            const url = safeUrl(r.source_url);
+
+            return `<div class="signal-card tier-${esc(tier)}">
+                <div class="card-top">
+                    <span class="badge tier-${esc(tier)}">${esc(tier)} · ${esc(tierCn)}</span>
+                    <span class="badge state-${esc(r.status || 'open')}">${esc(tr('status', r.status, '观察'))}</span>
+                    ${sent ? `<span class="badge ${sentCls}">${esc(sent)}</span>` : ''}
+                    ${r.is_second_order ? '<span class="badge second">二阶扩散</span>' : ''}
+                    <span class="symbol">${esc(r.symbol || '未知标的')}</span>
+                    ${r.asset_name ? `<span class="asset-name">${esc(r.asset_name)}</span>` : ''}
+                    <span class="card-score">质量分 <b>${esc(r.composite_score != null ? r.composite_score : '—')}</b>${r.expires_at ? ' · ' + esc(remainText(r.expires_at)) : ''}</span>
+                </div>
+                <div class="headline${isJunkTitle(headlineOf(r)) ? ' muted' : ''}">${esc(headlineOf(r))}</div>
+                <div class="context">
+                    <span class="ctx-chip${warn ? ' warn' : ''}">${warn ? '⚠️ ' : ''}${esc(resCn)}${r.resonance_score != null ? ' · ' + esc(r.resonance_score) + '分' : ''}</span>
+                    ${kindCn ? `<span class="ctx-chip">${esc(kindCn)}</span>` : ''}
+                    ${r.fundamental_pass === true ? '<span class="ctx-chip ok">基本面 ✓</span>' : ''}
+                    ${techCn ? `<span class="ctx-chip">技术面 ${esc(techCn)}</span>` : ''}
+                    ${r.published_at ? `<span class="ctx-chip">${esc(relTime(r.published_at))}</span>` : ''}
+                </div>
+                ${renderTrade(r, hideTrade)}
+                <details class="source">
+                    <summary>展开溯源（原文 / 信源 / 决策链路）</summary>
+                    <div class="source-body">
+                        <div class="orig">${esc(orig)}</div>
+                        <div class="meta-line">
+                            信源：${esc(r.source || '未知')} · 发布：${esc(r.published_at ? String(r.published_at).replace('T', ' ').slice(0, 19) : '未知')}
+                            · 事件 #${esc(r.catalyst_id)} · 资产 #${esc(r.asset_id)}
+                        </div>
+                        <div class="meta-line">
+                            <a href="/catalyst/trace?catalyst_id=${esc(r.catalyst_id)}">查看该事件 7 步决策链路 ↗</a>
+                            ${url ? ` · <a href="${esc(url)}" target="_blank" rel="noopener noreferrer">打开原文 ↗</a>` : ''}
+                        </div>
+                    </div>
+                </details>
+            </div>`;
+        }
+
+        function renderEventCard(r) {
+            const syms = Array.isArray(r.related_assets)
+                ? r.related_assets.map(x => typeof x === 'string' ? x : (x.symbol || x.canonical_symbol || '')).filter(Boolean).join(' · ')
+                : '';
+            const title = !isJunkTitle(r.title_cn) ? r.title_cn : (!isJunkTitle(r.title) ? r.title : (r.summary || '（无标题）'));
+            const url = safeUrl(r.source_url);
+            return `<div class="signal-card tier-C">
+                <div class="card-top">
+                    <span class="badge sent-neu">${esc(r.category || '事件')}</span>
+                    ${syms ? `<span class="symbol">${esc(syms)}</span>` : ''}
+                    <span class="card-score">${esc(relTime(r.published_at))}</span>
+                </div>
+                <div class="headline${isJunkTitle(title) ? ' muted' : ''}">${esc(title)}</div>
+                ${r.summary ? `<div class="context"><span class="ctx-chip">${esc(r.summary)}</span></div>` : ''}
+                <details class="source">
+                    <summary>展开溯源</summary>
+                    <div class="source-body">
+                        <div class="orig">${esc(r.title || '（无原文标题）')}</div>
+                        <div class="meta-line">信源：${esc(r.source || '未知')} · 事件 #${esc(r.catalyst_id)} · 关联标的 ${esc(r.n_assets || 0)} 个</div>
+                        <div class="meta-line">
+                            <a href="/catalyst/trace?catalyst_id=${esc(r.catalyst_id)}">查看该事件决策链路 ↗</a>
+                            ${url ? ` · <a href="${esc(url)}" target="_blank" rel="noopener noreferrer">打开原文 ↗</a>` : ''}
+                        </div>
+                    </div>
+                </details>
+            </div>`;
+        }
+
+        function buildParams(reset) {
+            if (reset) { offset = 0; loaded = 0; }
+            const p = new URLSearchParams();
+            p.set('limit', LIMIT);
+            p.set('offset', offset);
+            const q = document.getElementById('f-q').value.trim();
+            if (q) p.set('q', q);
+            if (currentTab === 'events') {
+                p.set('window_days', '2');
+            } else {
+                p.set('status', 'open');
+                p.set('hours', '0');  // 与 overview 的 open 总数严格同源，不被 7 天默认窗口截断
+                p.set('tier', currentTab === 'action' ? 'A,B' : 'C');
+                const sort = document.getElementById('f-sort').value;
+                p.set('sort', sort === 'new' ? 'created_at' : sort === 'rr' ? 'rr_ratio' : sort === 'expiry' ? 'expires_at' : 'composite_score');
+                p.set('order_dir', sort === 'expiry' ? 'asc' : 'desc');
+            }
+            return p;
+        }
+
+        async function loadOverview() {
+            try {
+                const resp = await fetch('/api/catalyst/overview');
+                const json = await resp.json();
+                if (!json.ok) return;
+                overview = json.overview || {};
+                if (json.dict_cn) dict = json.dict_cn;
+                renderOverview();
+                renderTabs();
+            } catch (e) { /* 首屏降级：列表仍可用 */ }
+        }
+
+        async function load(reset) {
+            const el = document.getElementById('entries');
+            if (reset) el.innerHTML = '<div class="loading">加载中…</div>';
+            document.getElementById('more-wrap').innerHTML = '';
+            const url = currentTab === 'events'
+                ? '/api/catalysts?' + buildParams(reset).toString()
+                : '/api/catalyst/signals?' + buildParams(reset).toString();
+            try {
+                const resp = await fetch(url);
+                const json = await resp.json();
+                if (!json.ok) throw new Error(json.error || '请求失败');
+                const rows = currentTab === 'events' ? (json.data && json.data.events) || [] : json.data || [];
+                const hide = document.getElementById('f-hide-trade').checked;
+                const html = rows.map(r => currentTab === 'events' ? renderEventCard(r) : renderSignalCard(r, hide)).join('');
+                if (reset) {
+                    el.innerHTML = html || '<div class="empty">该筛选条件下暂无信号</div>';
+                } else {
+                    el.insertAdjacentHTML('beforeend', html);
+                }
+                loaded += rows.length;
+                offset += rows.length;
+                if (rows.length === LIMIT) {
+                    document.getElementById('more-wrap').innerHTML =
+                        '<button class="btn ghost" onclick="load(false)">加载更多</button>';
+                }
+            } catch (e) {
+                if (reset) el.innerHTML = '<div class="empty">加载失败：' + esc(e.message) + '</div>';
+            }
+        }
+
+        // 交易参数开关即时生效（无额外请求）
+        document.getElementById('f-hide-trade').addEventListener('change', () => load(true));
+
+        loadOverview();
+        load(true);
     </script>
 </body>
 

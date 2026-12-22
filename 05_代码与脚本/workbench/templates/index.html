@@ -4925,12 +4925,12 @@
             gap: 12px;
         }
 
-        /* ── 催化剂模块 ── */
+        /* ── 催化剂决策概览入口卡（与 /catalyst 同源口径） ── */
         .cat-stats-grid {
             display: grid;
             grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
             gap: 12px;
-            margin-bottom: 20px;
+            margin-bottom: 16px;
         }
 
         .cat-stat-card {
@@ -4943,7 +4943,6 @@
         .cat-stat-label {
             font-size: 11px;
             color: #6b7280;
-            text-transform: uppercase;
             letter-spacing: 0.5px;
             margin-bottom: 6px;
         }
@@ -4961,257 +4960,179 @@
             margin-top: 4px;
         }
 
-        .cat-filter-bar {
-            display: flex;
-            gap: 16px;
-            flex-wrap: wrap;
-            align-items: center;
+        .cat-portal-banner {
+            background: linear-gradient(135deg, rgba(59, 130, 246, 0.12), rgba(124, 58, 237, 0.08));
+            border: 1px solid #263449;
+            border-radius: 12px;
+            padding: 18px 20px;
             margin-bottom: 16px;
-            padding-bottom: 14px;
-            border-bottom: 1px solid #1e222a;
-        }
-
-        .cat-filter-group {
             display: flex;
             align-items: center;
-            gap: 6px;
+            justify-content: space-between;
+            gap: 20px;
+            flex-wrap: wrap;
         }
 
-        .cat-filter-label {
+        .cat-portal-kicker {
             font-size: 11px;
-            color: #6b7280;
-            text-transform: uppercase;
-            letter-spacing: 0.5px;
-            margin-right: 2px;
-        }
-
-        .cat-filter-btn {
-            background: #171a21;
-            color: #9ca3af;
-            border: 1px solid #1e222a;
-            padding: 5px 10px;
-            border-radius: 6px;
-            cursor: pointer;
-            font-size: 12px;
-            transition: all 0.15s;
-        }
-
-        .cat-filter-btn:hover {
-            border-color: #374151;
-            color: #e6e8eb;
-        }
-
-        .cat-filter-btn.active {
-            background: rgba(59, 130, 246, 0.15);
-            border-color: #3b82f6;
-            color: #60a5fa;
-        }
-
-        .cat-sort-group select {
-            background: #171a21;
-            color: #e6e8eb;
-            border: 1px solid #1e222a;
-            padding: 5px 10px;
-            border-radius: 6px;
-            font-size: 12px;
-            cursor: pointer;
-        }
-
-        .cat-signal-list {
-            display: flex;
-            flex-direction: column;
-            gap: 10px;
-        }
-
-        .cat-signal-card {
-            background: #171a21;
-            border: 1px solid #1e222a;
-            border-radius: 10px;
-            padding: 14px 16px;
-            display: flex;
-            gap: 14px;
-            align-items: flex-start;
-            transition: all 0.15s;
-            cursor: pointer;
-        }
-
-        .cat-signal-card:hover {
-            border-color: #374151;
-            background: #1c2129;
-        }
-
-        .cat-tier-badge {
-            width: 36px;
-            height: 36px;
-            border-radius: 8px;
-            display: flex;
-            align-items: center;
-            justify-content: center;
-            font-weight: 800;
-            font-size: 16px;
-            color: #fff;
-            flex-shrink: 0;
-        }
-
-        .cat-tier-badge.A {
-            background: linear-gradient(135deg, #7c3aed, #a855f7);
-        }
-
-        .cat-tier-badge.B {
-            background: linear-gradient(135deg, #2563eb, #3b82f6);
-        }
-
-        .cat-tier-badge.C {
-            background: linear-gradient(135deg, #4b5563, #6b7280);
-        }
-
-        .cat-signal-main {
-            flex: 1;
-            min-width: 0;
-        }
-
-        .cat-signal-head {
-            display: flex;
-            align-items: center;
-            gap: 10px;
+            color: #93c5fd;
+            letter-spacing: 1px;
             margin-bottom: 6px;
         }
 
-        .cat-signal-symbol {
-            font-size: 15px;
+        .cat-portal-headline {
+            font-size: 19px;
             font-weight: 700;
             color: #f3f4f6;
-        }
-
-        .cat-signal-name {
-            font-size: 12px;
-            color: #9ca3af;
-        }
-
-        .cat-signal-event {
-            font-size: 13px;
-            color: #e6e8eb;
-            margin-bottom: 8px;
             line-height: 1.4;
         }
 
-        .cat-signal-meta {
+        .cat-portal-sub {
+            font-size: 12px;
+            color: #9ca3af;
+            margin-top: 6px;
+            line-height: 1.5;
+        }
+
+        .cat-portal-actions {
+            display: flex;
+            gap: 10px;
+            flex-wrap: wrap;
+            flex-shrink: 0;
+        }
+
+        .cat-portal-btn {
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            padding: 9px 16px;
+            border-radius: 8px;
+            font-size: 13px;
+            font-weight: 600;
+            text-decoration: none;
+            transition: all 0.15s;
+            white-space: nowrap;
+        }
+
+        .cat-portal-btn.primary {
+            background: #2563eb;
+            color: #fff;
+            border: 1px solid #3b82f6;
+        }
+
+        .cat-portal-btn.primary:hover {
+            background: #1d4ed8;
+        }
+
+        .cat-portal-btn.ghost {
+            background: #171a21;
+            color: #c7ccd6;
+            border: 1px solid #2b3340;
+        }
+
+        .cat-portal-btn.ghost:hover {
+            border-color: #4b5563;
+            color: #f3f4f6;
+        }
+
+        .cat-portal-preview-head {
+            font-size: 12px;
+            color: #9ca3af;
+            margin-bottom: 10px;
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            flex-wrap: wrap;
+        }
+
+        .cat-portal-preview-head a {
+            color: #93c5fd;
+            text-decoration: none;
+        }
+
+        .cat-portal-list {
+            display: flex;
+            flex-direction: column;
+            gap: 8px;
+        }
+
+        .cat-portal-row {
+            background: #171a21;
+            border: 1px solid #1e222a;
+            border-left: 3px solid #3b82f6;
+            border-radius: 8px;
+            padding: 11px 14px;
+            display: flex;
+            gap: 12px;
+            align-items: flex-start;
+        }
+
+        .cat-portal-row.tier-A { border-left-color: #a855f7; }
+        .cat-portal-row.tier-C { border-left-color: #4b5563; }
+
+        .cat-portal-row-main { flex: 1; min-width: 0; }
+
+        .cat-portal-row-top {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            flex-wrap: wrap;
+            margin-bottom: 5px;
+        }
+
+        .cat-portal-badge {
+            font-size: 10px;
+            font-weight: 700;
+            padding: 2px 7px;
+            border-radius: 4px;
+            background: rgba(59, 130, 246, 0.15);
+            color: #93c5fd;
+        }
+
+        .cat-portal-badge.A {
+            background: rgba(168, 85, 247, 0.16);
+            color: #d8b4fe;
+        }
+
+        .cat-portal-symbols {
+            font-size: 13px;
+            font-weight: 700;
+            color: #f3f4f6;
+        }
+
+        .cat-portal-row-title {
+            font-size: 13px;
+            color: #e6e8eb;
+            line-height: 1.45;
+            margin-bottom: 5px;
+        }
+
+        .cat-portal-row-meta {
+            font-size: 11px;
+            color: #7d8aa0;
             display: flex;
             gap: 12px;
             flex-wrap: wrap;
-            font-size: 11px;
-            color: #6b7280;
         }
 
-        .cat-signal-meta .meta-item {
-            display: flex;
-            align-items: center;
-            gap: 4px;
-        }
-
-        .cat-signal-score {
+        .cat-portal-row-score {
             flex-shrink: 0;
             text-align: right;
+            font-size: 12px;
+            color: #9ca3af;
         }
 
-        .cat-score-num {
-            font-size: 22px;
-            font-weight: 700;
+        .cat-portal-row-score b {
+            display: block;
+            font-size: 18px;
             color: #f3f4f6;
-            line-height: 1;
         }
 
-        .cat-score-label {
-            font-size: 10px;
+        .cat-portal-note {
+            font-size: 11px;
             color: #6b7280;
-            margin-top: 4px;
-            text-transform: uppercase;
-            letter-spacing: 0.5px;
-        }
-
-        .cat-signal-tags {
-            display: flex;
-            gap: 6px;
-            flex-wrap: wrap;
-            margin-top: 8px;
-        }
-
-        .cat-tag {
-            font-size: 10px;
-            padding: 2px 7px;
-            border-radius: 4px;
-            background: #1f2937;
-            color: #9ca3af;
-        }
-
-        .cat-tag.kind-structural {
-            background: rgba(16, 185, 129, 0.12);
-            color: #10b981;
-        }
-
-        .cat-tag.kind-event {
-            background: rgba(245, 158, 11, 0.12);
-            color: #f59e0b;
-        }
-
-        .cat-tag.kind-cyclical {
-            background: rgba(139, 92, 246, 0.12);
-            color: #8b5cf6;
-        }
-
-        .cat-tag.tech-bullish {
-            background: rgba(16, 185, 129, 0.12);
-            color: #10b981;
-        }
-
-        .cat-tag.tech-bearish {
-            background: rgba(239, 68, 68, 0.12);
-            color: #ef4444;
-        }
-
-        .cat-tag.tech-neutral {
-            background: rgba(107, 114, 128, 0.15);
-            color: #9ca3af;
-        }
-
-        .cat-tag.status-open {
-            background: rgba(59, 130, 246, 0.12);
-            color: #60a5fa;
-        }
-
-        .cat-tag.status-expired {
-            background: rgba(107, 114, 128, 0.15);
-            color: #6b7280;
-        }
-
-        .cat-paginator {
-            display: flex;
-        }
-
-        .cat-page-btn {
-            background: #171a21;
-            color: #9ca3af;
-            border: 1px solid #1e222a;
-            padding: 6px 14px;
-            border-radius: 6px;
-            cursor: pointer;
-            font-size: 12px;
-        }
-
-        .cat-page-btn:hover:not(:disabled) {
-            border-color: #374151;
-            color: #e6e8eb;
-        }
-
-        .cat-page-btn:disabled {
-            opacity: 0.4;
-            cursor: not-allowed;
-        }
-
-        .cat-page-info {
-            font-size: 12px;
-            color: #6b7280;
-            padding: 6px 4px;
+            margin-top: 12px;
+            line-height: 1.5;
         }
 
         .research-item {
@@ -8087,82 +8008,56 @@
                 </div>
             </section>
 
-            <!-- #catalyst 催化剂决策管道 -->
+            <!-- #catalyst 催化剂决策概览（与 /catalyst 同源口径，旧列表已收敛） -->
             <section id="catalyst" class="module-card">
                 <div class="module-header">
-                    <h2>🚀 催化剂决策管道</h2>
-                    <p class="module-desc">事件驱动的多维度信号评分 · 快通道实时监控 · 慢通道深度分析 · <a href="/catalyst" style="color:#93c5fd">进入完整决策台 ↗</a></p>
+                    <h2>🚀 催化剂决策概览</h2>
+                    <p class="module-desc">与「催化剂决策台」同源数据 · 完整筛选、交易参数、实测表现与选题导出请进入决策台</p>
                 </div>
 
-                <!-- 统计卡片 -->
+                <div class="cat-portal-banner">
+                    <div class="cat-portal-main">
+                        <div class="cat-portal-kicker">今日结论</div>
+                        <div class="cat-portal-headline" id="cat-portal-headline">加载中…</div>
+                        <div class="cat-portal-sub" id="cat-portal-sub">口径与决策台保持一致</div>
+                    </div>
+                    <div class="cat-portal-actions">
+                        <a class="cat-portal-btn primary" href="/catalyst">进入催化剂决策台 ↗</a>
+                        <a class="cat-portal-btn ghost" href="/catalyst/trace">管道追溯审计</a>
+                    </div>
+                </div>
+
                 <div class="cat-stats-grid" id="cat-stats-grid">
+                    <div class="cat-stat-card">
+                        <div class="cat-stat-label">可动作信号</div>
+                        <div class="cat-stat-value" id="cat-stat-active">--</div>
+                        <div class="cat-stat-sub">对应 <span id="cat-stat-active-ev">--</span> 个不同事件（A/B 级）</div>
+                    </div>
+                    <div class="cat-stat-card">
+                        <div class="cat-stat-label">观察池</div>
+                        <div class="cat-stat-value" id="cat-stat-watch">--</div>
+                        <div class="cat-stat-sub">对应 <span id="cat-stat-watch-ev">--</span> 个不同事件（C 级）</div>
+                    </div>
                     <div class="cat-stat-card">
                         <div class="cat-stat-label">24h 新增信号</div>
                         <div class="cat-stat-value" id="cat-stat-new">--</div>
-                        <div class="cat-stat-sub">今日 A 级 <span id="cat-stat-new-a">--</span></div>
+                        <div class="cat-stat-sub">平均质量分 <span id="cat-stat-avg">--</span></div>
                     </div>
                     <div class="cat-stat-card">
-                        <div class="cat-stat-label">活跃信号</div>
-                        <div class="cat-stat-value" id="cat-stat-active">--</div>
-                        <div class="cat-stat-sub">A <span id="cat-stat-a">--</span> · B <span id="cat-stat-b">--</span>
-                            · C <span id="cat-stat-c">--</span></div>
-                    </div>
-                    <div class="cat-stat-card">
-                        <div class="cat-stat-label">平均评分</div>
-                        <div class="cat-stat-value" id="cat-stat-avg">--</div>
-                        <div class="cat-stat-sub">全部 open 信号</div>
-                    </div>
-                    <div class="cat-stat-card">
-                        <div class="cat-stat-label">催化剂源</div>
-                        <div class="cat-stat-value" id="cat-stat-sources">--</div>
-                        <div class="cat-stat-sub">G3-G5 覆盖率 <span id="cat-stat-g5cov">--</span></div>
+                        <div class="cat-stat-label">72h 历史命中率</div>
+                        <div class="cat-stat-value" id="cat-stat-hit72">--</div>
+                        <div class="cat-stat-sub">有效样本 <span id="cat-stat-perf-n">--</span> 条 · 平均超额 <span id="cat-stat-avg72">--</span></div>
                     </div>
                 </div>
 
-                <!-- 筛选栏 -->
-                <div class="cat-filter-bar">
-                    <div class="cat-filter-group">
-                        <span class="cat-filter-label">级别</span>
-                        <button class="cat-filter-btn active" data-tier="">全部</button>
-                        <button class="cat-filter-btn" data-tier="A">A 级</button>
-                        <button class="cat-filter-btn" data-tier="B">B 级</button>
-                        <button class="cat-filter-btn" data-tier="C">C 级</button>
-                    </div>
-                    <div class="cat-filter-group">
-                        <span class="cat-filter-label">状态</span>
-                        <button class="cat-filter-btn active" data-status="open">活跃</button>
-                        <button class="cat-filter-btn" data-status="expired">已过期</button>
-                        <button class="cat-filter-btn" data-status="">全部</button>
-                    </div>
-                    <div class="cat-filter-group">
-                        <span class="cat-filter-label">类型</span>
-                        <button class="cat-filter-btn active" data-kind="">全部</button>
-                        <button class="cat-filter-btn" data-kind="structural">结构性</button>
-                        <button class="cat-filter-btn" data-kind="event">事件型</button>
-                        <button class="cat-filter-btn" data-kind="cyclical">周期性</button>
-                    </div>
-                    <div class="cat-filter-group cat-sort-group">
-                        <span class="cat-filter-label">排序</span>
-                        <select id="cat-sort" onchange="loadCatalystSignals()">
-                            <option value="score_desc">评分 ↓</option>
-                            <option value="created_desc">最新</option>
-                            <option value="expiry_asc">即将过期</option>
-                        </select>
-                    </div>
+                <div class="cat-portal-preview-head">
+                    <span>可动作事件预览（按事件收敛，最多 3 条）</span>
+                    <a href="/catalyst">查看全部与筛选 ↗</a>
                 </div>
-
-                <!-- 信号列表 -->
-                <div class="cat-signal-list" id="cat-signal-list">
-                    <div style="color:#6b7280;text-align:center;padding:40px 0">加载中...</div>
+                <div class="cat-portal-list" id="cat-portal-list">
+                    <div style="color:#6b7280;text-align:center;padding:24px 0">加载中...</div>
                 </div>
-
-                <!-- 分页 -->
-                <div class="cat-paginator" id="cat-paginator"
-                    style="display:none;justify-content:center;gap:8px;margin-top:16px">
-                    <button class="cat-page-btn" onclick="catalystPage(-1)">上一页</button>
-                    <span class="cat-page-info" id="cat-page-info"></span>
-                    <button class="cat-page-btn" onclick="catalystPage(1)">下一页</button>
-                </div>
+                <div class="cat-portal-note" id="cat-portal-note">口径：一条信号 = 一个（事件 × 资产）对；历史事件基准不等于当前信号的实测结果。</div>
             </section>
 
             <!-- #tasks 调度 & 任务 -->
@@ -14976,183 +14871,114 @@
             }, 300);
         }
 
-        // ── 催化剂决策管道模块 ──
-        var _catalystState = {
-            page: 1,
-            pageSize: 15,
-            tier: '',
-            status: 'open',
-            kind: '',
-            sort: 'score_desc',
-            total: 0,
-            items: [],
-            statsLoaded: false,
-            listLoaded: false
-        };
+        // ── 催化剂决策概览入口（与 /catalyst 同源口径） ──
+        var _catalystPortalLoaded = false;
 
-        function loadCatalystStats () {
-            if (_catalystState.statsLoaded) return;
-            fetch('/api/catalyst/stats').then(r => r.json()).then(data => {
-                if (!data.ok) return;
-                _catalystState.statsLoaded = true;
-                const s = data.stats || {};
-                document.getElementById('cat-stat-new').textContent = s.new_24h || 0;
-                document.getElementById('cat-stat-new-a').textContent = s.new_24h_tier_A || 0;
-                document.getElementById('cat-stat-active').textContent = s.total_open || 0;
-                document.getElementById('cat-stat-a').textContent = (s.tier_distribution && s.tier_distribution.A) || 0;
-                document.getElementById('cat-stat-b').textContent = (s.tier_distribution && s.tier_distribution.B) || 0;
-                document.getElementById('cat-stat-c').textContent = (s.tier_distribution && s.tier_distribution.C) || 0;
-                document.getElementById('cat-stat-avg').textContent = s.avg_score ? s.avg_score.toFixed(0) : '—';
-                document.getElementById('cat-stat-sources').textContent = s.source_count || '—';
-                document.getElementById('cat-stat-g5cov').textContent =
-                    (s.g5_coverage_pct !== undefined && s.g5_coverage_pct !== null) ? s.g5_coverage_pct.toFixed(0) + '%' : '—';
-            }).catch(e => console.warn('catalyst stats error:', e));
+        function _catTxt (v, fallback) {
+            return (v === null || v === undefined || v === '') ? (fallback === undefined ? '—' : fallback) : v;
         }
 
-        function loadCatalystSignals () {
-            const listEl = document.getElementById('cat-signal-list');
-            listEl.innerHTML = '<div style="color:#6b7280;text-align:center;padding:40px 0">加载中...</div>';
+        function _catPct (v, digits) {
+            if (v === null || v === undefined || !isFinite(Number(v))) return '—';
+            return Number(v).toFixed(digits == null ? 1 : digits) + '%';
+        }
 
-            const offset = (_catalystState.page - 1) * _catalystState.pageSize;
-            let url = '/api/catalyst/signals?limit=' + _catalystState.pageSize
-                + '&offset=' + offset;
-            if (_catalystState.tier) url += '&tier=' + _catalystState.tier;
-            if (_catalystState.status) url += '&status=' + _catalystState.status;
-            if (_catalystState.kind) url += '&kind=' + _catalystState.kind;
-            if (_catalystState.sort) url += '&sort=' + _catalystState.sort;
+        function _catStateCn (state) {
+            var map = {
+                confirmed: '价格已充分反应（别追高）',
+                weak: '价格弱反应（可继续跟踪）',
+                divergent: '走势背离（别接飞刀）',
+                pending: '价格尚未反应'
+            };
+            return map[state] || '';
+        }
 
-            fetch(url).then(r => r.json()).then(data => {
-                if (!data.ok) {
-                    listEl.innerHTML = '<div style="color:#f87171;text-align:center;padding:40px 0">加载失败：' + escapeHtml(data.error || 'unknown') + '</div>';
-                    return;
+        function _catHeadline (r) {
+            var t = r.catalyst_title_cn || r.catalyst_title || '（无原文标题）';
+            return /作者[：:]/.test(t) ? (r.catalyst_title || t) : t;
+        }
+
+        function _catFetchJson (url) {
+            return fetch(url).then(function (r) { return r.json(); }).catch(function () { return null; });
+        }
+
+        function loadCatalystOverview () {
+            if (_catalystPortalLoaded) return;
+            _catalystPortalLoaded = true;
+            Promise.all([
+                _catFetchJson('/api/catalyst/overview'),
+                _catFetchJson('/api/catalyst/performance'),
+                _catFetchJson('/api/catalyst/signals?status=open&tier=A,B&hours=0&limit=3&group_by_event=1')
+            ]).then(function (res) {
+                var ov = res[0] && res[0].ok ? res[0].overview : null;
+                var pf = res[1] && res[1].ok ? res[1].performance : null;
+                var sg = res[2] && res[2].ok ? res[2] : null;
+                var g = (pf && pf.global) || {};
+                var cov = (pf && pf.coverage) || {};
+                var o = ov || {};
+
+                document.getElementById('cat-portal-headline').textContent = ov
+                    ? ('重点关注 ' + _catTxt(o.tier_open && o.tier_open.A, 0) + ' · 可跟踪 ' + _catTxt(o.tier_open && o.tier_open.B, 0)
+                        + ' —— ' + _catTxt(o.actionable_events, 0) + ' 个不同事件值得看')
+                    : '概览数据暂时不可用，请进入决策台查看';
+
+                var fresh = o.slow_latest_run ? String(o.slow_latest_run).replace('T', ' ').slice(0, 16) + ' UTC' : '未知';
+                var sub = '决策管道更新：' + fresh + ' · 信源 ' + _catTxt(o.source_count_7d, '—') + ' 个';
+                if (cov.latest_base_time) {
+                    sub += ' · 历史后验覆盖至 ' + String(cov.latest_base_time).slice(0, 10);
                 }
-                _catalystState.listLoaded = true;
-                _catalystState.total = data.total || 0;
-                _catalystState.items = data.data || [];
-                renderCatalystSignals();
-            }).catch(e => {
-                listEl.innerHTML = '<div style="color:#f87171;text-align:center;padding:40px 0">网络错误：' + escapeHtml(e.message) + '</div>';
+                document.getElementById('cat-portal-sub').textContent = sub;
+
+                document.getElementById('cat-stat-active').textContent = _catTxt(o.actionable_open, '—');
+                document.getElementById('cat-stat-active-ev').textContent = _catTxt(o.actionable_events, '—');
+                document.getElementById('cat-stat-watch').textContent = _catTxt(o.watch_open, '—');
+                document.getElementById('cat-stat-watch-ev').textContent = _catTxt(o.watch_events, '—');
+                document.getElementById('cat-stat-new').textContent = _catTxt(o.new_24h, '—');
+                document.getElementById('cat-stat-avg').textContent = _catTxt(o.avg_score, '—');
+                document.getElementById('cat-stat-hit72').textContent = g.hit72 != null ? _catPct(g.hit72 * 100) : '—';
+                document.getElementById('cat-stat-perf-n').textContent = g.n72 != null ? Number(g.n72).toLocaleString() : '—';
+                document.getElementById('cat-stat-avg72').textContent = g.avg72 != null
+                    ? (Number(g.avg72) >= 0 ? '+' : '') + Number(g.avg72).toFixed(2) + '%' : '—';
+
+                var listEl = document.getElementById('cat-portal-list');
+                var rows = (sg && sg.data) || [];
+                if (!rows.length) {
+                    listEl.innerHTML = '<div style="color:#6b7280;text-align:center;padding:24px 0">当前无可动作事件，可进入决策台查看观察池</div>';
+                } else {
+                    listEl.innerHTML = rows.map(function (r) {
+                        var syms = (r.symbols && r.symbols.length) ? r.symbols.join(' · ') : (r.symbol || '未知标的');
+                        var tier = r.tier || 'C';
+                        var tierCn = tier === 'A' ? '重点关注' : tier === 'B' ? '可跟踪' : '仅观察';
+                        var state = _catStateCn(r.resonance_state);
+                        var b = r.bench;
+                        var bench = b && b.hit72 != null
+                            ? ('同类型 72h 命中 ' + _catPct(b.hit72 * 100) + ' / 均超额 ' + (b.avg72 >= 0 ? '+' : '') + Number(b.avg72).toFixed(2) + '%（n=' + b.n + '）')
+                            : '同类型历史样本不足';
+                        var meta = [state, r.signal_count > 1 ? ('影响 ' + r.signal_count + ' 条信号对') : '', bench]
+                            .filter(Boolean).map(function (x) { return '<span>' + escapeHtml(x) + '</span>'; }).join('');
+                        return '<div class="cat-portal-row tier-' + escapeHtml(tier) + '">'
+                            + '<div class="cat-portal-row-main">'
+                            + '<div class="cat-portal-row-top">'
+                            + '<span class="cat-portal-badge ' + escapeHtml(tier) + '">' + escapeHtml(tier + ' · ' + tierCn) + '</span>'
+                            + '<span class="cat-portal-symbols">' + escapeHtml(syms) + '</span>'
+                            + '</div>'
+                            + '<div class="cat-portal-row-title">' + escapeHtml(_catHeadline(r)) + '</div>'
+                            + '<div class="cat-portal-row-meta">' + meta + '</div>'
+                            + '</div>'
+                            + '<div class="cat-portal-row-score"><b>' + _catTxt(r.composite_score, '—') + '</b>质量分'
+                            + '<div style="margin-top:6px"><a href="/catalyst/trace?catalyst_id=' + encodeURIComponent(r.catalyst_id) + '" style="color:#93c5fd;font-size:11px;text-decoration:none">7 步链路 ↗</a></div>'
+                            + '</div></div>';
+                    }).join('');
+                }
+
+                var note = '口径：一条信号 = 一个（事件 × 资产）对；历史事件基准不等于当前信号的实测结果。';
+                if (cov.open_signals_with_outcome != null) {
+                    note += ' 当前 open 信号已结算 ' + cov.open_signals_with_outcome + ' 条';
+                    if (cov.gap_events != null) note += '，后验缺口 ' + Number(cov.gap_events).toLocaleString() + ' 个事件';
+                }
+                document.getElementById('cat-portal-note').textContent = note;
             });
         }
-
-        function renderCatalystSignals () {
-            const listEl = document.getElementById('cat-signal-list');
-            const paginator = document.getElementById('cat-paginator');
-            const items = _catalystState.items;
-
-            if (items.length === 0) {
-                listEl.innerHTML = '<div style="color:#6b7280;text-align:center;padding:40px 0">暂无符合条件的信号</div>';
-                paginator.style.display = 'none';
-                return;
-            }
-
-            listEl.innerHTML = items.map(function (s) {
-                const tier = s.tier || 'C';
-                const kindClass = 'kind-' + (s.kind || 'event');
-                const tech = s.technical_state || 'unknown';
-                const techClass = 'tech-' + (tech === 'bullish' ? 'bullish' : tech === 'bearish' ? 'bearish' : 'neutral');
-                const status = s.status || 'open';
-                const statusClass = 'status-' + status;
-                const score = Math.round(s.composite_score || 0);
-                const symbol = s.symbol || '?';
-                const name = s.asset_name || '';
-                const event = s.catalyst_title_cn || s.catalyst_title || s.kind || '—';
-                const kindText = { structural: '结构性', event: '事件型', cyclical: '周期性' }[s.kind] || (s.kind || '—');
-                const created = s.created_at ? s.created_at.substring(0, 10) : '';
-                const expiry = s.expires_at ? s.expires_at.substring(0, 10) : '—';
-                const src = s.source || '';
-
-                return `
-                    <div class="cat-signal-card" onclick="openSignalDetail(${s.signal_id})">
-                        <div class="cat-tier-badge ${tier}">${tier}</div>
-                        <div class="cat-signal-main">
-                            <div class="cat-signal-head">
-                                <span class="cat-signal-symbol">${escapeHtml(symbol)}</span>
-                                <span class="cat-signal-name">${escapeHtml(name)}</span>
-                                ${src ? `<span style="font-size:10px;color:#6b7280;margin-left:auto">${escapeHtml(src)}</span>` : ''}
-                            </div>
-                            <div class="cat-signal-event">${escapeHtml(event)}</div>
-                            <div class="cat-signal-tags">
-                                <span class="cat-tag ${kindClass}">${kindText}</span>
-                                <span class="cat-tag ${techClass}">${tech === 'bullish' ? '技术面偏多' : tech === 'bearish' ? '技术面偏空' : '技术面中性'}</span>
-                                <span class="cat-tag ${statusClass}">${status === 'open' ? '活跃' : '已过期'}</span>
-                                ${s.is_second_order ? '<span class="cat-tag" style="background:rgba(168,85,247,.12);color:#a855f7">二阶受益</span>' : ''}
-                            </div>
-                            <div class="cat-signal-meta" style="margin-top:8px">
-                                <span class="meta-item">📅 创建：${created}</span>
-                                <span class="meta-item">⏰ 到期：${expiry}</span>
-                                ${s.persistence ? `<span class="meta-item">🔄 ${s.persistence}</span>` : ''}
-                                ${s.resonance_state ? `<span class="meta-item">📈 共振：${s.resonance_state}</span>` : ''}
-                            </div>
-                        </div>
-                        <div class="cat-signal-score">
-                            <div class="cat-score-num">${score}</div>
-                            <div class="cat-score-label">评分</div>
-                        </div>
-                    </div>
-                `;
-            }).join('');
-
-            // 分页
-            const totalPages = Math.ceil(_catalystState.total / _catalystState.pageSize) || 1;
-            if (totalPages > 1) {
-                paginator.style.display = 'flex';
-                document.getElementById('cat-page-info').textContent =
-                    _catalystState.page + ' / ' + totalPages + ' （共 ' + _catalystState.total + ' 条）';
-                const btns = paginator.querySelectorAll('.cat-page-btn');
-                btns[0].disabled = _catalystState.page <= 1;
-                btns[1].disabled = _catalystState.page >= totalPages;
-            } else {
-                paginator.style.display = 'none';
-            }
-        }
-
-        function catalystPage (delta) {
-            const totalPages = Math.ceil(_catalystState.total / _catalystState.pageSize) || 1;
-            const newPage = _catalystState.page + delta;
-            if (newPage < 1 || newPage > totalPages) return;
-            _catalystState.page = newPage;
-            loadCatalystSignals();
-        }
-
-        function openSignalDetail (signalId) {
-            // 简单方式：打开一个新 tab 显示详情，或用弹窗
-            window.open('/api/catalyst/signals/' + signalId, '_blank');
-        }
-
-        // 筛选按钮绑定
-        document.addEventListener('DOMContentLoaded', function () {
-            // tier 筛选
-            document.querySelectorAll('.cat-filter-btn[data-tier]').forEach(function (btn) {
-                btn.addEventListener('click', function () {
-                    document.querySelectorAll('.cat-filter-btn[data-tier]').forEach(b => b.classList.remove('active'));
-                    btn.classList.add('active');
-                    _catalystState.tier = btn.getAttribute('data-tier') || '';
-                    _catalystState.page = 1;
-                    loadCatalystSignals();
-                });
-            });
-            // status 筛选
-            document.querySelectorAll('.cat-filter-btn[data-status]').forEach(function (btn) {
-                btn.addEventListener('click', function () {
-                    document.querySelectorAll('.cat-filter-btn[data-status]').forEach(b => b.classList.remove('active'));
-                    btn.classList.add('active');
-                    _catalystState.status = btn.getAttribute('data-status') || '';
-                    _catalystState.page = 1;
-                    loadCatalystSignals();
-                });
-            });
-            // kind 筛选
-            document.querySelectorAll('.cat-filter-btn[data-kind]').forEach(function (btn) {
-                btn.addEventListener('click', function () {
-                    document.querySelectorAll('.cat-filter-btn[data-kind]').forEach(b => b.classList.remove('active'));
-                    btn.classList.add('active');
-                    _catalystState.kind = btn.getAttribute('data-kind') || '';
-                    _catalystState.page = 1;
-                    loadCatalystSignals();
-                });
-            });
-        });
 
         // ── 模块懒加载 + 智能定时刷新 ──
         // 首屏只加载催化剂和变化榜，其余模块滚动到视口内才加载
@@ -15318,8 +15144,7 @@
                         },
                         backtest: loadBacktest,
                         catalyst: function () {
-                            loadCatalystStats();
-                            loadCatalystSignals();
+                            loadCatalystOverview();
                         },
                         tasks: function () {
                             loadTaskDefs();
@@ -15361,8 +15186,7 @@
                         }
                         // 滚动到催化剂模块时触发加载
                         if (id === 'catalyst') {
-                            loadCatalystStats();
-                            loadCatalystSignals();
+                            loadCatalystOverview();
                         }
                     }
                 });

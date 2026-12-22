@@ -260,7 +260,8 @@
         function num(v, digits) {
             if (v == null || v === '') return null;
             const n = Number(v);
-            return Number.isFinite(n) ? (digits == null ? String(n) : n.toFixed(digits)) : null;
+            if (!Number.isFinite(n)) return null;
+            return digits == null ? n : n.toFixed(digits);
         }
 
         function price(v) {

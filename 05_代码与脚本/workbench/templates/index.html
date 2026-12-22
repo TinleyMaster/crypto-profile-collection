@@ -133,6 +133,25 @@
             margin-left: 4px;
         }
 
+        .top-cat-portal {
+            display: inline-flex;
+            align-items: center;
+            height: 28px;
+            padding: 0 10px;
+            border: 1px solid rgba(71, 85, 105, .4);
+            border-radius: 6px;
+            color: #94a3b8;
+            font-size: 12px;
+            text-decoration: none;
+            transition: all .2s;
+        }
+
+        .top-cat-portal:hover {
+            background: rgba(99, 102, 241, .2);
+            border-color: rgba(99, 102, 241, .4);
+            color: #a5b4fc;
+        }
+
         .top-cat-refresh {
             background: rgba(51, 65, 85, .4);
             border: 1px solid rgba(71, 85, 105, .4);
@@ -3693,6 +3712,12 @@
         .top-nav .nav-tab.active {
             color: #4ea1ff;
             border-bottom-color: #4ea1ff;
+        }
+
+        .top-nav .nav-tab-ext-first {
+            margin-left: 10px;
+            padding-left: 18px;
+            border-left: 1px solid rgba(71, 85, 105, .4);
         }
 
         /* ── 主布局：左栏（待验证地址）+ 主内容 + 右侧侧栏 ── */
@@ -7533,11 +7558,11 @@
             <a class="nav-tab" href="#unlock" data-section="unlock">解锁</a>
             <a class="nav-tab" href="#backtest" data-section="backtest">回测</a>
             <a class="nav-tab" href="#catalyst" data-section="catalyst">催化剂概览</a>
-            <a class="nav-tab" href="#research" data-section="research">投研</a>
             <a class="nav-tab" href="#tasks" data-section="tasks">任务</a>
-            <a class="nav-tab" href="/kol">KOL</a>
-            <a class="nav-tab" href="/catalyst">催化剂决策台</a>
-            <a class="nav-tab" href="/onchain-alert">链上异动</a>
+            <a class="nav-tab nav-tab-ext-first" href="/kol">KOL ↗</a>
+            <a class="nav-tab" href="/catalyst">催化剂决策台 ↗</a>
+            <a class="nav-tab" href="/onchain-alert">链上异动 ↗</a>
+            <a class="nav-tab" href="/portfolio-risk">组合体检 ↗</a>
         </div>
     </nav>
     <div class="main-layout">
@@ -7741,6 +7766,7 @@
                             <span class="top-catalyst-count" id="top-cat-count">加载中...</span>
                         </div>
                         <div class="top-catalyst-actions">
+                            <a class="top-cat-portal" href="/catalyst" title="完整筛选与实测表现请进入决策台">决策台 ↗</a>
                             <button class="top-cat-refresh" onclick="loadTopCatalysts(true)" title="刷新">↻</button>
                         </div>
                     </div>
@@ -7873,7 +7899,6 @@
                     </div>
                     <div class="sector-heatmap-section">
                         <div class="section-header">
-                            <h2 style="display:none">赛道轮动热力图</h2>
                             <span style="font-size:12px;color:#8a92a0" id="sector-heat-updated"></span>
                         </div>
                         <div id="sector-heatmap-content">
@@ -7926,7 +7951,7 @@
             <section id="market" class="module-card">
                 <div class="module-header">
                     <h2>📊 行情 &amp; 每日推荐</h2>
-                    <p class="module-desc">每日投研推荐、涨幅榜、交易量榜，以及解锁追踪观察</p>
+                    <p class="module-desc">每日投研推荐、涨幅榜、交易量榜</p>
                 </div>
 
                 <!-- 每日投研推荐 -->
@@ -7967,7 +7992,6 @@
                 </div>
                 <div class="watchlist-section">
                     <div class="section-header">
-                        <h2 style="display:none">解锁追踪列表</h2>
                         <div style="display:flex;align-items:center;gap:8px">
                             <span style="font-size:12px;color:#8a92a0" id="watchlist-note">跟踪大额解锁，做空/观察提醒</span>
                             <button class="hot-refresh" onclick="loadWatchlist()">刷新</button>
@@ -7988,7 +8012,6 @@
                 </div>
                 <div class="backtest-section">
                     <div class="section-header">
-                        <h2 style="display:none">推荐质量回测</h2>
                         <div class="bt-controls">
                             <select id="bt-days" onchange="loadBacktest()">
                                 <option value="7">近 7 天</option>
@@ -8061,52 +8084,6 @@
             </section>
 
             <!-- #tasks 调度 & 任务 -->
-            <!-- #research 投研列表 -->
-            <section id="research" class="module-card" style="display:none">
-                <div class="module-header">
-                    <h2>🔬 投研库</h2>
-                    <p class="module-desc">已投研代币一览 · 研报/笔记本/对话记录</p>
-                </div>
-
-                <!-- 搜索 + 统计 -->
-                <div
-                    style="display:flex;justify-content:space-between;align-items:center;gap:16px;margin-bottom:16px;flex-wrap:wrap">
-                    <div style="display:flex;gap:12px;flex-wrap:wrap">
-                        <div class="research-stat-card">
-                            <div class="rs-num" id="rs-total">--</div>
-                            <div class="rs-label">投研代币</div>
-                        </div>
-                        <div class="research-stat-card">
-                            <div class="rs-num" id="rs-thesis">--</div>
-                            <div class="rs-label">研报数</div>
-                        </div>
-                        <div class="research-stat-card">
-                            <div class="rs-num" id="rs-docs">--</div>
-                            <div class="rs-label">资料总数</div>
-                        </div>
-                    </div>
-                    <div class="search-box" style="max-width:360px;flex:1;min-width:200px">
-                        <div class="search-input-wrap">
-                            <input type="text" id="research-search-input" placeholder="搜索代币符号或名称..."
-                                oninput="searchResearchList()" autocomplete="off">
-                        </div>
-                    </div>
-                </div>
-
-                <!-- 投研代币列表 -->
-                <div class="research-list" id="research-list">
-                    <div style="color:#6b7280;text-align:center;padding:40px 0">加载中...</div>
-                </div>
-
-                <!-- 分页 -->
-                <div class="drill-paginator" id="research-paginator"
-                    style="justify-content:center;margin-top:16px;display:none">
-                    <button class="drill-page-btn" onclick="researchPage(-1)">上一页</button>
-                    <span class="drill-page-info" id="research-page-info"></span>
-                    <button class="drill-page-btn" onclick="researchPage(1)">下一页</button>
-                </div>
-            </section>
-
             <section id="tasks" class="module-card">
                 <div class="module-header">
                     <h2>⚙️ 调度 &amp; 任务</h2>
@@ -14764,113 +14741,6 @@
         }
 
         // ── 投研列表页 ──
-        let _researchState = {
-            loaded: false,
-            items: [],
-            total: 0,
-            page: 1,
-            pageSize: 20,
-            q: '',
-            searchTimer: null,
-        };
-
-        function loadResearchList (force) {
-            if (_researchState.loaded && !force && !_researchState.q) return;
-            const listEl = document.getElementById('research-list');
-            listEl.innerHTML = '<div style="color:#6b7280;text-align:center;padding:40px 0">加载中...</div>';
-
-            const offset = (_researchState.page - 1) * _researchState.pageSize;
-            const url = '/api/research/list?limit=' + _researchState.pageSize
-                + '&offset=' + offset
-                + (_researchState.q ? '&q=' + encodeURIComponent(_researchState.q) : '');
-
-            fetch(url).then(r => r.json()).then(data => {
-                if (!data.ok) {
-                    listEl.innerHTML = '<div style="color:#f87171;text-align:center;padding:40px 0">加载失败：' + escapeHtml(data.error) + '</div>';
-                    return;
-                }
-                _researchState.loaded = true;
-                _researchState.total = data.total || 0;
-                _researchState.items = data.items || [];
-                renderResearchList();
-                renderResearchStats(data);
-            }).catch(e => {
-                listEl.innerHTML = '<div style="color:#f87171;text-align:center;padding:40px 0">网络错误：' + escapeHtml(e.message) + '</div>';
-            });
-        }
-
-        function renderResearchStats (data) {
-            const items = data.items || [];
-            const totalDocs = items.reduce((s, i) => s + (i.doc_count || 0), 0);
-            const totalThesis = items.reduce((s, i) => s + (i.thesis_count || 0), 0);
-            document.getElementById('rs-total').textContent = data.total || 0;
-            document.getElementById('rs-thesis').textContent = totalThesis;
-            document.getElementById('rs-docs').textContent = totalDocs;
-        }
-
-        function renderResearchList () {
-            const listEl = document.getElementById('research-list');
-            const items = _researchState.items;
-            const paginator = document.getElementById('research-paginator');
-
-            if (items.length === 0) {
-                listEl.innerHTML = '<div style="color:#6b7280;text-align:center;padding:40px 0">暂无投研记录</div>';
-                paginator.style.display = 'none';
-                return;
-            }
-
-            let html = '';
-            items.forEach(function (item) {
-                const updated = item.updated_at ? new Date(item.updated_at).toLocaleDateString('zh-CN') : '';
-                const typeLabel = item.type === 'coin' ? 'Coin' : 'Token';
-                html += `
-                <div class="research-item" onclick="window.open('/research/${item.asset_id}', '_blank')">
-                    <div class="ri-header">
-                        <div>
-                            <div class="ri-symbol">${escapeHtml(item.symbol || '?')}</div>
-                            <div class="ri-name">${escapeHtml(item.name || '')}</div>
-                        </div>
-                        <span class="ri-type">${typeLabel}</span>
-                    </div>
-                    <div class="ri-meta">
-                        <span>📄 ${item.doc_count || 0} 资料</span>
-                        <span>📝 ${item.thesis_count || 0} 研报</span>
-                        <span>💬 ${item.message_count || 0} 对话</span>
-                    </div>
-                    <div class="ri-date">更新于 ${escapeHtml(updated)}</div>
-                </div>`;
-            });
-            listEl.innerHTML = html;
-
-            // 分页
-            const totalPages = Math.ceil(_researchState.total / _researchState.pageSize) || 1;
-            if (totalPages > 1) {
-                paginator.style.display = 'flex';
-                document.getElementById('research-page-info').textContent =
-                    '第 ' + _researchState.page + ' / ' + totalPages + ' 页 （共 ' + _researchState.total + ' 条）';
-            } else {
-                paginator.style.display = 'none';
-            }
-        }
-
-        function researchPage (delta) {
-            const totalPages = Math.ceil(_researchState.total / _researchState.pageSize) || 1;
-            const newPage = _researchState.page + delta;
-            if (newPage < 1 || newPage > totalPages) return;
-            _researchState.page = newPage;
-            loadResearchList(true);
-        }
-
-        function searchResearchList () {
-            const q = document.getElementById('research-search-input').value.trim();
-            if (_researchState.searchTimer) clearTimeout(_researchState.searchTimer);
-            _researchState.searchTimer = setTimeout(function () {
-                _researchState.q = q;
-                _researchState.page = 1;
-                loadResearchList(true);
-            }, 300);
-        }
-
         // ── 催化剂决策概览入口（与 /catalyst 同源口径） ──
         var _catalystPortalLoaded = false;
 
@@ -15122,7 +14992,7 @@
 
         // ── 导航滚动高亮（IntersectionObserver） ──
         (function () {
-            var sections = ['assets', 'overview', 'market', 'unlock', 'backtest', 'catalyst', 'research', 'tasks'];
+            var sections = ['assets', 'overview', 'market', 'unlock', 'backtest', 'catalyst', 'tasks'];
             var tabs = document.querySelectorAll('.top-nav .nav-tab[data-section]');
             if (!('IntersectionObserver' in window) || tabs.length === 0) return;
 
@@ -15130,9 +15000,6 @@
             tabs.forEach(function (tab) {
                 tab.addEventListener('click', function (e) {
                     var section = tab.getAttribute('data-section');
-                    if (section === 'research') {
-                        setTimeout(function () { loadResearchList(false); }, 50);
-                    }
                     // 其他模块由懒加载机制处理，但点击时立即触发（不用等滚动动画）
                     var modMap = {
                         overview: loadMarketOverview,
@@ -15167,12 +15034,6 @@
                 });
             });
 
-            // 如果 URL hash 直接是某个模块，延迟加载
-            var hashSection = window.location.hash.replace('#', '');
-            if (hashSection === 'research') {
-                setTimeout(function () { loadResearchList(false); }, 100);
-            }
-
             var observer = new IntersectionObserver(function (entries) {
                 entries.forEach(function (entry) {
                     if (entry.isIntersecting) {
@@ -15180,10 +15041,6 @@
                         tabs.forEach(function (tab) {
                             tab.classList.toggle('active', tab.getAttribute('data-section') === id);
                         });
-                        // 滚动到投研模块时触发加载
-                        if (id === 'research') {
-                            loadResearchList(false);
-                        }
                         // 滚动到催化剂模块时触发加载
                         if (id === 'catalyst') {
                             loadCatalystOverview();

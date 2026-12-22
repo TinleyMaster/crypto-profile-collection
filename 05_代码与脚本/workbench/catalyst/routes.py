@@ -56,6 +56,7 @@ def _row_to_signal(row: dict) -> dict:
     for dt_field in (
         "published_at", "created_at", "updated_at", "expires_at",
         "pre_alert_sent_at", "notified_at", "backtest_hitted_at",
+        "exante_feature_date",
     ):
         if item.get(dt_field) and hasattr(item[dt_field], "isoformat"):
             item[dt_field] = item[dt_field].isoformat()
@@ -63,6 +64,7 @@ def _row_to_signal(row: dict) -> dict:
     for num_field in (
         "entry_price", "stop_loss", "take_profit", "rr_ratio",
         "confidence", "entry_trigger_price", "backtest_pnl",
+        "prelaunch_ret_24h", "exante_mcap", "exante_vol20", "exante_vratio",
     ):
         if item.get(num_field) is not None:
             item[num_field] = float(item[num_field])
@@ -80,6 +82,55 @@ def _f(v, digits=2):
     return round(float(v), digits) if v is not None else None
 
 
+# ============================================================
+# 事前异动前兆通道（pre2）— 独立于 G1/G2 的观察清单
+# ============================================================
+# 规则：vol20 >= 8（事件前 20 日日收益波动率 stddev）且 vratio >= 3
+#      （事件前一日成交量 / 前 19 日均量）。
+# 时序纪律：所有日线特征严格取 market_date < s.created_at::date 的最近一日，
+#          绝不引用 resonance_score 等事件后字段，不改 A/B/C 准入与排序。
+EXANTE_VOL20_MIN = 8.0
+EXANTE_VRATIO_MIN = 3.0
+EXANTE_SPARSE_WARN_N = 100
+EXANTE_WARNING = (
+    "仅识别事前高波动前兆，不预测涨跌方向；基于事件前已存在的 20 日波动率+量比，"
+    "独立于 G1/G2 事件评分；当前命中 XX 条"
+)
+EXANTE_RULE_NOTE = (
+    "pre2 = (vol20 >= 8 且 vratio >= 3)，vol20 为事件前 20 日日收益标准差、"
+    "vratio 为事件前一日成交量 / 前 19 日均量，均严格早于信号生成时间；"
+    "这是独立观察清单，不升级 A/B 可动作池，不能作为单边开仓依据。"
+)
+
+EXANTE_JOIN_SQL = """
+    LEFT JOIN biz.catalyst_grade g_ex ON g_ex.catalyst_id = s.catalyst_id
+    LEFT JOIN LATERAL (
+        WITH recent AS (
+            SELECT DISTINCT ON (md.market_date)
+                   md.market_date, md.market_cap, md.volume_24h, md.change_24h
+            FROM biz.asset_market_daily md
+            WHERE md.asset_id = s.asset_id
+              AND md.market_date < s.created_at::date
+              AND md.is_anomaly IS NOT TRUE
+            ORDER BY md.market_date DESC, md.source_code
+            LIMIT 20
+        ),
+        anchor AS (
+            SELECT * FROM recent ORDER BY market_date DESC LIMIT 1
+        )
+        SELECT
+            anchor.market_date AS exante_feature_date,
+            anchor.market_cap AS exante_mcap,
+            (stddev_samp(recent.change_24h)
+                FILTER (WHERE recent.market_date <> anchor.market_date))::numeric AS exante_vol20,
+            (anchor.volume_24h / NULLIF(avg(NULLIF(recent.volume_24h, 0))
+                FILTER (WHERE recent.market_date <> anchor.market_date), 0))::numeric AS exante_vratio
+        FROM anchor CROSS JOIN recent
+        GROUP BY anchor.market_date, anchor.market_cap, anchor.volume_24h
+    ) ex ON TRUE
+"""
+
+
 def _build_signal_query(args):
     """解析信号列表 / 导出的公共筛选条件，确保两处口径严格同源。"""
     tier = args.get("tier", "").strip()
@@ -92,6 +143,7 @@ def _build_signal_query(args):
     hours = int(args.get("hours", 168))
     event_hours = int(args.get("event_hours", 0))
     group_by_event = args.get("group_by_event", "").strip().lower() in ("1", "true", "yes")
+    pre2_only = _parse_bool(args.get("pre2") or args.get("exante_vol_signal")) is True
     limit = min(int(args.get("limit", 20)), 200)
     offset = max(int(args.get("offset", 0)), 0)
     sort = args.get("sort", "composite_score").strip()
@@ -140,7 +192,10 @@ def _build_signal_query(args):
     join_sql = """
         JOIN core.asset a ON a.asset_id = s.asset_id
         JOIN biz.asset_catalyst ac ON ac.catalyst_id = s.catalyst_id
-    """
+    """ + EXANTE_JOIN_SQL
+    if pre2_only:
+        where.append("(ex.exante_vol20 >= %s AND ex.exante_vratio >= %s)")
+        params.extend([EXANTE_VOL20_MIN, EXANTE_VRATIO_MIN])
     if order_filter == "2":
         where.append("""
             EXISTS (SELECT 1 FROM biz.catalyst_second_order so
@@ -161,6 +216,7 @@ def _build_signal_query(args):
         "sort": sort,
         "order_dir": order_dir,
         "group_by_event": group_by_event,
+        "pre2_only": pre2_only,
         "limit": limit,
         "offset": offset,
     }
@@ -327,8 +383,8 @@ def _signals_to_markdown(signals, perf):
         f"> 历史实测基准（72h）：命中率 {g['hit72']*100:.1f}% · 平均超额 {g['avg72']:+.2f}% · 样本 {g['n72']:,}",
         f"> 后验数据覆盖至 {str(cov['latest_base_time'] or '未知')[:10]}；当前 open 信号尚无结算样本，下表基准为「同类型历史事件」，非单条实测。",
         "",
-        "| 档位 | 币种 | 事件 | 质量分 | 价格状态 | 入场 / 止损 / 目标 | 同类型72h基准 | 信源 |",
-        "|---|---|---|---:|---|---|---|---|",
+        "| 档位 | 币种 | 事件 | 质量分 | 价格状态 | 事前前兆 | 入场 / 止损 / 目标 | 同类型72h基准 | 信源 |",
+        "|---|---|---|---:|---|---|---|---|---|",
     ]
     for r in signals:
         title = (r.get("catalyst_title_cn") or r.get("catalyst_title") or "（无标题）").replace("|", "｜").replace("\n", " ")
@@ -338,11 +394,13 @@ def _signals_to_markdown(signals, perf):
         b = r.get("bench")
         bench_txt = f"命中 {b['hit72']*100:.1f}% / {b['avg72']:+.2f}% (n={b['n']})" if b else "样本不足"
         state = state_dict.get(r.get("resonance_state"), r.get("resonance_state")) or "—"
+        pre2_txt = "⚡ pre2 前兆" if r.get("exante_vol_signal") is True else "—"
         lines.append(
             f"| {r.get('tier') or '—'}·{_tier_cn(r.get('tier'))} | {sym} | {title[:80]} | "
-            f"{r.get('composite_score') if r.get('composite_score') is not None else '—'} | {state} | "
+            f"{r.get('composite_score') if r.get('composite_score') is not None else '—'} | {state} | {pre2_txt} | "
             f"{trade} | {bench_txt} | {r.get('source') or '—'} |"
         )
+    lines += ["", "> 事前前兆说明：" + EXANTE_RULE_NOTE]
     return "\n".join(lines) + "\n"
 
 
@@ -353,6 +411,7 @@ def _signals_to_csv(signals):
         "档位", "币种", "影响币种", "事件标题(中)", "事件原文标题", "质量分", "AI情绪",
         "价格状态", "触发条件", "参考入场", "止损", "目标", "盈亏比",
         "同类型事件", "同类型72h命中率", "同类型72h平均超额%", "同类型样本数",
+        "事前20日波动率vol20", "事前量比vratio", "发布前24h涨跌%", "事前市值USD", "事前异动前兆exante_vol_signal",
         "发布时间", "信源", "原文链接", "决策链路",
     ])
     for r in signals:
@@ -369,6 +428,11 @@ def _signals_to_csv(signals):
             r.get("rr_ratio") if r.get("rr_ratio") is not None else "",
             r.get("event_type") or "", b.get("hit72") if b.get("hit72") is not None else "",
             b.get("avg72") if b.get("avg72") is not None else "", b.get("n") if b.get("n") else "",
+            r.get("exante_vol20") if r.get("exante_vol20") is not None else "",
+            r.get("exante_vratio") if r.get("exante_vratio") is not None else "",
+            r.get("prelaunch_ret_24h") if r.get("prelaunch_ret_24h") is not None else "",
+            r.get("exante_mcap") if r.get("exante_mcap") is not None else "",
+            "true" if r.get("exante_vol_signal") is True else "false",
             str(r.get("published_at") or "")[:19], r.get("source") or "",
             r.get("source_url") or "",
             f"/catalyst/trace?catalyst_id={r.get('catalyst_id')}" if r.get("catalyst_id") else "",
@@ -412,6 +476,15 @@ SIGNAL_SELECT_COLS = """
     s.expires_at,
     s.created_at,
     s.updated_at,
+    -- 事前异动前兆（严格早于 s.created_at，独立于 G1/G2）
+    g_ex.prelaunch_ret_24h,
+    ex.exante_feature_date,
+    ex.exante_mcap,
+    ex.exante_vol20,
+    ex.exante_vratio,
+    (ex.exante_vol20 >= 8 AND ex.exante_vratio >= 3) AS exante_vol_signal,
+    (ex.exante_feature_date IS NULL OR ex.exante_feature_date < s.created_at::date) AS exante_time_ok,
+    (ex.exante_feature_date IS NOT NULL AND ex.exante_feature_date >= s.created_at::date) AS exante_leak_alert,
     EXISTS (
         SELECT 1 FROM biz.catalyst_second_order so
         WHERE so.catalyst_id = s.catalyst_id
@@ -740,6 +813,7 @@ def list_signals():
             "sort": sort,
             "order_dir": order_dir,
             "group_by_event": group_by_event,
+            "pre2_only": spec["pre2_only"],
         })
     except Exception as e:
         return jsonify({"ok": False, "error": str(e)}), 500
@@ -987,6 +1061,171 @@ def get_performance():
         with db.get_conn() as conn:
             perf = _performance_summary(conn)
         return jsonify({"ok": True, "performance": perf})
+    except Exception as e:
+        return jsonify({"ok": False, "error": str(e)}), 500
+
+
+@catalyst_bp.route("/exante")
+def get_exante_signals():
+    """事前异动前兆通道：从全量 open 池筛选 pre2 命中项（独立于 A/B/C 分池）。
+
+    严格不引用 resonance_score 等事件后特征；命中计数与 analyze_catalyst_exante.py 同源。
+    """
+    try:
+        # 忽略 tier 参数，保证从全量 open 池筛选，不被 A/B 或 C 截断
+        args = {k: v for k, v in request.args.items() if k.lower() != "tier"}
+        args.setdefault("status", "open")
+        args.setdefault("hours", "0")
+        args["pre2"] = "1"
+        spec = _build_signal_query(args)
+        limit = min(int(args.get("limit", 30)), 200)
+        offset = max(int(args.get("offset", 0)), 0)
+        where_sql = spec["where_sql"]
+        join_sql = spec["join_sql"]
+        params = spec["params"]
+
+        with db.get_conn() as conn:
+            total = conn.execute(
+                f"SELECT COUNT(*) AS cnt FROM biz.catalyst_signal s {join_sql} WHERE {where_sql}",
+                params,
+            ).fetchone()["cnt"]
+            rows = conn.execute(
+                f"""SELECT {SIGNAL_SELECT_COLS}
+                    FROM biz.catalyst_signal s
+                    {join_sql}
+                    WHERE {where_sql}
+                    ORDER BY s.created_at DESC NULLS LAST, s.signal_id
+                    LIMIT %s OFFSET %s""",
+                params + [limit, offset],
+            ).fetchall()
+            signals = _attach_outcome_context(conn, [_row_to_signal(dict(r)) for r in rows])
+            leak = sum(1 for r in signals if r.get("exante_leak_alert") is True)
+
+        return jsonify({
+            "ok": True,
+            "count": total,
+            "total": total,
+            "limit": limit,
+            "offset": offset,
+            "data": signals,
+            "rule": "vol20 >= 8 且 vratio >= 3（事件前 20 日波动率 + 前一日量比，严格早于信号生成时间）",
+            "warning": EXANTE_WARNING.replace("XX", str(total)),
+            "uses_resonance": False,
+            "time_check": {"checked": len(signals), "leak_alerts": leak},
+            "note": EXANTE_RULE_NOTE,
+        })
+    except Exception as e:
+        return jsonify({"ok": False, "error": str(e)}), 500
+
+
+@catalyst_bp.route("/exante/monitor")
+def get_exante_monitor():
+    """事前前兆分层指标 + 方向命中率 + 稀疏警告 + 时序防泄漏校验埋点。"""
+    try:
+        resonance_excluded = "resonance" not in (EXANTE_JOIN_SQL + " exante_vol20 >= %s AND exante_vratio >= %s").lower()
+        with db.get_conn() as conn:
+            # 与 analyze_catalyst_exante.py 同口径：TEMP 表日线窗口，只读生产表
+            conn.execute("""
+                CREATE TEMP TABLE tmp_exante_md ON COMMIT DROP AS
+                WITH d0 AS (
+                    SELECT DISTINCT ON (asset_id, market_date)
+                           asset_id, market_date, market_cap, volume_24h, change_24h
+                    FROM biz.asset_market_daily
+                    WHERE market_date >= '2026-08-01' AND is_anomaly IS NOT TRUE
+                    ORDER BY asset_id, market_date, source_code
+                )
+                SELECT asset_id, market_date, market_cap, volume_24h, change_24h,
+                       stddev_samp(change_24h) OVER (
+                         PARTITION BY asset_id ORDER BY market_date
+                         ROWS BETWEEN 19 PRECEDING AND 1 PRECEDING) AS vol20,
+                       avg(NULLIF(volume_24h, 0)) OVER (
+                         PARTITION BY asset_id ORDER BY market_date
+                         ROWS BETWEEN 19 PRECEDING AND 1 PRECEDING) AS avgvol20
+                FROM d0
+            """)
+            conn.execute("CREATE INDEX ON tmp_exante_md(asset_id, market_date DESC)")
+
+            layer_rows = conn.execute("""
+                WITH base AS (
+                    SELECT CASE WHEN o.base_time < '2026-11-01' THEN 'IS' ELSE 'OOS' END AS p,
+                           o.excess_72h, o.hit_72h,
+                           CASE WHEN md.vol20 >= 8 AND md.vratio >= 3 THEN 2
+                                WHEN md.vol20 >= 8 OR md.vratio >= 3 THEN 1 ELSE 0 END AS pre2
+                    FROM biz.catalyst_outcome o
+                    JOIN biz.catalyst_grade g ON g.catalyst_id = o.catalyst_id
+                    JOIN biz.asset_catalyst ac ON ac.catalyst_id = o.catalyst_id
+                    LEFT JOIN LATERAL (
+                        SELECT *, volume_24h / NULLIF(avgvol20, 0) AS vratio
+                        FROM tmp_exante_md
+                        WHERE asset_id = o.asset_id AND market_date < o.base_time::date
+                        ORDER BY market_date DESC LIMIT 1
+                    ) md ON TRUE
+                    WHERE o.data_tier = 'L1'
+                      AND o.excess_72h BETWEEN -100 AND 100
+                      AND o.base_time >= '2026-09-01'
+                )
+                SELECT p, pre2, COUNT(*) AS n,
+                       ROUND(AVG(ABS(excess_72h))::numeric, 2) AS abs72,
+                       ROUND(100*AVG(CASE WHEN ABS(excess_72h) >= 13.41 THEN 1 ELSE 0 END)::numeric, 1) AS big13,
+                       ROUND(100*AVG(CASE WHEN ABS(excess_72h) >= 19.26 THEN 1 ELSE 0 END)::numeric, 1) AS big19,
+                       ROUND(AVG(hit_72h::int)::numeric, 4) AS hit72
+                FROM base GROUP BY 1,2 ORDER BY 1,2
+            """).fetchall()
+
+            layers = []
+            for r in layer_rows:
+                n = int(r["n"])
+                layers.append({
+                    "period": r["p"], "pre2": r["pre2"], "n": n,
+                    "abs72": _f(r["abs72"]), "big13": _f(r["big13"], 1),
+                    "big19": _f(r["big19"], 1), "hit72": _f(r["hit72"], 4),
+                    "sparse_warning": (
+                        "统计结果不稳定，不可直接交易（样本不足 %d）" % EXANTE_SPARSE_WARN_N
+                        if n < EXANTE_SPARSE_WARN_N else None
+                    ),
+                })
+
+            # 全量 open 信号时序校验埋点：逐条确认特征日 < created_at，并盯住事后字段
+            tc = conn.execute(f"""
+                SELECT COUNT(*) AS checked,
+                       COUNT(*) FILTER (WHERE ex.exante_feature_date IS NOT NULL
+                                         AND ex.exante_feature_date >= s.created_at::date) AS leak_alerts,
+                       COUNT(*) FILTER (WHERE ex.exante_feature_date IS NULL) AS no_md,
+                       COUNT(*) FILTER (WHERE ex.exante_vol20 >= 8 AND ex.exante_vratio >= 3) AS pre2_hits,
+                       MIN(ex.exante_feature_date) AS earliest_feature_date,
+                       MAX(ex.exante_feature_date) AS latest_feature_date
+                FROM biz.catalyst_signal s
+                {EXANTE_JOIN_SQL}
+                WHERE s.status = 'open'
+            """).fetchone()
+
+        return jsonify({
+            "ok": True,
+            "layers": layers,
+            "pre2_hit": {
+                "open_hits": tc["pre2_hits"],
+                "hist_n": sum(r["n"] for r in layer_rows if r["pre2"] == 2),
+                "sparse_warning": (
+                    "统计结果不稳定，不可直接交易（样本不足 %d）" % EXANTE_SPARSE_WARN_N
+                    if sum(r["n"] for r in layer_rows if r["pre2"] == 2) < EXANTE_SPARSE_WARN_N else None
+                ),
+            },
+            "time_check": {
+                "checked": tc["checked"],
+                "leak_alerts": tc["leak_alerts"],
+                "no_market_daily": tc["no_md"],
+                "earliest_feature_date": tc["earliest_feature_date"].isoformat() if tc["earliest_feature_date"] else None,
+                "latest_feature_date": tc["latest_feature_date"].isoformat() if tc["latest_feature_date"] else None,
+                "uses_resonance": False,
+                "resonance_excluded": resonance_excluded,
+                "blocked_fields": ["s.resonance_score", "s.resonance_state", "biz.catalyst_resonance.*"],
+                "alert_text": (
+                    "未来信息泄露告警：%d 条信号的特征日期不早于 created_at" % tc["leak_alerts"]
+                    if tc["leak_alerts"] else "时序校验通过：全部特征严格早于信号生成时间"
+                ),
+            },
+            "note": EXANTE_RULE_NOTE + " pre2 分层 big13/big19 与方向命中率分 IS(9-10月)/OOS(11-12月) 统计。",
+        })
     except Exception as e:
         return jsonify({"ok": False, "error": str(e)}), 500
 

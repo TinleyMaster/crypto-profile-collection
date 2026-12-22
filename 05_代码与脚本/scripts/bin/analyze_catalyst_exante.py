@@ -73,15 +73,41 @@ def main() -> int:
             """)
             cur.execute("CREATE INDEX ON tmp_md(asset_id, market_date DESC)")
 
+            # 事前市场环境（严格早于 base_time）：BTC(asset_id=2) 前 30 日累计涨幅
+            # >= +10% 牛市 / <= -10% 熊市 / 其余震荡，用于检验 pre2 跨 regime 是否失效
+            cur.execute("""
+                CREATE TEMP TABLE tmp_btc ON COMMIT DROP AS
+                WITH d AS (
+                  SELECT DISTINCT ON (market_date) market_date, price_usd
+                  FROM biz.asset_market_daily
+                  WHERE asset_id = 2 AND is_anomaly IS NOT TRUE
+                  ORDER BY market_date, source_code
+                ), lagged AS (
+                  SELECT market_date, price_usd,
+                         lag(price_usd, 30) OVER (ORDER BY market_date) AS px30
+                  FROM d
+                )
+                SELECT market_date,
+                       CASE WHEN price_usd IS NOT NULL AND px30 > 0
+                            THEN (price_usd / px30 - 1) * 100 END AS btc_ret30,
+                       CASE WHEN price_usd IS NOT NULL AND px30 > 0 THEN
+                            CASE WHEN (price_usd / px30 - 1) * 100 >= 10 THEN 'bull'
+                                 WHEN (price_usd / px30 - 1) * 100 <= -10 THEN 'bear'
+                                 ELSE 'range' END END AS regime
+                FROM lagged
+            """)
+
             cur.execute("""
                 CREATE TEMP TABLE tmp_base ON COMMIT DROP AS
                 SELECT CASE WHEN o.base_time < '2026-11-01' THEN 'IS' ELSE 'OOS' END AS p,
+                       to_char(o.base_time, 'YYYY-MM') AS ym,
                        o.outcome_id, o.asset_id, o.base_time, o.excess_72h, o.hit_72h,
                        g.mcap_score, g.prelaunch_ret_24h, ci.impact_strength,
                        cr.resonance_score,
                        COALESCE(ac.ai_event_type, ac.rule_event_type, 'other') AS et,
                        md.vol20, md.market_cap,
-                       md.volume_24h / NULLIF(md.avgvol20, 0) AS vratio
+                       md.volume_24h / NULLIF(md.avgvol20, 0) AS vratio,
+                       bt.regime
                 FROM biz.catalyst_outcome o
                 JOIN biz.catalyst_grade g ON g.catalyst_id = o.catalyst_id
                 JOIN biz.asset_catalyst ac ON ac.catalyst_id = o.catalyst_id
@@ -94,6 +120,11 @@ def main() -> int:
                   WHERE asset_id = o.asset_id AND market_date < o.base_time::date
                   ORDER BY market_date DESC LIMIT 1
                 ) md ON TRUE
+                LEFT JOIN LATERAL (
+                  SELECT regime FROM tmp_btc
+                  WHERE market_date < o.base_time::date
+                  ORDER BY market_date DESC LIMIT 1
+                ) bt ON TRUE
                 WHERE o.data_tier = 'L1'
                   AND o.excess_72h BETWEEN -100 AND 100
                   AND o.base_time >= '2026-09-01'
@@ -200,6 +231,63 @@ def main() -> int:
                 WHERE cs.status='open'
             """)
 
+            # P2 对照 1：单因子独立命中 vs 未命中，以及三者叠加
+            out["sections"]["single_factors"] = _dicts(cur, """
+                SELECT p, c.cond, c.hit AS matched, count(*) AS n,
+                       round(avg(abs(excess_72h))::numeric,2) AS abs72,
+                       round(100*avg(CASE WHEN abs(excess_72h)>=13.41 THEN 1 ELSE 0 END)::numeric,1) AS big13,
+                       round(100*avg(CASE WHEN abs(excess_72h)>=19.26 THEN 1 ELSE 0 END)::numeric,1) AS big19
+                FROM tmp_base
+                CROSS JOIN LATERAL (VALUES
+                    ('vol20>=8', vol20>=8),
+                    ('vratio>=3', vratio>=3),
+                    ('|prelaunch|>=15', abs(prelaunch_ret_24h)>=15),
+                    ('triple_all3', vol20>=8 AND vratio>=3 AND abs(prelaunch_ret_24h)>=15)
+                ) AS c(cond, hit)
+                GROUP BY 1,2,3 ORDER BY 1,2,3 DESC
+            """)
+
+            # P2 对照 2：市值分层交叉验证（小市值组 pre2 稳定性）
+            out["sections"]["mcap_cross"] = _dicts(cur, """
+                SELECT p,
+                       CASE WHEN market_cap<1e9 THEN 'small<1B'
+                            WHEN market_cap>=1e9 THEN 'large>=1B' ELSE 'NULL' END AS mcap_group,
+                       (CASE WHEN vol20>=8 THEN 1 ELSE 0 END) +
+                       (CASE WHEN vratio>=3 THEN 1 ELSE 0 END) AS pre2,
+                       count(*) AS n,
+                       round(avg(abs(excess_72h))::numeric,2) AS abs72,
+                       round(100*avg(CASE WHEN abs(excess_72h)>=13.41 THEN 1 ELSE 0 END)::numeric,1) AS big13,
+                       round(100*avg(CASE WHEN abs(excess_72h)>=19.26 THEN 1 ELSE 0 END)::numeric,1) AS big19
+                FROM tmp_base GROUP BY 1,2,3 ORDER BY 1,2,3
+            """)
+
+            # P2 对照 3：分市场环境切片（BTC 前 30 日涨幅定义牛/震荡/熊，严格事前）
+            out["sections"]["regime_slice"] = _dicts(cur, """
+                SELECT p, COALESCE(regime,'NULL') AS regime,
+                       CASE WHEN vol20>=8 AND vratio>=3 THEN 2 ELSE 0 END AS pre2_hi,
+                       count(*) AS n,
+                       round(avg(abs(excess_72h))::numeric,2) AS abs72,
+                       round(100*avg(CASE WHEN abs(excess_72h)>=13.41 THEN 1 ELSE 0 END)::numeric,1) AS big13,
+                       round(100*avg(CASE WHEN abs(excess_72h)>=19.26 THEN 1 ELSE 0 END)::numeric,1) AS big19
+                FROM tmp_base GROUP BY 1,2,3 ORDER BY 1,2,3
+            """)
+
+            # P2 对照 4：按月样本外衰减评估
+            monthly = _dicts(cur, """
+                SELECT ym, count(*) AS n,
+                       count(*) FILTER (WHERE vol20>=8 AND vratio>=3) AS n_pre2,
+                       round(100*avg(CASE WHEN abs(excess_72h)>=13.41 THEN 1 ELSE 0 END)::numeric,1) AS big13_all,
+                       round(100*avg(CASE WHEN vol20>=8 AND vratio>=3 AND abs(excess_72h)>=13.41 THEN 1 ELSE 0 END)
+                            FILTER (WHERE vol20>=8 AND vratio>=3)::numeric,1) AS big13_pre2,
+                       round(100*avg(CASE WHEN NOT (vol20>=8 AND vratio>=3) AND abs(excess_72h)>=13.41 THEN 1 ELSE 0 END)
+                            FILTER (WHERE NOT (vol20>=8 AND vratio>=3))::numeric,1) AS big13_rest
+                FROM tmp_base GROUP BY 1 ORDER BY 1
+            """)
+            for m in monthly:
+                m["lift"] = (round(float(m["big13_pre2"]) / float(m["big13_rest"]), 2)
+                             if m["big13_pre2"] is not None and m["big13_rest"] not in (None, 0) else None)
+            out["sections"]["oos_decay"] = monthly
+
     out["elapsed_sec"] = round(time.time() - t0, 2)
     if args.json:
         print(json.dumps(out, ensure_ascii=False, indent=2, default=str))
@@ -218,7 +306,11 @@ def main() -> int:
                        ("pre4", "纯事前 4 因子"),
                        ("exante_vs_expost", "事前2因子 vs 事后共振>=70"),
                        ("open_coverage", "open 池覆盖与 tier 交集"),
-                       ("signal_lag", "信号生成滞后 published_at")):
+                       ("signal_lag", "信号生成滞后 published_at"),
+                       ("single_factors", "P2 单因子独立命中 vs 未命中 / 三者叠加"),
+                       ("mcap_cross", "P2 市值分层交叉验证"),
+                       ("regime_slice", "P2 分市场环境切片（BTC 前30日，事前）"),
+                       ("oos_decay", "P2 按月样本外衰减评估")):
         print("\n---", title, "---")
         for r in out["sections"][key]:
             print(" ", r)

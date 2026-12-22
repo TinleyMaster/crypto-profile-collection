@@ -58,6 +58,53 @@
         .status-bar .warn { color: #fbbf24; }
         .status-bar .scope { margin-left: auto; color: #6b7280; }
 
+        /* P2 实测表现面板 */
+        .perf-panel {
+            background: #12151b; border: 1px solid #1e222a; border-radius: 8px;
+            margin-bottom: 16px; font-size: 12px; color: #9ca3af;
+        }
+        .perf-panel summary {
+            cursor: pointer; padding: 9px 14px; list-style: none;
+            display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+        }
+        .perf-panel summary::-webkit-details-marker { display: none; }
+        .perf-panel summary::before { content: '▸'; color: #60a5fa; font-size: 13px; }
+        .perf-panel[open] summary::before { content: '▾'; }
+        .perf-panel .perf-k { color: #c7ccd6; font-weight: 600; }
+        .perf-panel .perf-pos { color: #ef4444; font-weight: 650; }
+        .perf-panel .perf-neg { color: #22c55e; font-weight: 650; }
+        .perf-panel .perf-warn { color: #fbbf24; }
+        .perf-panel .perf-hint { margin-left: auto; color: #6b7280; font-size: 11px; }
+        .perf-body { padding: 0 14px 14px; border-top: 1px solid #1e222a; }
+        .perf-grid {
+            display: grid; gap: 10px; margin: 12px 0;
+            grid-template-columns: repeat(auto-fit, minmax(155px, 1fr));
+        }
+        .perf-metric {
+            background: #171a21; border: 1px solid #1e222a; border-radius: 7px; padding: 9px 11px;
+        }
+        .perf-metric .k { font-size: 11px; color: #6b7280; }
+        .perf-metric .v { font-size: 16px; font-weight: 700; margin-top: 2px; }
+        table.perf-table { width: 100%; border-collapse: collapse; margin-top: 8px; font-size: 12px; }
+        table.perf-table th, table.perf-table td {
+            text-align: left; padding: 6px 10px; border-bottom: 1px solid #1e222a;
+        }
+        table.perf-table th { color: #6b7280; font-weight: 600; font-size: 11px; }
+        table.perf-table td.num, table.perf-table th.num { text-align: right; }
+        .perf-notes { margin-top: 10px; color: #7d8aa0; font-size: 11px; line-height: 1.7; }
+        .perf-notes .warn { color: #fbbf24; }
+        .bench-row {
+            margin-top: 8px; padding: 6px 10px; border-radius: 6px;
+            background: #121720; border: 1px solid #1f2937;
+            font-size: 11px; color: #8a92a0; display: flex; gap: 8px; flex-wrap: wrap; align-items: center;
+        }
+        .bench-row .tag {
+            background: #1e293b; color: #93c5fd; border-radius: 4px; padding: 1px 6px; font-weight: 600;
+        }
+        .bench-row .tag.real { background: #3b2d06; color: #fcd34d; }
+        .bench-row .pos { color: #ef4444; font-weight: 650; }
+        .bench-row .neg { color: #22c55e; font-weight: 650; }
+
         /* L1 视图 */
         .tabs { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 14px; }
         .tab {
@@ -205,6 +252,11 @@
         <div class="kpi-grid" id="kpi"></div>
         <div class="status-bar" id="status-bar">加载中…</div>
 
+        <details class="perf-panel" id="perf-panel">
+            <summary id="perf-summary">📊 历史实测表现加载中…</summary>
+            <div class="perf-body" id="perf-body"></div>
+        </details>
+
         <div class="tabs" id="tabs"></div>
 
         <div class="filters" id="filters">
@@ -230,6 +282,10 @@
             <label><input type="checkbox" id="f-hide-trade" onchange="load(true)"> 隐藏交易参数（截图模式）</label>
             <label><input type="checkbox" id="f-autorefresh" onchange="toggleAuto()"> 自动刷新(60s)</label>
             <button class="btn" onclick="load(true)">刷新</button>
+            <span style="margin-left:auto;display:flex;gap:6px;">
+                <button class="btn ghost" id="btn-md" onclick="exportList('md')" title="按当前筛选条件导出 Markdown 选题清单">⬇ 导出 MD</button>
+                <button class="btn ghost" id="btn-csv" onclick="exportList('csv')" title="按当前筛选条件导出 CSV 选题清单">⬇ 导出 CSV</button>
+            </span>
         </div>
 
         <div id="entries"><div class="loading">加载中…</div></div>
@@ -258,8 +314,16 @@
             { key: 'trace', label: '管道追溯审计 ↗' }
         ];
 
+        const EVENT_TYPE_CN = {
+            market_update: '市场动态', listing: '上线/上架', other: '其他', tech_upgrade: '技术升级',
+            partnership: '合作', regulation: '监管', security: '安全事件', funding: '融资',
+            unlock: '代币解锁', burn: '销毁', delisting: '下架', airdrop: '空投',
+            mint: '铸造', ecosystem: '生态', unknown: '未分类'
+        };
+
         let dict = DEFAULT_DICT;
         let overview = {};
+        let perf = null;
         let currentTab = 'action';
         let offset = 0;
         let loaded = 0;
@@ -375,6 +439,11 @@
                 const cnt = counts[t.key] != null ? `<span class="cnt">${counts[t.key]} ${unit}</span>` : '';
                 return `<button class="tab${active}" onclick="switchTab('${t.key}')">${esc(t.label)}${cnt}</button>`;
             }).join('');
+            const dis = currentTab === 'events';
+            for (const id of ['btn-md', 'btn-csv']) {
+                const b = document.getElementById(id);
+                if (b) b.style.opacity = dis ? '.45' : '1';
+            }
         }
 
         function renderOverview() {
@@ -406,6 +475,119 @@
                 <span>信源 ${esc(o.source_count_7d != null ? o.source_count_7d : '—')} 个 · 深度复核覆盖 ${esc(o.g5_coverage_pct != null ? o.g5_coverage_pct + '%' : '—')}</span>
                 ${warn}
                 <span class="scope">${scope}</span>`;
+        }
+
+        function signedPct(v, digits) {
+            const n = num(v);
+            if (n == null) return '—';
+            return (n >= 0 ? '+' : '') + n.toFixed(digits == null ? 2 : digits) + '%';
+        }
+
+        function clsOf(v) {
+            const n = num(v);
+            return n == null ? '' : (n >= 0 ? 'perf-pos' : 'perf-neg');
+        }
+
+        function renderPerformance() {
+            if (!perf) return;
+            const g = perf.global || {}, cov = perf.coverage || {};
+            const hit = g.hit72 != null ? (g.hit72 * 100).toFixed(1) + '%' : '—';
+            const avg = signedPct(g.avg72);
+            const n72 = g.n72 != null ? Number(g.n72).toLocaleString('zh-CN') : '—';
+            const coverDate = cov.latest_base_time ? String(cov.latest_base_time).slice(0, 10) : '未知';
+            document.getElementById('perf-summary').innerHTML =
+                `<span class="perf-k">📊 历史实测（72h）</span>` +
+                `<span>方向命中 <b>${esc(hit)}</b> · 平均超额 <span class="${clsOf(g.avg72)}">${esc(avg)}</span> · 样本 ${esc(n72)}</span>` +
+                `<span class="perf-warn">⚠️ 后验仅覆盖至 ${esc(coverDate)}，当前 open 信号尚无结算样本</span>` +
+                `<span class="perf-hint">点击展开分事件类型表现与口径 ↘</span>`;
+
+            const metrics = [
+                { k: '24h 方向命中率', v: g.hit24 != null ? (g.hit24 * 100).toFixed(1) + '%' : '—', cls: '' },
+                { k: '24h 平均超额', v: signedPct(g.avg24), cls: clsOf(g.avg24) },
+                { k: '72h 方向命中率', v: hit, cls: '' },
+                { k: '72h 平均超额', v: avg, cls: clsOf(g.avg72) },
+                { k: '72h 中位超额', v: signedPct(g.med72), cls: clsOf(g.med72) },
+                { k: '72h 超额 ≥ +5%', v: g.ge5 != null ? (100 * g.ge5 / Math.max(g.n72 || 1, 1)).toFixed(1) + '%' : '—', cls: 'perf-pos' },
+                { k: '72h 超额 ≤ -5%', v: g.le_n5 != null ? (100 * g.le_n5 / Math.max(g.n72 || 1, 1)).toFixed(1) + '%' : '—', cls: 'perf-neg' }
+            ];
+            const byType = Object.entries(perf.by_event_type || {}).map(([k, v]) => ({ k, ...v }))
+                .sort((a, b) => b.n - a.n);
+            const rows = byType.map(v => `
+                <tr>
+                    <td>${esc(EVENT_TYPE_CN[v.k] || v.k)}</td>
+                    <td class="num">${esc(Number(v.n).toLocaleString('zh-CN'))}</td>
+                    <td class="num">${esc(v.hit72 != null ? (v.hit72 * 100).toFixed(1) + '%' : '—')}</td>
+                    <td class="num ${clsOf(v.avg72)}">${esc(signedPct(v.avg72))}</td>
+                    <td class="num">${esc(signedPct(v.med72))}</td>
+                </tr>`).join('');
+            const calib = (perf.calibration || []).slice(0, 6).map(c => `
+                <tr>
+                    <td>${esc(EVENT_TYPE_CN[c.dim_value] || c.dim_value)}</td>
+                    <td class="num">${esc(Number(c.sample_count).toLocaleString('zh-CN'))}</td>
+                    <td class="num">${esc(c.hit_rate != null ? (Number(c.hit_rate) * 100).toFixed(1) + '%' : '—')}</td>
+                    <td class="num">${esc(c.calibrated_score != null ? c.calibrated_score : '—')}</td>
+                </tr>`).join('');
+
+            document.getElementById('perf-body').innerHTML = `
+                <div class="perf-grid">${metrics.map(m => `
+                    <div class="perf-metric"><div class="k">${esc(m.k)}</div><div class="v ${m.cls}">${esc(m.v)}</div></div>`).join('')}</div>
+                <div style="color:#c7ccd6;font-weight:600;">分事件类型历史表现（72h，按样本量排序，样本 ≥ 100）</div>
+                <table class="perf-table">
+                    <thead><tr><th>事件类型</th><th class="num">样本</th><th class="num">方向命中率</th><th class="num">平均超额</th><th class="num">中位超额</th></tr></thead>
+                    <tbody>${rows || '<tr><td colspan="5">暂无样本</td></tr>'}</tbody>
+                </table>
+                <div style="color:#c7ccd6;font-weight:600;margin-top:14px;">校准权重对照（最新窗口 · event_type 维度）</div>
+                <table class="perf-table">
+                    <thead><tr><th>事件类型</th><th class="num">校准样本</th><th class="num">命中率</th><th class="num">校准后权重</th></tr></thead>
+                    <tbody>${calib || '<tr><td colspan="4">暂无校准数据</td></tr>'}</tbody>
+                </table>
+                <div class="perf-notes">
+                    <div class="warn">${esc(perf.note_coverage || '')}</div>
+                    <div>后验覆盖至 ${esc(coverDate)}，最新事件 #${esc(cov.latest_outcome_catalyst_id)}；当前 open 信号最小事件 #${esc(cov.min_open_catalyst_id)}，缺口 ${esc(cov.gap_events)} 个事件，已结算 open 信号 ${esc(cov.open_signals_with_outcome)} 条。</div>
+                    <div>${esc(perf.note || '')}</div>
+                </div>`;
+        }
+
+        async function loadPerformance() {
+            try {
+                const resp = await fetch('/api/catalyst/performance');
+                const json = await resp.json();
+                if (!json.ok) return;
+                perf = json.performance || null;
+                renderPerformance();
+            } catch (e) { /* 实测面板降级：决策台仍可用 */ }
+        }
+
+        function renderBench(r) {
+            const o = r.outcome;
+            if (o && o.excess_72h != null) {
+                return `<div class="bench-row">
+                    <span class="tag real">本条实测</span>
+                    <span>72h 超额 <span class="${clsOf(o.excess_72h)}">${esc(signedPct(o.excess_72h))}</span></span>
+                    <span>方向${o.hit_72h === true ? '命中 ✓' : o.hit_72h === false ? '未命中 ✗' : '待判定'}</span>
+                    <span>${esc(o.outcome_state || '')} · ${esc(o.data_tier || '')}</span>
+                </div>`;
+            }
+            const b = r.bench;
+            if (!b) return '';
+            const evCn = EVENT_TYPE_CN[r.event_type] || r.event_type || '同类型';
+            return `<div class="bench-row">
+                <span class="tag">同类型历史基准</span>
+                <span>${esc(evCn)}事件 72h 命中 <b>${esc(b.hit72 != null ? (b.hit72 * 100).toFixed(1) + '%' : '—')}</b> · 均超额 <span class="${clsOf(b.avg72)}">${esc(signedPct(b.avg72))}</span> · 样本 ${esc(Number(b.n).toLocaleString('zh-CN'))}</span>
+                <span>本条待结算，非该信号实测</span>
+            </div>`;
+        }
+
+        function exportList(fmt) {
+            if (currentTab === 'events') {
+                alert('「今日事件流」为原始事件视图，请切到「可动作」或「观察池」后导出选题清单');
+                return;
+            }
+            const p = buildParams(false);
+            p.set('format', fmt);
+            p.set('limit', Math.min(Math.max(loaded || 30, 30), 200));
+            p.delete('offset');
+            window.location.href = '/api/catalyst/export?' + p.toString();
         }
 
         function renderTrade(r, hide, owner) {
@@ -483,6 +665,7 @@
                     ${byEvent && r.signal_count > 1 ? `<span class="ctx-chip">影响 ${esc(r.signal_count)} 条信号对</span>` : ''}
                 </div>
                 ${renderTrade(r, hideTrade, byEvent ? r.symbol : '')}
+                ${renderBench(r)}
                 ${byEvent ? tierReason(r) : ''}
                 <details class="source">
                     <summary>展开溯源（原文 / 信源 / 决策链路）</summary>
@@ -605,6 +788,7 @@
         }
 
         loadOverview();
+        loadPerformance();
         load(true);
     </script>
 </body>

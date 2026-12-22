@@ -12,7 +12,10 @@ from __future__ import annotations
 import os
 import sys
 from pathlib import Path
-from flask import Blueprint, jsonify, request
+import csv
+import io
+from datetime import datetime, timezone
+from flask import Blueprint, Response, jsonify, request
 
 # 路径兼容（Docker / 本地）
 if os.path.exists("/app/scripts/src"):
@@ -66,6 +69,313 @@ def _row_to_signal(row: dict) -> dict:
     return item
 
 
+# 超额收益合理区间（剔除 beta 异常导致的极端值：24h 1594 条 / 72h 112 条越界）
+EXCESS_24H_BOUND = 50.0
+EXCESS_72H_BOUND = 100.0
+BENCH_MIN_SAMPLE = 100
+
+
+def _f(v, digits=2):
+    """DECIMAL / None -> float / None。"""
+    return round(float(v), digits) if v is not None else None
+
+
+def _build_signal_query(args):
+    """解析信号列表 / 导出的公共筛选条件，确保两处口径严格同源。"""
+    tier = args.get("tier", "").strip()
+    status = args.get("status", "open").strip()
+    kind = args.get("kind", "").strip()
+    tech_state = args.get("technical_state", "").strip()
+    sentiment = args.get("sentiment", "").strip()
+    order_filter = args.get("order", "").strip().lower()
+    q = args.get("q", "").strip()
+    hours = int(args.get("hours", 168))
+    event_hours = int(args.get("event_hours", 0))
+    group_by_event = args.get("group_by_event", "").strip().lower() in ("1", "true", "yes")
+    limit = min(int(args.get("limit", 20)), 200)
+    offset = max(int(args.get("offset", 0)), 0)
+    sort = args.get("sort", "composite_score").strip()
+    order_dir = args.get("order_dir", "desc").strip().lower()
+
+    sort_allowed = {"composite_score", "created_at", "expires_at", "base_strength", "rr_ratio"}
+    if sort not in sort_allowed:
+        sort = "composite_score"
+    if order_dir not in ("asc", "desc"):
+        order_dir = "desc"
+
+    where = ["1=1"]
+    params = []
+
+    for key, col, val in (
+        ("tier", "s.tier", tier),
+        ("status", "s.status", status),
+        ("kind", "s.kind", kind),
+        ("technical_state", "s.technical_state", tech_state),
+        ("sentiment", "ac.ai_sentiment", sentiment),
+    ):
+        if val:
+            items = [x.strip() for x in val.split(",") if x.strip()]
+            if items:
+                placeholders = ",".join(["%s"] * len(items))
+                where.append(f"{col} IN ({placeholders})")
+                params.extend(items)
+
+    if event_hours > 0:
+        where.append("ac.published_at >= NOW() - (%s || ' hours')::interval")
+        params.append(str(event_hours))
+
+    if q:
+        like = f"%{q}%"
+        where.append("""(
+            a.canonical_symbol ILIKE %s OR a.canonical_name ILIKE %s
+            OR ac.title ILIKE %s OR COALESCE(ac.title_cn, '') ILIKE %s
+            OR COALESCE(ac.ai_summary, '') ILIKE %s
+        )""")
+        params.extend([like] * 5)
+
+    if hours > 0:
+        where.append("s.created_at >= NOW() - (%s || ' hours')::interval")
+        params.append(str(hours))
+
+    join_sql = """
+        JOIN core.asset a ON a.asset_id = s.asset_id
+        JOIN biz.asset_catalyst ac ON ac.catalyst_id = s.catalyst_id
+    """
+    if order_filter == "2":
+        where.append("""
+            EXISTS (SELECT 1 FROM biz.catalyst_second_order so
+                    WHERE so.catalyst_id = s.catalyst_id
+                      AND so.asset_id = s.asset_id)
+        """)
+    elif order_filter == "direct":
+        where.append("""
+            NOT EXISTS (SELECT 1 FROM biz.catalyst_second_order so
+                        WHERE so.catalyst_id = s.catalyst_id
+                          AND so.asset_id = s.asset_id)
+        """)
+
+    return {
+        "where_sql": " AND ".join(where),
+        "join_sql": join_sql,
+        "params": params,
+        "sort": sort,
+        "order_dir": order_dir,
+        "group_by_event": group_by_event,
+        "limit": limit,
+        "offset": offset,
+    }
+
+
+def _event_type_benchmarks(conn):
+    """按事件类型聚合历史 72h 实测基准（同类型历史，不等于单条信号实测）。"""
+    rows = conn.execute(f"""
+        SELECT ac.ai_event_type AS event_type,
+               COUNT(*) AS n,
+               ROUND(AVG(o.hit_72h::int), 4) AS hit72,
+               ROUND(AVG(o.excess_72h)::numeric, 2) AS avg72,
+               ROUND(PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY o.excess_72h)::numeric, 2) AS med72,
+               ROUND(AVG(o.hit_24h::int), 4) AS hit24,
+               ROUND(AVG(o.excess_24h)::numeric, 2) AS avg24
+        FROM biz.catalyst_outcome o
+        JOIN biz.asset_catalyst ac ON ac.catalyst_id = o.catalyst_id
+        WHERE o.excess_72h IS NOT NULL
+          AND o.excess_72h BETWEEN -{EXCESS_72H_BOUND} AND {EXCESS_72H_BOUND}
+        GROUP BY 1
+        HAVING COUNT(*) >= {BENCH_MIN_SAMPLE}
+        ORDER BY 2 DESC
+    """).fetchall()
+    return {
+        str(r["event_type"] or "unknown"): {
+            "n": r["n"],
+            "hit72": _f(r["hit72"], 4),
+            "avg72": _f(r["avg72"]),
+            "med72": _f(r["med72"]),
+            "hit24": _f(r["hit24"], 4),
+            "avg24": _f(r["avg24"]),
+        }
+        for r in rows
+    }
+
+
+def _performance_summary(conn):
+    """全量后验表现 + 数据覆盖边界 + 校准权重对照。"""
+    g = conn.execute(f"""
+        SELECT
+            COUNT(*) FILTER (WHERE excess_72h IS NOT NULL
+                             AND excess_72h BETWEEN -{EXCESS_72H_BOUND} AND {EXCESS_72H_BOUND}) AS n72,
+            ROUND(AVG(hit_72h::int) FILTER (WHERE excess_72h BETWEEN -{EXCESS_72H_BOUND} AND {EXCESS_72H_BOUND}), 4) AS hit72,
+            ROUND(AVG(excess_72h) FILTER (WHERE excess_72h BETWEEN -{EXCESS_72H_BOUND} AND {EXCESS_72H_BOUND}), 2) AS avg72,
+            ROUND((PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY excess_72h)
+                   FILTER (WHERE excess_72h BETWEEN -{EXCESS_72H_BOUND} AND {EXCESS_72H_BOUND}))::numeric, 2) AS med72,
+            COUNT(*) FILTER (WHERE excess_72h >= 5 AND excess_72h <= {EXCESS_72H_BOUND}) AS ge5,
+            COUNT(*) FILTER (WHERE excess_72h <= -5 AND excess_72h >= -{EXCESS_72H_BOUND}) AS le_n5,
+            COUNT(*) FILTER (WHERE excess_24h IS NOT NULL
+                             AND excess_24h BETWEEN -{EXCESS_24H_BOUND} AND {EXCESS_24H_BOUND}) AS n24,
+            ROUND(AVG(hit_24h::int) FILTER (WHERE excess_24h BETWEEN -{EXCESS_24H_BOUND} AND {EXCESS_24H_BOUND}), 4) AS hit24,
+            ROUND(AVG(excess_24h) FILTER (WHERE excess_24h BETWEEN -{EXCESS_24H_BOUND} AND {EXCESS_24H_BOUND}), 2) AS avg24,
+            MAX(base_time) AS latest_base,
+            MAX(catalyst_id) AS latest_catalyst_id,
+            COUNT(*) AS total_rows
+        FROM biz.catalyst_outcome
+    """).fetchone()
+
+    sig = conn.execute("""
+        SELECT MIN(catalyst_id) AS min_open_catalyst_id, MAX(updated_at) AS latest_signal
+        FROM biz.catalyst_signal WHERE status = 'open'
+    """).fetchone()
+
+    matched = conn.execute("""
+        SELECT COUNT(*) AS cnt
+        FROM biz.catalyst_signal s
+        JOIN biz.catalyst_outcome o
+          ON o.catalyst_id = s.catalyst_id AND o.asset_id = s.asset_id
+        WHERE s.status = 'open'
+    """).fetchone()["cnt"]
+
+    calib = conn.execute("""
+        SELECT dim, dim_value, sample_count, hit_rate, avg_excess_72h, calibrated_score, weight_mode
+        FROM biz.catalyst_calibration
+        WHERE dim = 'event_type'
+          AND window_end = (SELECT MAX(window_end) FROM biz.catalyst_calibration)
+        ORDER BY sample_count DESC LIMIT 12
+    """).fetchall()
+
+    return {
+        "global": {
+            "n72": g["n72"], "hit72": _f(g["hit72"], 4), "avg72": _f(g["avg72"]),
+            "med72": _f(g["med72"]), "ge5": g["ge5"], "le_n5": g["le_n5"],
+            "n24": g["n24"], "hit24": _f(g["hit24"], 4), "avg24": _f(g["avg24"]),
+        },
+        "by_event_type": _event_type_benchmarks(conn),
+        "coverage": {
+            "outcome_rows": g["total_rows"],
+            "latest_base_time": g["latest_base"].isoformat() if g["latest_base"] else None,
+            "latest_outcome_catalyst_id": g["latest_catalyst_id"],
+            "min_open_catalyst_id": sig["min_open_catalyst_id"],
+            "open_signals_with_outcome": matched,
+            "gap_events": max(0, (sig["min_open_catalyst_id"] or 0) - (g["latest_catalyst_id"] or 0)),
+        },
+        "calibration": [dict(r) for r in calib],
+        "note": (
+            f"口径：相对 BTC 的超额收益；命中=方向正确；剔除 72h 超额超 ±{EXCESS_72H_BOUND:.0f}% / "
+            f"24h 超 ±{EXCESS_24H_BOUND:.0f}% 的异常样本；仅 L1/klines 样本含 72h 结算。"
+        ),
+        "note_coverage": (
+            "⚠️ 后验数据仅覆盖已结算历史事件；当前 open 信号尚无对应结算样本，"
+            "卡片显示的是「同类型历史基准」，不是该条信号的实测结果。"
+        ),
+    }
+
+
+def _attach_outcome_context(conn, signals):
+    """给每条信号补精确 outcome（若有）+ 同类型历史基准。"""
+    if not signals:
+        return signals
+    bench = _event_type_benchmarks(conn)
+    cids = list({r["catalyst_id"] for r in signals})
+    aids = list({r["asset_id"] for r in signals})
+    outcome_map = {}
+    if cids and aids:
+        rows = conn.execute("""
+            SELECT catalyst_id, asset_id, excess_24h, excess_72h, hit_24h, hit_72h,
+                   outcome_state, data_tier, ret_source, base_time
+            FROM biz.catalyst_outcome
+            WHERE catalyst_id = ANY(%s) AND asset_id = ANY(%s)
+        """, (cids, aids)).fetchall()
+        for o in rows:
+            outcome_map[(o["catalyst_id"], o["asset_id"])] = {
+                "excess_24h": _f(o["excess_24h"]),
+                "excess_72h": _f(o["excess_72h"]),
+                "hit_24h": o["hit_24h"],
+                "hit_72h": o["hit_72h"],
+                "outcome_state": o["outcome_state"],
+                "data_tier": o["data_tier"],
+                "ret_source": o["ret_source"],
+                "base_time": o["base_time"].isoformat() if o["base_time"] else None,
+            }
+    for r in signals:
+        r["outcome"] = outcome_map.get((r["catalyst_id"], r["asset_id"]))
+        r["bench"] = bench.get(r.get("event_type") or "unknown")
+    return signals
+
+
+def _tier_cn(tier):
+    return {"A": "重点关注", "B": "可跟踪", "C": "仅观察"}.get(tier, "未分级")
+
+
+def _price_fmt(v):
+    """与前端 price() 口径一致的紧凑价格格式。"""
+    if v is None:
+        return None
+    n = float(v)
+    if n >= 1000:
+        return f"{n:,.2f}"
+    if n >= 1:
+        return f"{n:.4f}".rstrip("0").rstrip(".")
+    return f"{n:.6f}".rstrip("0").rstrip(".")
+
+
+def _signals_to_markdown(signals, perf):
+    g = perf["global"]
+    cov = perf["coverage"]
+    state_dict = USER_DICT_CN.get("resonance_state", {})
+    lines = [
+        "# 催化剂决策台 · 选题清单",
+        "",
+        f"导出时间：{datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M UTC')} · 共 {len(signals)} 条",
+        "",
+        f"> 历史实测基准（72h）：命中率 {g['hit72']*100:.1f}% · 平均超额 {g['avg72']:+.2f}% · 样本 {g['n72']:,}",
+        f"> 后验数据覆盖至 {str(cov['latest_base_time'] or '未知')[:10]}；当前 open 信号尚无结算样本，下表基准为「同类型历史事件」，非单条实测。",
+        "",
+        "| 档位 | 币种 | 事件 | 质量分 | 价格状态 | 入场 / 止损 / 目标 | 同类型72h基准 | 信源 |",
+        "|---|---|---|---:|---|---|---|---|",
+    ]
+    for r in signals:
+        title = (r.get("catalyst_title_cn") or r.get("catalyst_title") or "（无标题）").replace("|", "｜").replace("\n", " ")
+        sym = r.get("symbols") and " · ".join(r["symbols"]) or r.get("symbol") or "—"
+        trade = " / ".join(_price_fmt(x) or "—" for x in (r.get("entry_price"), r.get("stop_loss"), r.get("take_profit")))
+        trade = trade.replace(" / —", "").rstrip(" /") or "—"
+        b = r.get("bench")
+        bench_txt = f"命中 {b['hit72']*100:.1f}% / {b['avg72']:+.2f}% (n={b['n']})" if b else "样本不足"
+        state = state_dict.get(r.get("resonance_state"), r.get("resonance_state")) or "—"
+        lines.append(
+            f"| {r.get('tier') or '—'}·{_tier_cn(r.get('tier'))} | {sym} | {title[:80]} | "
+            f"{r.get('composite_score') if r.get('composite_score') is not None else '—'} | {state} | "
+            f"{trade} | {bench_txt} | {r.get('source') or '—'} |"
+        )
+    return "\n".join(lines) + "\n"
+
+
+def _signals_to_csv(signals):
+    buf = io.StringIO()
+    w = csv.writer(buf)
+    w.writerow([
+        "档位", "币种", "影响币种", "事件标题(中)", "事件原文标题", "质量分", "AI情绪",
+        "价格状态", "触发条件", "参考入场", "止损", "目标", "盈亏比",
+        "同类型事件", "同类型72h命中率", "同类型72h平均超额%", "同类型样本数",
+        "发布时间", "信源", "原文链接", "决策链路",
+    ])
+    for r in signals:
+        b = r.get("bench") or {}
+        w.writerow([
+            r.get("tier") or "", r.get("symbol") or "",
+            " · ".join(r.get("symbols") or []) if r.get("symbols") else (r.get("symbol") or ""),
+            r.get("catalyst_title_cn") or "", r.get("catalyst_title") or "",
+            r.get("composite_score") if r.get("composite_score") is not None else "",
+            r.get("ai_sentiment") or "", r.get("resonance_state") or "",
+            r.get("entry_trigger") or "", r.get("entry_price") if r.get("entry_price") is not None else "",
+            r.get("stop_loss") if r.get("stop_loss") is not None else "",
+            r.get("take_profit") if r.get("take_profit") is not None else "",
+            r.get("rr_ratio") if r.get("rr_ratio") is not None else "",
+            r.get("event_type") or "", b.get("hit72") if b.get("hit72") is not None else "",
+            b.get("avg72") if b.get("avg72") is not None else "", b.get("n") if b.get("n") else "",
+            str(r.get("published_at") or "")[:19], r.get("source") or "",
+            r.get("source_url") or "",
+            f"/catalyst/trace?catalyst_id={r.get('catalyst_id')}" if r.get("catalyst_id") else "",
+        ])
+    return "\ufeff" + buf.getvalue()
+
+
 # 决策台信号列表公共列（普通模式与事件收敛模式共用，避免两处字段漂移）
 SIGNAL_SELECT_COLS = """
     s.signal_id,
@@ -80,6 +390,7 @@ SIGNAL_SELECT_COLS = """
     ac.published_at,
     ac.ai_summary,
     ac.ai_sentiment,
+    ac.ai_event_type AS event_type,
     s.kind,
     s.base_strength,
     s.resonance_score,
@@ -355,106 +666,23 @@ def list_signals():
         order_dir: asc/desc，默认 desc
     """
     try:
-        tier = request.args.get("tier", "").strip()
-        status = request.args.get("status", "open").strip()
-        kind = request.args.get("kind", "").strip()
-        tech_state = request.args.get("technical_state", "").strip()
-        sentiment = request.args.get("sentiment", "").strip()
-        order_filter = request.args.get("order", "").strip().lower()
-        q = request.args.get("q", "").strip()
-        hours = int(request.args.get("hours", 168))  # 7天
-        event_hours = int(request.args.get("event_hours", 0))
-        group_by_event = request.args.get("group_by_event", "").strip().lower() in ("1", "true", "yes")
-        limit = min(int(request.args.get("limit", 20)), 200)
-        offset = int(request.args.get("offset", 0))
-        sort = request.args.get("sort", "composite_score").strip()
-        order_dir = request.args.get("order_dir", "desc").strip().lower()
-
-        # 排序字段白名单
-        sort_allowed = {"composite_score", "created_at", "expires_at", "base_strength", "rr_ratio"}
-        if sort not in sort_allowed:
-            sort = "composite_score"
-        if order_dir not in ("asc", "desc"):
-            order_dir = "desc"
-
-        where = ["1=1"]
-        params = []
-
-        if tier:
-            tiers = [t.strip() for t in tier.split(",") if t.strip()]
-            placeholders = ",".join(["%s"] * len(tiers))
-            where.append(f"s.tier IN ({placeholders})")
-            params.extend(tiers)
-
-        if status:
-            statuses = [s.strip() for s in status.split(",") if s.strip()]
-            placeholders = ",".join(["%s"] * len(statuses))
-            where.append(f"s.status IN ({placeholders})")
-            params.extend(statuses)
-
-        if kind:
-            kinds = [k.strip() for k in kind.split(",") if k.strip()]
-            placeholders = ",".join(["%s"] * len(kinds))
-            where.append(f"s.kind IN ({placeholders})")
-            params.extend(kinds)
-
-        if tech_state:
-            states = [s.strip() for s in tech_state.split(",") if s.strip()]
-            placeholders = ",".join(["%s"] * len(states))
-            where.append(f"s.technical_state IN ({placeholders})")
-            params.extend(states)
-
-        if sentiment:
-            sents = [s.strip() for s in sentiment.split(",") if s.strip()]
-            placeholders = ",".join(["%s"] * len(sents))
-            where.append(f"ac.ai_sentiment IN ({placeholders})")
-            params.extend(sents)
-
-        if event_hours > 0:
-            where.append("ac.published_at >= NOW() - (%s || ' hours')::interval")
-            params.append(str(event_hours))
-
-        if q:
-            like = f"%{q}%"
-            where.append("""(
-                a.canonical_symbol ILIKE %s OR a.canonical_name ILIKE %s
-                OR ac.title ILIKE %s OR COALESCE(ac.title_cn, '') ILIKE %s
-                OR COALESCE(ac.ai_summary, '') ILIKE %s
-            )""")
-            params.extend([like] * 5)
-
-        if hours > 0:
-            where.append("s.created_at >= NOW() - (%s || ' hours')::interval")
-            params.append(str(hours))
-
-        # 总数与列表共用同一组 JOIN，保证 q 搜索可用且两处计数口径一致
-        join_sql = """
-            JOIN core.asset a ON a.asset_id = s.asset_id
-            JOIN biz.asset_catalyst ac ON ac.catalyst_id = s.catalyst_id
-        """
-        if order_filter == "2":
-            where.append("""
-                EXISTS (SELECT 1 FROM biz.catalyst_second_order so
-                        WHERE so.catalyst_id = s.catalyst_id
-                          AND so.asset_id = s.asset_id)
-            """)
-        elif order_filter == "direct":
-            where.append("""
-                NOT EXISTS (SELECT 1 FROM biz.catalyst_second_order so
-                            WHERE so.catalyst_id = s.catalyst_id
-                              AND so.asset_id = s.asset_id)
-            """)
-
-        where_sql = " AND ".join(where)
+        spec = _build_signal_query(request.args)
+        where_sql = spec["where_sql"]
+        join_sql = spec["join_sql"]
+        params = spec["params"]
+        sort = spec["sort"]
+        order_dir = spec["order_dir"]
+        group_by_event = spec["group_by_event"]
+        limit = spec["limit"]
+        offset = spec["offset"]
 
         with db.get_conn() as conn:
             # 总数与列表共用同一组 JOIN / WHERE；事件收敛模式按 catalyst_id 去重计数
             count_expr = "COUNT(DISTINCT s.catalyst_id)" if group_by_event else "COUNT(*)"
-            total_row = conn.execute(
+            total = conn.execute(
                 f"SELECT {count_expr} AS cnt FROM biz.catalyst_signal s {join_sql} WHERE {where_sql}",
                 params,
-            ).fetchone()
-            total = total_row["cnt"]
+            ).fetchone()["cnt"]
 
             if group_by_event:
                 group_order_col = {
@@ -501,8 +729,7 @@ def list_signals():
                     LIMIT %s OFFSET %s
                 """
             rows = conn.execute(sql, params + [limit, offset]).fetchall()
-
-        signals = [_row_to_signal(dict(r)) for r in rows]
+            signals = _attach_outcome_context(conn, [_row_to_signal(dict(r)) for r in rows])
 
         return jsonify({
             "ok": True,
@@ -745,5 +972,106 @@ def get_overview():
             },
             "dict_cn": USER_DICT_CN,
         })
+    except Exception as e:
+        return jsonify({"ok": False, "error": str(e)}), 500
+
+
+# ============================================================
+# P2：实测后验表现 + 选题清单导出
+# ============================================================
+
+@catalyst_bp.route("/performance")
+def get_performance():
+    """催化剂历史实测表现（72h/24h 命中率、超额收益、分事件类型基准与覆盖边界）。"""
+    try:
+        with db.get_conn() as conn:
+            perf = _performance_summary(conn)
+        return jsonify({"ok": True, "performance": perf})
+    except Exception as e:
+        return jsonify({"ok": False, "error": str(e)}), 500
+
+
+@catalyst_bp.route("/export")
+def export_signals():
+    """按决策台当前筛选条件导出选题清单（Markdown / CSV）。
+
+    与 /api/catalyst/signals 共用 _build_signal_query，口径严格一致。
+    format: md（默认）/ csv；limit 默认 50，最大 200。
+    """
+    try:
+        fmt = request.args.get("format", "md").strip().lower()
+        if fmt not in ("md", "csv"):
+            return jsonify({"ok": False, "error": "format must be md or csv"}), 400
+        spec = _build_signal_query(request.args)
+        spec["limit"] = min(spec["limit"], 200)
+        where_sql = spec["where_sql"]
+        join_sql = spec["join_sql"]
+        params = spec["params"]
+        sort = spec["sort"]
+        order_dir = spec["order_dir"]
+        group_by_event = spec["group_by_event"]
+
+        with db.get_conn() as conn:
+            if group_by_event:
+                group_order_col = {
+                    "composite_score": "agg.group_score",
+                    "created_at": "agg.group_created_at",
+                    "expires_at": "agg.group_expires_at",
+                    "base_strength": "p.base_strength",
+                    "rr_ratio": "p.rr_ratio",
+                }[sort]
+                sql = f"""
+                    WITH filtered AS (
+                        SELECT {SIGNAL_SELECT_COLS}
+                        FROM biz.catalyst_signal s
+                        {join_sql}
+                        WHERE {where_sql}
+                    ), picked AS (
+                        SELECT DISTINCT ON (catalyst_id) *
+                        FROM filtered
+                        ORDER BY catalyst_id, composite_score DESC NULLS LAST, signal_id
+                    ), agg AS (
+                        SELECT catalyst_id,
+                               ARRAY_AGG(DISTINCT symbol ORDER BY symbol) AS symbols,
+                               COUNT(*) AS signal_count,
+                               MAX(composite_score) AS group_score,
+                               MAX(created_at) AS group_created_at,
+                               MIN(expires_at) AS group_expires_at
+                        FROM filtered
+                        GROUP BY catalyst_id
+                    )
+                    SELECT p.*, agg.symbols, agg.signal_count
+                    FROM picked p
+                    JOIN agg ON agg.catalyst_id = p.catalyst_id
+                    ORDER BY {group_order_col} {order_dir} NULLS LAST, p.catalyst_id
+                    LIMIT %s OFFSET %s
+                """
+            else:
+                sql = f"""
+                    SELECT {SIGNAL_SELECT_COLS}
+                    FROM biz.catalyst_signal s
+                    {join_sql}
+                    WHERE {where_sql}
+                    ORDER BY s.{sort} {order_dir} NULLS LAST, s.signal_id
+                    LIMIT %s OFFSET %s
+                """
+            rows = conn.execute(sql, params + [spec["limit"], spec["offset"]]).fetchall()
+            signals = _attach_outcome_context(conn, [_row_to_signal(dict(r)) for r in rows])
+            perf = _performance_summary(conn)
+
+        stamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M")
+        if fmt == "md":
+            body = _signals_to_markdown(signals, perf)
+            mime = "text/markdown; charset=utf-8"
+            fname = f"catalyst_shortlist_{stamp}.md"
+        else:
+            body = _signals_to_csv(signals)
+            mime = "text/csv; charset=utf-8"
+            fname = f"catalyst_shortlist_{stamp}.csv"
+        return Response(
+            body,
+            mimetype=mime,
+            headers={"Content-Disposition": f"attachment; filename=\"{fname}\"; filename*=UTF-8''{fname}"},
+        )
     except Exception as e:
         return jsonify({"ok": False, "error": str(e)}), 500

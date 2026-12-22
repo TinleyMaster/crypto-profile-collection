@@ -9,7 +9,8 @@
     L2（无 K 线）    ：24h 用 CMC 快照 percent_change_24h 近似；4h/72h 记 NULL
     全部            ：7d / 14d 用 asset_market_daily 日频计算
   命中判定：
-    优先 catalyst_impact.impact_direction，缺失用 event_type 默认方向
+    优先 catalyst_impact.impact_direction，缺失用 event_type 默认方向；
+    |excess| < TIE_EPS（含基准资产 BTC 自身 excess≡0）视为平局、不参与方向命中
   结算状态：
     14d(336h) 窗口算完后置 outcome_state='resolved'
   结算节奏：
@@ -25,6 +26,7 @@
     python collect_catalyst_outcome.py                # 增量：处理所有未 resolved 信号
     python collect_catalyst_outcome.py --limit 100    # 只处理前 100 条
     python collect_catalyst_outcome.py --dry-run      # 预览，不写入
+    python collect_catalyst_outcome.py --recompute-hits  # 按现行 hit_of() 重算存量四窗口 hit 列
 """
 from __future__ import annotations
 
@@ -54,6 +56,10 @@ RESOLVED_WINDOW = 336
 # 之后终结为 outcome_state='no_data'（设计文档语义：无行情），不再每轮重算占队头。
 # 2026-12-16 实测：队头 400 条 NULL 里 396 条资产根本无日频数据，永远算不出。
 NO_DATA_GRACE_HOURS = 72
+# 方向命中平局容忍：excess = ret_asset - ret_btc，BTC 自身恒为 0。
+# 严格 >/< 会把 BTC 的所有带方向样本冤枉成 FALSE（2026-12-22 实测 2,411 条 72h 假阴性，
+# 使全量命中率 50.73% 被压到 47.02%）。平局一律置 NULL，不参与方向命中统计。
+TIE_EPS = 1e-9
 
 # event_type → 默认方向（catalyst_impact 缺失时兜底）
 #
@@ -362,12 +368,16 @@ def resolve_direction(event_type: str, impact_direction) -> tuple:
 
 
 def hit_of(excess: float | None, direction) -> bool | None:
-    """excess 方向是否符合预期方向。neutral/None 方向不参与命中。"""
-    if excess is None or direction in (None, "neutral"):
+    """excess 方向是否符合预期方向。
+
+    neutral/None/未知方向、以及 |excess| < TIE_EPS 的平局（含基准 BTC 自身
+    excess≡0）均返回 None，不参与方向命中统计。
+    """
+    if excess is None or direction not in ("bullish", "bearish"):
         return None
-    if direction == "bullish":
-        return excess > 0
-    return excess < 0
+    if abs(excess) < TIE_EPS:
+        return None
+    return excess > 0 if direction == "bullish" else excess < 0
 
 
 def compute_outcome(row: dict, now: datetime, symbol: str | None,
@@ -518,10 +528,12 @@ def upsert_outcome(conn, row: dict, computed: dict, direction: str, direction_sr
                 excess_72h = COALESCE(EXCLUDED.excess_72h, biz.catalyst_outcome.excess_72h),
                 excess_7d = COALESCE(EXCLUDED.excess_7d, biz.catalyst_outcome.excess_7d),
                 excess_14d = COALESCE(EXCLUDED.excess_14d, biz.catalyst_outcome.excess_14d),
-                hit_4h = COALESCE(EXCLUDED.hit_4h, biz.catalyst_outcome.hit_4h),
-                hit_24h = COALESCE(EXCLUDED.hit_24h, biz.catalyst_outcome.hit_24h),
-                hit_72h = COALESCE(EXCLUDED.hit_72h, biz.catalyst_outcome.hit_72h),
-                hit_7d = COALESCE(EXCLUDED.hit_7d, biz.catalyst_outcome.hit_7d),
+                -- hit 是 excess+direction 的派生值，必须直覆盖以自愈历史假阴性；
+                -- 若用 COALESCE，新口径算出 NULL 时旧 FALSE 会被保留、污染复活。
+                hit_4h = EXCLUDED.hit_4h,
+                hit_24h = EXCLUDED.hit_24h,
+                hit_72h = EXCLUDED.hit_72h,
+                hit_7d = EXCLUDED.hit_7d,
                 vol_ratio_24h = COALESCE(EXCLUDED.vol_ratio_24h, biz.catalyst_outcome.vol_ratio_24h),
                 vol_ratio_72h = COALESCE(EXCLUDED.vol_ratio_72h, biz.catalyst_outcome.vol_ratio_72h),
                 max_drawdown_24h = COALESCE(EXCLUDED.max_drawdown_24h, biz.catalyst_outcome.max_drawdown_24h),
@@ -609,14 +621,86 @@ def fetch_pending_signals(conn, limit: int | None) -> list[dict]:
         return cur.fetchall()
 
 
+def recompute_hits(conn, dry_run: bool = False) -> tuple[int, dict]:
+    """按现行 hit_of() 口径重算存量四窗口 hit 列（不改 ret/excess/state）。
+
+    与 hit_of() 等价的 SQL 表达式在库内一次完成，避免把 6 万行明细拉回本地
+    （本机到 prod DB 链路拉明细极慢）。幂等：仅更新与现口径不一致的行。
+    返回 (更新行数, {窗口: 变更行数})。
+    """
+    windows = ("4h", "24h", "72h", "7d")
+
+    def hit_expr(col: str, alias: str) -> str:
+        return f"""
+            CASE WHEN impact_direction IN ('bullish', 'bearish')
+                  AND {col} IS NOT NULL
+                  AND abs({col}) >= {TIE_EPS!r}
+                 THEN CASE WHEN impact_direction = 'bullish'
+                           THEN {col} > 0 ELSE {col} < 0 END
+            END AS {alias}
+        """
+
+    new_cols = ",\n            ".join(hit_expr(f"excess_{w}", f"n_{w}") for w in windows)
+    new_aliases = [f"n_{w}" for w in windows]
+    diff_cond = " OR ".join(
+        f"hit_{w} IS DISTINCT FROM {alias}" for w, alias in zip(windows, new_aliases)
+    )
+    update_diff_cond = " OR ".join(
+        f"o.hit_{w} IS DISTINCT FROM t.n_{w}" for w in windows
+    )
+    # 全表扫描：除「假阴性 TRUE/FALSE→NULL」外，还存在历史方向变更留下的
+    # 「NULL→应命中」漏标（2026-12-22 实测 24h 170 行 / 7d 164 行）。
+    subquery = f"""
+        SELECT outcome_id,
+               {new_cols},
+               hit_4h, hit_24h, hit_72h, hit_7d
+        FROM biz.catalyst_outcome
+    """
+    with conn.cursor() as cur:
+        cur.execute(f"""
+            SELECT count(*) AS updated_rows,
+                   {', '.join(
+                       f'count(*) FILTER (WHERE hit_{w} IS DISTINCT FROM n_{w}) AS c_{w}'
+                       for w in windows)}
+            FROM ({subquery}) t
+            WHERE {diff_cond}
+        """)
+        r = cur.fetchone()
+        updated = int(r["updated_rows"])
+        changed = {w: int(r[f"c_{w}"]) for w in windows}
+        if not dry_run and updated:
+            set_clause = ",\n        ".join(
+                f"hit_{w} = t.n_{w}" for w in windows
+            ) + ",\n        updated_at = NOW()"
+            cur.execute(f"""
+                WITH target AS ({subquery})
+                UPDATE biz.catalyst_outcome o
+                SET {set_clause}
+                FROM target t
+                WHERE o.outcome_id = t.outcome_id
+                  AND ({update_diff_cond})
+            """)
+            assert cur.rowcount == updated, (cur.rowcount, updated)
+            conn.commit()
+    return updated, changed
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="催化剂结局追踪（P0）")
     parser.add_argument("--limit", type=int, default=None, help="最多处理 N 条")
     parser.add_argument("--dry-run", action="store_true", help="预览不写入")
+    parser.add_argument("--recompute-hits", action="store_true",
+                        help="仅按现行 hit_of() 口径重算存量四窗口 hit 列")
     args = parser.parse_args()
 
     conn = get_conn()
     try:
+        if args.recompute_hits:
+            updated, changed = recompute_hits(conn, dry_run=args.dry_run)
+            print(f"[{'dry-run' if args.dry_run else '回写'}] 命中口径重算: "
+                  f"{updated} 行变更, 分窗口 {changed}")
+            return 0
+
         # 1. 预取基础映射
         asset_symbols = load_asset_symbols(conn)
         kline_symbols = load_kline_symbols(conn)

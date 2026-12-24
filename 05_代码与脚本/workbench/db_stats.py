@@ -7379,17 +7379,27 @@ def _get_recommendation_backtest_inner(days: int, top_n: int) -> dict:
                 }
 
             # 取每个推荐币的当前价格
-            # 关联路径：daily_recommendation → core.asset_contract (contract+chain) → core.asset
-            #           → core.asset_source_map (cg, is_primary) → raw.api_response (cg/coin_info)
-            # 对于无合约的主流币，fallback 到 src_cg.coin_info 按 symbol+排名取
+            # 关联路径：daily_recommendation → core.asset_contract (contract+chain) → core.asset (asset_id)
+            #           → ① core.asset_source_map(cg) → raw.api_response(cg/coin_info)
+            #           → ② biz.v_asset_market_daily_primary(asset_id 精确日线最新价)
+            # ⚠️ 带 contract 的链上小币严禁做 symbol 模糊兜底：同名 symbol 会撞上股票/高价资产
+            #    （prod 实测 OI 撞 260 万美元同名资产、NVDA 撞 139 美元英伟达股价），
+            #    仅靠收益比值护栏仍会放过 100 倍以内的错配，把均值/PF 系统性拉高。
+            #    无精确合约映射的推荐宁可不参与回测，也不能拿同名资产价格冒充。
             price_map = {}  # key: (symbol_upper, chain_lower), value: current_price
             asset_id_map = {}  # key: (symbol_upper, chain_lower), value: asset_id
 
-            # 第一步：有合约的币，用 contract+chain 精确匹配
-            rec_with_contract = [r for r in recs if r.get("contract") and r.get("chain")]
+            # 第一步：带合约的币，用 contract (+chain) 精确匹配 asset_id 取现价
+            # chain 缺失时按 contract 唯一匹配；推荐表 contract 为空串视同无合约
+            rec_with_contract = [r for r in recs if r.get("contract")]
+            rec_no_contract = [r for r in recs if not r.get("contract")]
+            rec_symbols_by_contract = {
+                (r["contract"].lower(), (r["chain"] or "").lower()): r["symbol"].upper()
+                for r in rec_with_contract
+            }
             if rec_with_contract:
                 contract_keys = list(set(
-                    (r["contract"].lower(), (r["chain"] or "").lower())
+                    (r["contract"].lower(), (r["chain"] or "").lower() or None)
                     for r in rec_with_contract
                 ))
                 placeholders = ",".join(["(%s, %s)"] * len(contract_keys))
@@ -7402,48 +7412,65 @@ def _get_recommendation_backtest_inner(days: int, top_n: int) -> dict:
                         VALUES {placeholders}
                     ),
                     ranked_contracts AS (
-                        SELECT ac.asset_id, LOWER(ac.contract_address) AS contract_address,
-                               LOWER(ac.chain) AS chain, a.canonical_symbol,
+                        SELECT ri.contract_address AS ri_contract,
+                               COALESCE(ri.chain, '') AS ri_chain,
+                               ac.asset_id, LOWER(ac.contract_address) AS contract_address,
+                               LOWER(ac.chain) AS chain,
                                ROW_NUMBER() OVER (
-                                   PARTITION BY LOWER(ac.contract_address), LOWER(ac.chain)
-                                   ORDER BY ac.is_primary DESC, ac.contract_id
+                                   PARTITION BY ri.contract_address, COALESCE(ri.chain, '')
+                                   ORDER BY (ri.chain IS NOT NULL AND LOWER(ac.chain) = ri.chain) DESC,
+                                            ac.is_primary DESC, ac.contract_id
                                ) AS rn
                         FROM rec_inputs ri
                         JOIN core.asset_contract ac
                             ON LOWER(ac.contract_address) = ri.contract_address
-                            AND LOWER(ac.chain) = ri.chain
+                            AND (ri.chain IS NULL OR LOWER(ac.chain) = ri.chain)
                         JOIN core.asset a ON a.asset_id = ac.asset_id
                     ),
-                    primary_sources AS (
-                        SELECT rc.asset_id, rc.canonical_symbol, rc.contract_address, rc.chain,
-                               asm.source_asset_key AS cg_id
-                        FROM ranked_contracts rc
-                        LEFT JOIN core.asset_source_map asm
-                            ON asm.asset_id = rc.asset_id
-                            AND asm.source_code = 'cg'
-                            AND asm.is_primary = TRUE
-                        WHERE rc.rn = 1
+                    matched AS (
+                        SELECT * FROM ranked_contracts WHERE rn = 1
+                    ),
+                    daily_prices AS (
+                        SELECT m.asset_id, amd.price_usd
+                        FROM matched m
+                        JOIN LATERAL (
+                            SELECT price_usd
+                            FROM biz.v_asset_market_daily_primary
+                            WHERE asset_id = m.asset_id AND price_usd > 0
+                            ORDER BY market_date DESC
+                            LIMIT 1
+                        ) amd ON TRUE
                     )
-                    SELECT ps.asset_id, ps.canonical_symbol, ps.contract_address, ps.chain,
-                           ps.cg_id,
-                           (rar.payload->'market_data'->'current_price'->>'usd')::NUMERIC AS current_price
-                    FROM primary_sources ps
+                    SELECT m.ri_contract, m.ri_chain, m.asset_id,
+                           COALESCE(
+                               (rar.payload->'market_data'->'current_price'->>'usd')::NUMERIC,
+                               dp.price_usd
+                           ) AS current_price
+                    FROM matched m
+                    LEFT JOIN core.asset_source_map asm
+                        ON asm.asset_id = m.asset_id
+                        AND asm.source_code = 'cg'
+                        AND asm.is_primary = TRUE
                     LEFT JOIN raw.api_response rar
                         ON rar.platform_code = 'cg'
                         AND rar.endpoint_code = 'coin_info'
-                        AND rar.request_key = 'id=' || ps.cg_id
-                    WHERE ps.cg_id IS NOT NULL
+                        AND rar.request_key = 'id=' || asm.source_asset_key
+                    LEFT JOIN daily_prices dp ON dp.asset_id = m.asset_id
+                    WHERE asm.source_asset_key IS NOT NULL OR dp.price_usd IS NOT NULL
                     ORDER BY rar.fetched_at DESC NULLS LAST
                 """, params)
 
                 for r in cur.fetchall():
-                    key = (r["canonical_symbol"].upper(), r["chain"])
+                    # 用推荐表原始 symbol 建 key（canonical_symbol 可能与推荐 symbol 不同）
+                    rec_sym = rec_symbols_by_contract.get((r["ri_contract"], r["ri_chain"]))
+                    if not rec_sym:
+                        continue
+                    key = (rec_sym, r["ri_chain"])
                     if r["current_price"] and key not in price_map:
                         price_map[key] = float(r["current_price"])
                         asset_id_map[key] = r["asset_id"]
 
-            # 第二步：无合约的主流币，用 symbol + src_cg.coin_info 匹配（取排名最高的）
-            rec_no_contract = [r for r in recs if not r.get("contract") or not r.get("chain")]
+            # 第二步：仅无合约的主流币，用 symbol + src_cg.coin_info 匹配（取排名最高的）
             if rec_no_contract:
                 symbols = list(set(r["symbol"].upper() for r in rec_no_contract))
                 placeholders = ",".join(["%s"] * len(symbols))
@@ -7478,10 +7505,10 @@ def _get_recommendation_backtest_inner(days: int, top_n: int) -> dict:
                     if r["current_price"] and key not in price_map:
                         price_map[key] = float(r["current_price"])
 
-            # 第三步：补充价格匹配 - 从 biz.asset_market_daily 获取当前价格
-            # 对于 price_map 中未匹配到的推荐，尝试从 asset_market_daily 获取最新价格
+            # 第三步：仅无合约主流币的兜底价格匹配（按资产精确 association，非 symbol 模糊）
+            # 带 contract 的推荐绝不进入此分支，避免同名 symbol 跨链/跨资产错配
             unmatched_symbols = []
-            for r in recs:
+            for r in rec_no_contract:
                 key = (r["symbol"].upper(), (r["chain"] or "").lower())
                 if key not in price_map and r.get("price_usd") and float(r["price_usd"]) > 0:
                     unmatched_symbols.append(r["symbol"].upper())
@@ -7511,8 +7538,7 @@ def _get_recommendation_backtest_inner(days: int, top_n: int) -> dict:
 
                 for r in cur.fetchall():
                     symbol_upper = r["canonical_symbol"].upper()
-                    # 尝试匹配到对应的推荐记录
-                    for rec in recs:
+                    for rec in rec_no_contract:
                         if rec["symbol"].upper() == symbol_upper:
                             key = (symbol_upper, (rec["chain"] or "").lower())
                             if key not in price_map:
@@ -7530,11 +7556,9 @@ def _get_recommendation_backtest_inner(days: int, top_n: int) -> dict:
                 else:
                     tier_buckets["LOW"].append(r)
 
-            # 价格匹配护栏：推荐表存的是链上小币（带 contract+chain），但 core.asset_contract
-            # 常缺少对应映射，fallback 的 symbol 匹配会撞上同名股票/高价资产
-            # （prod 实测：OI 撞 520 万美元资产 → 7.7e12% 假收益；NVDA 撞 139.9 美元英伟达股价），
-            # 把 avg_return_pct / profit_factor 彻底拉爆。宁可少算不可误算：
+            # 价格比值护栏（最后防线）：精确合约匹配后仍可能遇到映射陈旧/数据源异常，
             # 现价/推荐价比值超出 [0.01, 100]（30 天涨超 100 倍 / 跌超 99%）判为疑似错配并剔除。
+            # 真正杜绝同名错配靠上方「带合约推荐只走 contract+chain 精确匹配」，不靠这道阈值。
             MIN_PRICE_RATIO = 0.01
             MAX_PRICE_RATIO = 100.0
             excluded_outliers = []
@@ -7589,6 +7613,13 @@ def _get_recommendation_backtest_inner(days: int, top_n: int) -> dict:
                     "by_sector": [],
                     "best": [],
                     "worst": [],
+                    "excluded_outliers": len(excluded_outliers),
+                    "outlier_examples": excluded_outliers[:5],
+                    "unmatched_count": len(recs) - len(excluded_outliers),
+                    "data_quality_note": (
+                        f"0/{len(recs)} 条推荐匹配到可信现价；带合约链上币不作 symbol 模糊匹配，"
+                        "避免撞上同名股票/高价资产"
+                    ),
                 }
 
             # 总体统计
@@ -7687,11 +7718,14 @@ def _get_recommendation_backtest_inner(days: int, top_n: int) -> dict:
         "tier_notes": tier_notes,
         "excluded_outliers": len(excluded_outliers),
         "outlier_examples": excluded_outliers[:5],
+        "unmatched_count": len(recs) - len(results) - len(excluded_outliers),
         "data_quality_note": (
-            f"已剔除 {len(excluded_outliers)} 条疑似标的/价格错配样本"
-            f"（现价/推荐价比值超出 {MIN_PRICE_RATIO}~{MAX_PRICE_RATIO} 区间，"
-            "多因同名 symbol 撞上股票或非同链资产）"
-        ) if excluded_outliers else "",
+            f"仅 {len(results)}/{len(recs)} 条推荐匹配到可信现价"
+            f"（有合约按 contract 精确匹配，无合约主流币按 symbol 匹配；"
+            f"{len(recs) - len(results)} 条因缺价格映射未计入，"
+            f"其中 {len(excluded_outliers)} 条为比值超 {MIN_PRICE_RATIO}~{MAX_PRICE_RATIO} 的疑似错配）；"
+            "带合约链上币不作 symbol 模糊匹配，避免撞上同名股票/高价资产"
+        ),
     }
 
 

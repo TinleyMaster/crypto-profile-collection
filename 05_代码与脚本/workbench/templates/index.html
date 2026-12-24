@@ -21,7 +21,6 @@
             <a class="nav-tab" href="#unlock" data-section="unlock">解锁</a>
             <a class="nav-tab" href="#backtest" data-section="backtest">回测</a>
             <a class="nav-tab" href="#catalyst" data-section="catalyst">催化剂概览</a>
-            <a class="nav-tab" href="#tasks" data-section="tasks">任务</a>
             <a class="nav-tab nav-tab-ext-first" href="/kol">KOL ↗</a>
             <a class="nav-tab" href="/catalyst">催化剂决策台 ↗</a>
             <a class="nav-tab" href="/onchain-alert">链上异动 ↗</a>
@@ -414,22 +413,22 @@
             <!-- #market 行情 & 每日推荐 -->
             <section id="market" class="module-card" aria-label="行情与每日变化">
                 <div class="module-header">
-                    <h2>📊 行情 &amp; 每日推荐</h2>
-                    <p class="module-desc">每日投研推荐、涨幅榜、交易量榜</p>
+                    <h2>📊 行情 &amp; 热度榜</h2>
+                    <p class="module-desc">客观行情榜单；综合评分已证伪，仅作存档，不进每日汇总</p>
                 </div>
 
-                <!-- 每日投研推荐 -->
+                <!-- 多源热度榜（综合评分已证伪，仅存档） -->
                 <div class="hot-tokens-section">
                     <div class="section-header">
-                        <h2>🔥 每日投研推荐</h2>
+                        <h2>🔥 多源热度榜（存档）</h2>
                         <div style="display:flex;align-items:center;gap:8px">
                             <span style="font-size:12px;color:#8a92a0" id="hot-updated"></span>
                             <button type="button" class="hot-refresh" id="hot-refresh-btn" onclick="loadHotTokens()">刷新</button>
                         </div>
                     </div>
                     <div class="hot-filters">
-                        <button type="button" class="active" onclick="switchHotFilter('score', this)">综合评分</button>
-                        <button type="button" onclick="switchHotFilter('gainers', this)">24h 涨幅榜</button>
+                        <button type="button" onclick="switchHotFilter('score', this)">综合评分（存档·已证伪）</button>
+                        <button type="button" class="active" onclick="switchHotFilter('gainers', this)">24h 涨幅榜</button>
                         <button type="button" onclick="switchHotFilter('volume', this)">24h 交易量榜</button>
                     </div>
                     <div class="hot-tier-filters">
@@ -468,11 +467,11 @@
             </section>
 
 
-            <!-- #backtest 推荐质量回测 -->
-            <section id="backtest" class="module-card" aria-label="推荐质量回测">
+            <!-- #backtest 交易假设证伪面板 -->
+            <section id="backtest" class="module-card" aria-label="交易假设证伪面板">
                 <div class="module-header">
-                    <h2>📈 推荐质量回测</h2>
-                    <p class="module-desc">历史推荐收益表现统计，验证策略有效性</p>
+                    <h2>📈 交易假设证伪面板</h2>
+                    <p class="module-desc">评分分层与固定持有期检验，用于证伪交易假设、迭代底层逻辑</p>
                 </div>
                 <div class="backtest-section">
                     <div class="section-header">
@@ -551,7 +550,7 @@
             <section id="tasks" class="module-card" aria-label="调度与任务">
                 <div class="module-header">
                     <h2>⚙️ 调度 &amp; 任务</h2>
-                    <p class="module-desc">任务进度监控、启动新任务、查看历史任务列表</p>
+                    <p class="module-desc">运维入口（不进每日汇总）：任务进度监控、启动新任务、查看历史任务列表</p>
                 </div>
 
                 <!-- 任务进度 -->
@@ -619,7 +618,7 @@
         </div>
     </div>
 
-    <script src="/static/workbench.js?v=85a41e4d"></script>
+    <script src="/static/workbench.js?v=d5c2ab12"></script>
 
     <!-- ── 添加代币弹窗 ── -->
     <div class="modal-overlay" id="add-asset-modal">

@@ -4179,8 +4179,8 @@
             container.innerHTML = html;
         }
 
-        // ── 每日投研推荐 ──
-        let hotFilter = 'score';
+        // ── 多源热度榜（综合评分已证伪，默认客观涨幅榜） ──
+        let hotFilter = 'gainers';
         let hotTier = 'top500';
 
         function switchHotFilter (filter, btn) {

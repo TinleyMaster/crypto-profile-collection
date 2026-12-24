@@ -4922,34 +4922,6 @@
             text-align: right;
         }
 
-        /* 投研列表 */
-        .research-stat-card {
-            background: #111827;
-            border: 1px solid #1f2937;
-            border-radius: 8px;
-            padding: 10px 16px;
-            min-width: 100px;
-        }
-
-        .research-stat-card .rs-num {
-            font-size: 20px;
-            font-weight: 700;
-            color: #e2e8f0;
-            line-height: 1.2;
-        }
-
-        .research-stat-card .rs-label {
-            font-size: 11px;
-            color: #6b7280;
-            margin-top: 2px;
-        }
-
-        .research-list {
-            display: grid;
-            grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
-            gap: 12px;
-        }
-
         /* ── 催化剂决策概览入口卡（与 /catalyst 同源口径） ── */
         .cat-stats-grid {
             display: grid;
@@ -5158,72 +5130,6 @@
             color: #6b7280;
             margin-top: 12px;
             line-height: 1.5;
-        }
-
-        .research-item {
-            background: #111827;
-            border: 1px solid #1f2937;
-            border-radius: 10px;
-            padding: 14px 16px;
-            cursor: pointer;
-            transition: all 0.15s ease;
-        }
-
-        .research-item:hover {
-            border-color: #3b82f6;
-            background: #0f172a;
-            transform: translateY(-1px);
-            box-shadow: 0 4px 12px rgba(59, 130, 246, 0.1);
-        }
-
-        .research-item .ri-header {
-            display: flex;
-            justify-content: space-between;
-            align-items: flex-start;
-            margin-bottom: 8px;
-        }
-
-        .research-item .ri-symbol {
-            font-size: 16px;
-            font-weight: 700;
-            color: #60a5fa;
-        }
-
-        .research-item .ri-name {
-            font-size: 12px;
-            color: #94a3b8;
-            margin-top: 2px;
-        }
-
-        .research-item .ri-type {
-            font-size: 10px;
-            color: #6b7280;
-            background: #1e293b;
-            padding: 2px 6px;
-            border-radius: 4px;
-            text-transform: uppercase;
-        }
-
-        .research-item .ri-meta {
-            display: flex;
-            gap: 12px;
-            font-size: 11px;
-            color: #6b7280;
-            margin-top: 8px;
-            padding-top: 8px;
-            border-top: 1px solid #1f2937;
-        }
-
-        .research-item .ri-meta span {
-            display: inline-flex;
-            align-items: center;
-            gap: 3px;
-        }
-
-        .research-item .ri-date {
-            font-size: 10px;
-            color: #4b5563;
-            margin-top: 6px;
         }
 
         /* FEAT-SECTOR-004: 趋势标签 */
@@ -7546,7 +7452,7 @@
 </head>
 
 <body>
-    <nav class="top-nav">
+    <nav class="top-nav" aria-label="主导航">
         <div class="brand">
             <span class="logo">◈</span>
             <span>投研工作台</span>
@@ -7619,23 +7525,24 @@
                     </div>
                 </div>
                 <div class="wvm-actions">
-                    <button class="wvm-btn wvm-btn-cancel" onclick="closeWalletVerifyModal()">取消</button>
-                    <button class="wvm-btn wvm-btn-confirm" onclick="submitWalletVerify()">✅ 确认通过</button>
+                    <button type="button" class="wvm-btn wvm-btn-cancel" onclick="closeWalletVerifyModal()">取消</button>
+                    <button type="button" class="wvm-btn wvm-btn-confirm" onclick="submitWalletVerify()">✅ 确认通过</button>
                 </div>
             </div>
         </div>
 
         <div class="main-content">
+            <header>
+                <h1>📊 加密货币投研资料采集工作台</h1>
+                <p>文档深度发现 · 下载 · 健康检查 · 投研资料生成 <span id="refresh-time"></span></p>
+            </header>
+
             <!-- #assets 资产资料库 -->
-            <section id="assets" class="module-card">
+            <section id="assets" class="module-card" aria-label="资产资料库">
                 <div class="module-header">
                     <h2>📚 资产资料库</h2>
                     <p class="module-desc">搜索币种、查看投研资料、管理文档链接与健康状态</p>
                 </div>
-                <header>
-                    <h1>📊 加密货币投研资料采集工作台</h1>
-                    <p>文档深度发现 · 下载 · 健康检查 · 投研资料生成 <span id="refresh-time"></span></p>
-                </header>
 
                 <!-- 搜索区 -->
                 <div class="search-section">
@@ -7643,10 +7550,10 @@
                         <div class="search-input-wrap">
                             <input type="text" id="search-input" placeholder="搜索币种符号或名称，如 BTC、Ethereum..."
                                 autocomplete="off">
-                            <button class="clear-btn" id="search-clear" onclick="clearSearch()">&times;</button>
+                            <button type="button" class="clear-btn" id="search-clear" onclick="clearSearch()">&times;</button>
                             <div class="search-dropdown" id="search-dropdown"></div>
                         </div>
-                        <button class="add-asset-btn" onclick="openAddAssetModal()">➕ 添加代币</button>
+                        <button type="button" class="add-asset-btn" onclick="openAddAssetModal()">➕ 添加代币</button>
                     </div>
                 </div>
 
@@ -7658,15 +7565,15 @@
                             <span class="badge" id="mat-type"></span>
                             <span style="font-size:14px;color:#8a92a0;font-weight:400" id="mat-name"></span>
                         </h2>
-                        <button class="copy-btn" id="copy-all-btn" onclick="copyAllLinks()">📋 复制全部链接</button>
-                        <button class="copy-btn" id="notebooklm-btn" onclick="runAiClassify()">🧠 AI精确分类</button>
-                        <button class="copy-btn" id="research-btn" onclick="openResearchNotebook()"
+                        <button type="button" class="copy-btn" id="copy-all-btn" onclick="copyAllLinks()">📋 复制全部链接</button>
+                        <button type="button" class="copy-btn" id="notebooklm-btn" onclick="runAiClassify()">🧠 AI精确分类</button>
+                        <button type="button" class="copy-btn" id="research-btn" onclick="openResearchNotebook()"
                             style="background:#7c3aed;color:#fff;border-color:#8b5cf6">🤖 一键投研</button>
-                        <button class="copy-btn" id="noise-clean-btn" onclick="runAiNoiseClean()">AI噪声清理</button>
-                        <button class="add-btn" id="add-entry-btn" onclick="addManualEntry()">➕ 添加官网</button>
-                        <button class="add-btn" id="recrawl-btn" onclick="reCrawlAsset()" style="background:#7c3aed">🔄
+                        <button type="button" class="copy-btn" id="noise-clean-btn" onclick="runAiNoiseClean()">AI噪声清理</button>
+                        <button type="button" class="add-btn" id="add-entry-btn" onclick="addManualEntry()">➕ 添加官网</button>
+                        <button type="button" class="add-btn" id="recrawl-btn" onclick="reCrawlAsset()" style="background:#7c3aed">🔄
                             重新爬取</button>
-                        <button class="close-btn" onclick="closeMaterials()">关闭</button>
+                        <button type="button" class="close-btn" onclick="closeMaterials()">关闭</button>
                     </div>
                     <div class="stat-row" id="mat-stats"></div>
                     <div id="mat-content"></div>
@@ -7674,8 +7581,8 @@
                         <h2>🔬 投研分析</h2>
                         <div class="research-actions"
                             style="margin:6px 0 12px;display:flex;gap:8px;flex-wrap:wrap;align-items:center">
-                            <button class="copy-btn" onclick="viewAllResearch()" id="view-all-btn">📑 查看全部投研</button>
-                            <button class="copy-btn" onclick="copyAllResearch()" id="copy-research-btn">📋
+                            <button type="button" class="copy-btn" onclick="viewAllResearch()" id="view-all-btn">📑 查看全部投研</button>
+                            <button type="button" class="copy-btn" onclick="copyAllResearch()" id="copy-research-btn">📋
                                 复制全部投研</button>
                             <span id="research-view-status" style="font-size:12px;color:#8a92a0"></span>
                         </div>
@@ -7687,7 +7594,7 @@
                                     <span class="status-indicator" id="tkm-indicator"></span>
                                     <span class="status-text" id="tkm-status">检查中...</span>
                                 </div>
-                                <button class="run-btn" id="tkm-run-btn" onclick="runTokenomicsExtract()">
+                                <button type="button" class="run-btn" id="tkm-run-btn" onclick="runTokenomicsExtract()">
                                     提取代币经济学
                                 </button>
                                 <div id="tkm-detail" style="display:none"></div>
@@ -7700,7 +7607,7 @@
                                     <span class="status-indicator" id="wp-indicator"></span>
                                     <span class="status-text" id="wp-status">检查中...</span>
                                 </div>
-                                <button class="run-btn" id="wp-run-btn" onclick="runWhitepaperExtract()">
+                                <button type="button" class="run-btn" id="wp-run-btn" onclick="runWhitepaperExtract()">
                                     提取白皮书摘要
                                 </button>
                                 <div id="wp-detail" style="display:none"></div>
@@ -7713,7 +7620,7 @@
                                     <span class="status-indicator" id="ulk-indicator"></span>
                                     <span class="status-text" id="ulk-status">点击按钮拉取数据</span>
                                 </div>
-                                <button class="run-btn" id="ulk-run-btn" onclick="queryUnlocksData()">
+                                <button type="button" class="run-btn" id="ulk-run-btn" onclick="queryUnlocksData()">
                                     拉取代币解锁数据
                                 </button>
                                 <a href="javascript:queryUnlocksData(true)"
@@ -7732,7 +7639,7 @@
                                 <span class="status-indicator" id="onchain-indicator"></span>
                                 <span class="status-text" id="onchain-status">点击按钮按需拉取</span>
                             </div>
-                            <button class="run-btn" id="onchain-run-btn" onclick="queryOnchainData()">
+                            <button type="button" class="run-btn" id="onchain-run-btn" onclick="queryOnchainData()">
                                 拉取链上数据
                             </button>
                             <div id="onchain-detail" style="display:none"></div>
@@ -7745,7 +7652,7 @@
                                 <span class="status-indicator" id="soc-indicator"></span>
                                 <span class="status-text" id="soc-status">点击按钮按需拉取</span>
                             </div>
-                            <button class="run-btn" id="soc-run-btn" onclick="querySocialHeat(false)">
+                            <button type="button" class="run-btn" id="soc-run-btn" onclick="querySocialHeat(false)">
                                 拉取社交热度
                             </button>
                             <a href="javascript:querySocialHeat(true)"
@@ -7767,7 +7674,7 @@
                         </div>
                         <div class="top-catalyst-actions">
                             <a class="top-cat-portal" href="/catalyst" title="完整筛选与实测表现请进入决策台">决策台 ↗</a>
-                            <button class="top-cat-refresh" onclick="loadTopCatalysts(true)" title="刷新">↻</button>
+                            <button type="button" class="top-cat-refresh" onclick="loadTopCatalysts(true)" title="刷新">↻</button>
                         </div>
                     </div>
                     <div class="top-catalyst-scroll">
@@ -7779,7 +7686,7 @@
             </section>
 
             <!-- #overview 大盘分析 -->
-            <section id="overview" class="module-card">
+            <section id="overview" class="module-card" aria-label="大盘概览">
                 <div class="module-header">
                     <h2>🌐 大盘分析</h2>
                     <p class="module-desc">情绪子分 + 结构子分 + BTC 周期定位 + 机会/高危信号 + 板块资金 + 催化剂 + 链上异动 + 估值温度计（事件日历不参与子分计算）</p>
@@ -7788,7 +7695,7 @@
                     </div>
                     <div style="display:flex;align-items:center;gap:8px;margin-top:8px">
                         <span style="font-size:12px;color:#8a92a0" id="overview-updated">-</span>
-                        <button class="hot-refresh" onclick="loadMarketOverview(true)">刷新</button>
+                        <button type="button" class="hot-refresh" onclick="loadMarketOverview(true)">刷新</button>
                     </div>
                 </div>
 
@@ -7800,7 +7707,7 @@
                             <h2>⚡ 高亮信号</h2>
                             <div style="display:flex;align-items:center;gap:8px;">
                                 <span class="signal-count" id="signal-count">-</span>
-                                <button class="ai-trace-btn" onclick="openAiTraceModal()" title="查看 AI 分析追溯日志">🔍
+                                <button type="button" class="ai-trace-btn" onclick="openAiTraceModal()" title="查看 AI 分析追溯日志">🔍
                                     追溯</button>
                             </div>
                         </div>
@@ -7844,7 +7751,7 @@
                         <div class="catalyst-empty">加载中...</div>
                     </div>
                     <div class="catalyst-more-wrap" id="catalyst-more-wrap" style="display:none">
-                        <button class="catalyst-more-btn" id="catalyst-more-btn"
+                        <button type="button" class="catalyst-more-btn" id="catalyst-more-btn"
                             onclick="toggleCatalystMore()">查看更多</button>
                     </div>
                 </div>
@@ -7864,7 +7771,7 @@
                         <div class="onchain-empty">加载中...</div>
                     </div>
                     <div class="onchain-more-wrap" id="onchain-more-wrap" style="display:none">
-                        <button class="onchain-more-btn" id="onchain-more-btn"
+                        <button type="button" class="onchain-more-btn" id="onchain-more-btn"
                             onclick="toggleOnchainMore()">查看更多</button>
                     </div>
                 </div>
@@ -7936,7 +7843,7 @@
                             <div style="display:flex;gap:6px;align-items:center">
                                 <span class="color-scheme-toggle" id="diff-color-toggle" role="button" tabindex="0"
                                     title="切换涨跌颜色惯例：国际（绿涨红跌）／A股（红涨绿跌）" onclick="toggleDiffColorScheme()">🌐 绿涨红跌</span>
-                                <button class="hot-refresh" id="daily-diff-refresh"
+                                <button type="button" class="hot-refresh" id="daily-diff-refresh"
                                     onclick="loadDailyDiff(true)">刷新</button>
                             </div>
                         </div>
@@ -7948,7 +7855,7 @@
             </section>
 
             <!-- #market 行情 & 每日推荐 -->
-            <section id="market" class="module-card">
+            <section id="market" class="module-card" aria-label="行情与每日变化">
                 <div class="module-header">
                     <h2>📊 行情 &amp; 每日推荐</h2>
                     <p class="module-desc">每日投研推荐、涨幅榜、交易量榜</p>
@@ -7960,23 +7867,23 @@
                         <h2>🔥 每日投研推荐</h2>
                         <div style="display:flex;align-items:center;gap:8px">
                             <span style="font-size:12px;color:#8a92a0" id="hot-updated"></span>
-                            <button class="hot-refresh" id="hot-refresh-btn" onclick="loadHotTokens()">刷新</button>
+                            <button type="button" class="hot-refresh" id="hot-refresh-btn" onclick="loadHotTokens()">刷新</button>
                         </div>
                     </div>
                     <div class="hot-filters">
-                        <button class="active" onclick="switchHotFilter('score', this)">综合评分</button>
-                        <button onclick="switchHotFilter('gainers', this)">24h 涨幅榜</button>
-                        <button onclick="switchHotFilter('volume', this)">24h 交易量榜</button>
+                        <button type="button" class="active" onclick="switchHotFilter('score', this)">综合评分</button>
+                        <button type="button" onclick="switchHotFilter('gainers', this)">24h 涨幅榜</button>
+                        <button type="button" onclick="switchHotFilter('volume', this)">24h 交易量榜</button>
                     </div>
                     <div class="hot-tier-filters">
                         <span class="tier-label">市值分层：</span>
-                        <button class="tier-btn active" data-tier="top500" onclick="switchHotTier('top500', this)">TOP
+                        <button type="button" class="tier-btn active" data-tier="top500" onclick="switchHotTier('top500', this)">TOP
                             500</button>
-                        <button class="tier-btn" data-tier="top100" onclick="switchHotTier('top100', this)">TOP
+                        <button type="button" class="tier-btn" data-tier="top100" onclick="switchHotTier('top100', this)">TOP
                             100</button>
-                        <button class="tier-btn" data-tier="top1000" onclick="switchHotTier('top1000', this)">TOP
+                        <button type="button" class="tier-btn" data-tier="top1000" onclick="switchHotTier('top1000', this)">TOP
                             1000</button>
-                        <button class="tier-btn" data-tier="all" onclick="switchHotTier('all', this)">全部</button>
+                        <button type="button" class="tier-btn" data-tier="all" onclick="switchHotTier('all', this)">全部</button>
                     </div>
                     <div id="hot-tokens-content">
                         <div class="hot-tokens-loading">加载中...</div>
@@ -7985,7 +7892,7 @@
             </section>
 
             <!-- #unlock 解锁追踪 -->
-            <section id="unlock" class="module-card">
+            <section id="unlock" class="module-card" aria-label="代币解锁">
                 <div class="module-header">
                     <h2>🔔 解锁追踪</h2>
                     <p class="module-desc">跟踪大额解锁事件，辅助做空与观察决策</p>
@@ -7994,7 +7901,7 @@
                     <div class="section-header">
                         <div style="display:flex;align-items:center;gap:8px">
                             <span style="font-size:12px;color:#8a92a0" id="watchlist-note">跟踪大额解锁，做空/观察提醒</span>
-                            <button class="hot-refresh" onclick="loadWatchlist()">刷新</button>
+                            <button type="button" class="hot-refresh" onclick="loadWatchlist()">刷新</button>
                         </div>
                     </div>
                     <div id="watchlist-content">
@@ -8005,7 +7912,7 @@
 
 
             <!-- #backtest 推荐质量回测 -->
-            <section id="backtest" class="module-card">
+            <section id="backtest" class="module-card" aria-label="推荐质量回测">
                 <div class="module-header">
                     <h2>📈 推荐质量回测</h2>
                     <p class="module-desc">历史推荐收益表现统计，验证策略有效性</p>
@@ -8032,7 +7939,7 @@
             </section>
 
             <!-- #catalyst 催化剂决策概览（与 /catalyst 同源口径，旧列表已收敛） -->
-            <section id="catalyst" class="module-card">
+            <section id="catalyst" class="module-card" aria-label="催化剂概览">
                 <div class="module-header">
                     <h2>🚀 催化剂决策概览</h2>
                     <p class="module-desc">与「催化剂决策台」同源数据 · 完整筛选、交易参数、实测表现与选题导出请进入决策台</p>
@@ -8084,7 +7991,7 @@
             </section>
 
             <!-- #tasks 调度 & 任务 -->
-            <section id="tasks" class="module-card">
+            <section id="tasks" class="module-card" aria-label="调度与任务">
                 <div class="module-header">
                     <h2>⚙️ 调度 &amp; 任务</h2>
                     <p class="module-desc">任务进度监控、启动新任务、查看历史任务列表</p>
@@ -8107,11 +8014,11 @@
                 <h3 style="margin:24px 0 12px 0;font-size:15px;color:#e6e9ef">📋 任务列表 <span
                         style="font-size:12px;color:#6b7280;font-weight:400">（点击任务查看日志）</span></h3>
                 <div class="task-filter">
-                    <button class="filter-btn active" data-filter="all" onclick="setTaskFilter('all')">全部</button>
-                    <button class="filter-btn" data-filter="scheduler"
+                    <button type="button" class="filter-btn active" data-filter="all" onclick="setTaskFilter('all')">全部</button>
+                    <button type="button" class="filter-btn" data-filter="scheduler"
                         onclick="setTaskFilter('scheduler')">调度任务</button>
-                    <button class="filter-btn" data-filter="manual" onclick="setTaskFilter('manual')">手动任务</button>
-                    <button class="filter-btn" data-filter="failed" onclick="setTaskFilter('failed')">失败</button>
+                    <button type="button" class="filter-btn" data-filter="manual" onclick="setTaskFilter('manual')">手动任务</button>
+                    <button type="button" class="filter-btn" data-filter="failed" onclick="setTaskFilter('failed')">失败</button>
                     <span class="refresh-note">每 3 秒自动刷新</span>
                 </div>
                 <div class="task-list" id="task-list"></div>
@@ -8126,9 +8033,9 @@
                     <span>调度实时日志</span>
                 </div>
                 <div class="sb-controls">
-                    <button id="sb-pause-btn" onclick="toggleSchedulerPause()">暂停</button>
-                    <button id="sb-clear-btn" onclick="clearSchedulerLog()">清空</button>
-                    <button id="sb-autoscroll-btn" class="active" onclick="toggleSchedulerAutoScroll()">自动滚动</button>
+                    <button type="button" id="sb-pause-btn" onclick="toggleSchedulerPause()">暂停</button>
+                    <button type="button" id="sb-clear-btn" onclick="clearSchedulerLog()">清空</button>
+                    <button type="button" id="sb-autoscroll-btn" class="active" onclick="toggleSchedulerAutoScroll()">自动滚动</button>
                 </div>
             </div>
             <div class="sb-log-container" id="sb-log-container">
@@ -8146,8 +8053,8 @@
             </div>
             <div class="controls">
                 <span id="log-count">0 行</span>
-                <button onclick="event.stopPropagation(); clearLog()">清空</button>
-                <button onclick="event.stopPropagation(); toggleLogPanel()">折叠</button>
+                <button type="button" onclick="event.stopPropagation(); clearLog()">清空</button>
+                <button type="button" onclick="event.stopPropagation(); toggleLogPanel()">折叠</button>
             </div>
         </div>
         <div class="log-content" id="log-content">
@@ -8233,27 +8140,42 @@
         // 所有 API 请求统一走这里，避免慢请求卡死页面
         const FETCH_TIMEOUT_MS = 15000; // 默认 15 秒超时
 
+        // 同 URL(method + url) 并发请求去重：避免初始化/懒加载/导航点击重叠时打出重复请求
+        const _inflightJSON = new Map();
+
         async function fetchJSON (url, options) {
-            const timeout = (options && options.timeout) || FETCH_TIMEOUT_MS;
-            const controller = new AbortController();
-            const timer = setTimeout(function () { controller.abort(); }, timeout);
+            const method = (options && options.method || 'GET').toUpperCase();
+            const key = method + ' ' + url;
+            if (_inflightJSON.has(key)) return _inflightJSON.get(key);
 
+            const promise = (async function () {
+                const timeout = (options && options.timeout) || FETCH_TIMEOUT_MS;
+                const controller = new AbortController();
+                const timer = setTimeout(function () { controller.abort(); }, timeout);
+
+                try {
+                    const fetchOpts = Object.assign({}, options || {}, { signal: controller.signal });
+                    const res = await fetch(url, fetchOpts);
+                    clearTimeout(timer);
+
+                    if (!res.ok) {
+                        throw new Error('HTTP ' + res.status);
+                    }
+                    return await res.json();
+                } catch (e) {
+                    clearTimeout(timer);
+                    if (e.name === 'AbortError') {
+                        throw new Error('请求超时（' + (timeout / 1000) + '秒），请稍后重试');
+                    }
+                    throw e;
+                }
+            })();
+
+            _inflightJSON.set(key, promise);
             try {
-                const fetchOpts = options || {};
-                fetchOpts.signal = controller.signal;
-                const res = await fetch(url, fetchOpts);
-                clearTimeout(timer);
-
-                if (!res.ok) {
-                    throw new Error('HTTP ' + res.status);
-                }
-                return await res.json();
-            } catch (e) {
-                clearTimeout(timer);
-                if (e.name === 'AbortError') {
-                    throw new Error('请求超时（' + (timeout / 1000) + '秒），请稍后重试');
-                }
-                throw e;
+                return await promise;
+            } finally {
+                _inflightJSON.delete(key);
             }
         }
 
@@ -8384,7 +8306,7 @@
             <span class="cat">${t.category}</span>
             <div class="title">${escapeHtml(t.name)}</div>
             <div class="desc">${escapeHtml(t.description)}</div>
-            <button onclick="startTask('${key}')">▶ 启动任务</button>
+            <button type="button" onclick="startTask('${key}')">▶ 启动任务</button>
         </div>
     `).join('');
         }
@@ -8445,7 +8367,7 @@
             <span class="status ${t.status}">${statusText(t.status)}</span>
             <div class="actions" onclick="event.stopPropagation()">
                 ${t.status === 'running' || t.status === 'pending' ?
-                        `<button class="stop" onclick="stopTask('${t.task_id}')">停止</button>` : ''}
+                        `<button type="button" class="stop" onclick="stopTask('${t.task_id}')">停止</button>` : ''}
             </div>
         </div>`;
             }).join('');
@@ -8776,7 +8698,7 @@
                 html += '<div class="material-list">' + visible.map(docEntryItemHtml).join('') + '</div>';
                 if (!currentDocShowAll && entries.length > DOC_ENTRY_PAGE_SIZE) {
                     const remaining = entries.length - DOC_ENTRY_PAGE_SIZE;
-                    html += '<div class="hot-load-more-wrap"><button class="hot-load-more" onclick="loadMoreDocEntries()">加载更多（剩余 ' + remaining + ' 条）</button></div>';
+                    html += '<div class="hot-load-more-wrap"><button type="button" class="hot-load-more" onclick="loadMoreDocEntries()">加载更多（剩余 ' + remaining + ' 条）</button></div>';
                 }
             }
             html += '</div>';
@@ -8821,7 +8743,7 @@
                         : '';
                     const hasLocal = !!doc.local_url;
                     const viewBtn = hasLocal && doc.mime_type === 'application/pdf'
-                        ? `<button class="view-pdf-btn" onclick="openPdfViewer('${doc.local_url}', '${escapeHtml(doc.file_name || 'whitepaper.pdf')}')">📖 在线预览</button>`
+                        ? `<button type="button" class="view-pdf-btn" onclick="openPdfViewer('${doc.local_url}', '${escapeHtml(doc.file_name || 'whitepaper.pdf')}')">📖 在线预览</button>`
                         : '';
                     const downloadBtn = hasLocal
                         ? `<a class="doc-link" href="${doc.local_url}" download="${escapeHtml(doc.file_name || 'file.pdf')}" target="_blank">⬇ 下载</a>`
@@ -8959,7 +8881,7 @@
             for (const s of summaries) {
                 const conf = s.confidence != null ? (s.confidence * 100).toFixed(0) + '%' : 'N/A';
                 const viewBtn = s.local_url
-                    ? `<button class="view-pdf-btn" onclick="openPdfViewer('${s.local_url}', '${escapeHtml(s.file_name || 'whitepaper.pdf')}')">📖 查看PDF</button>`
+                    ? `<button type="button" class="view-pdf-btn" onclick="openPdfViewer('${s.local_url}', '${escapeHtml(s.file_name || 'whitepaper.pdf')}')">📖 查看PDF</button>`
                     : '';
 
                 html += `<div class="wp-summary-card">`;
@@ -9475,7 +9397,7 @@
             const targetDate = nextUpcoming ? nextUpcoming.date : '';
             const targetPct = nextUpcoming ? (parseFloat(nextUpcoming.pct) || null) : null;
             const dateStr = parseUnlockDate(targetDate);
-            html += '<button class="run-btn" style="margin-top:8px;font-size:12px" ' +
+            html += '<button type="button" class="run-btn" style="margin-top:8px;font-size:12px" ' +
                 'onclick="addToWatchlist(' + selectedAssetId + ', \'' + escapeHtml(dateStr) + '\', ' + (targetPct ?? 'null') + ')">' +
                 '🔔 加入解锁追踪</button>';
 
@@ -10803,7 +10725,7 @@
                     <div style="display:flex;justify-content:space-between;align-items:center">
                         <strong style="font-size:14px">${escapeHtml(w.symbol)}</strong>
                         <span style="font-size:12px;color:#8a92a0">${escapeHtml(w.name || '')}</span>
-                        <button onclick="removeFromWatchlist(${w.watch_id})" style="background:none;border:none;color:#9ca3af;cursor:pointer;font-size:14px" title="移除">✕</button>
+                        <button type="button" onclick="removeFromWatchlist(${w.watch_id})" style="background:none;border:none;color:#9ca3af;cursor:pointer;font-size:14px" title="移除">✕</button>
                     </div>
                     <div style="display:flex;flex-wrap:wrap;gap:10px;margin-top:6px;font-size:12px">
                         <span>解锁日: <strong>${escapeHtml(dateHtml)}</strong></span>
@@ -10853,15 +10775,52 @@
             }
         }
 
+        // ── 可暂停定时器注册表：页面隐藏时统一停表，恢复时补一次最新数据 ──
+        const _pausableTimers = [];
+        const _visibilityResumeHooks = [];
+
+        function pausableInterval (fn, ms) {
+            const entry = {
+                fn: fn,
+                ms: ms,
+                id: null,
+                running: false,
+                start: function () {
+                    if (entry.running) return;
+                    entry.running = true;
+                    entry.id = setInterval(entry.fn, entry.ms);
+                },
+                stop: function () {
+                    if (!entry.running) return;
+                    clearInterval(entry.id);
+                    entry.id = null;
+                    entry.running = false;
+                }
+            };
+            _pausableTimers.push(entry);
+            if (!document.hidden) entry.start();
+            return entry;
+        }
+
+        document.addEventListener('visibilitychange', function () {
+            if (document.hidden) {
+                _pausableTimers.forEach(function (t) { t.stop(); });
+            } else {
+                _pausableTimers.forEach(function (t) { t.start(); });
+                _visibilityResumeHooks.forEach(function (fn) {
+                    try { fn(); } catch (e) { console.error('visibility resume error:', e); }
+                });
+            }
+        });
+
         // ── 初始化 ──
         loadTopCatalysts();
-        loadTaskDefs();
-        loadTasks();
-        loadTaskProgress();
         loadWatchlist();
+        // 任务系三项加载统一交给 MODULES.tasks（视口进入 / 导航点击触发），消除首屏重复调用
+        _visibilityResumeHooks.push(function () { loadTopCatalysts(); });
 
         // 只在选中运行中任务时刷新日志（5s：降低 worker 占用，避免与搜索等 API 争抢，复现报告 P1-4）
-        setInterval(() => {
+        pausableInterval(function () {
             if (selectedTaskId) {
                 fetch(`/api/tasks/${selectedTaskId}`).then(r => r.json()).then(d => {
                     if (d.ok && d.task) {
@@ -10888,8 +10847,8 @@
             }
         }, 5000);
 
-        setInterval(loadTopCatalysts, 5 * 60 * 1000);  // 催化剂 5 分钟刷新一次
-        setInterval(loadTaskProgress, 30000);
+        pausableInterval(loadTopCatalysts, 5 * 60 * 1000);  // 催化剂 5 分钟刷新一次
+        // 原 setInterval(loadTaskProgress, 30000) 已移除：统一由 MODULES.tasks 的 30s 刷新承担
 
         // ── 添加代币弹窗逻辑 ──
         let selectedDsToken = null;
@@ -11012,7 +10971,7 @@
                             <span>24h量: ${vol}</span>
                         </div>
                         ${links.length ? '<div class="ds-links">' + links.join(' · ') + '</div>' : ''}
-                        <button class="ds-select-btn" onclick="selectDsToken(${i})">选择此代币</button>
+                        <button type="button" class="ds-select-btn" onclick="selectDsToken(${i})">选择此代币</button>
                     </div>`;
                 }).join('');
             } catch (e) {
@@ -11276,7 +11235,7 @@
                 const qs = params.toString();
                 const data = await fetchJSON('/api/daily-diff' + (qs ? '?' + qs : ''));
                 if (!data.ok) {
-                    content.innerHTML = '<div style="text-align:center;padding:20px;color:#ef5350;font-size:13px">加载失败：' + escapeHtml(data.error || '未知错误') + '<br><button onclick=\"loadDailyDiff(true)\" style=\"margin-top:8px;padding:6px 14px;background:#ef5350;color:#fff;border:none;border-radius:6px;cursor:pointer;font-size:12px\">重试</button></div>';
+                    content.innerHTML = '<div style="text-align:center;padding:20px;color:#ef5350;font-size:13px">加载失败：' + escapeHtml(data.error || '未知错误') + '<br><button type="button" onclick=\"loadDailyDiff(true)\" style=\"margin-top:8px;padding:6px 14px;background:#ef5350;color:#fff;border:none;border-radius:6px;cursor:pointer;font-size:12px\">重试</button></div>';
                     return;
                 }
                 if (!data.diff_date || !data.categories || Object.keys(data.categories).length === 0) {
@@ -11437,7 +11396,7 @@
                 html += '</div>';
                 content.innerHTML = html;
             } catch (e) {
-                content.innerHTML = '<div style="text-align:center;padding:20px;color:#ef5350;font-size:13px">网络错误：' + escapeHtml(e.message) + '<br><button onclick=\"loadDailyDiff(true)\" style=\"margin-top:8px;padding:6px 14px;background:#ef5350;color:#fff;border:none;border-radius:6px;cursor:pointer;font-size:12px\">重试</button></div>';
+                content.innerHTML = '<div style="text-align:center;padding:20px;color:#ef5350;font-size:13px">网络错误：' + escapeHtml(e.message) + '<br><button type="button" onclick=\"loadDailyDiff(true)\" style=\"margin-top:8px;padding:6px 14px;background:#ef5350;color:#fff;border:none;border-radius:6px;cursor:pointer;font-size:12px\">重试</button></div>';
             } finally {
                 if (refreshBtn) {
                     refreshBtn.disabled = false;
@@ -11678,7 +11637,7 @@
                 <div class="attr-modal">
                     <div class="attr-modal-head">
                         <span class="attr-modal-title">📊 异动归因</span>
-                        <button class="attr-modal-close" onclick="_closeAttrModal()">✕</button>
+                        <button type="button" class="attr-modal-close" onclick="_closeAttrModal()">✕</button>
                     </div>
                     <div class="attr-modal-body" id="attr-modal-body">
                         <div style="text-align:center;color:#6b7280;padding:20px">加载中...</div>
@@ -11758,7 +11717,7 @@
 
                 // 底部：查看完整研报
                 html += '<div style="margin-top:16px;padding-top:12px;border-top:1px solid #2a3040;text-align:right">';
-                html += '<button style="background:#2563eb;color:#fff;border:none;padding:6px 14px;border-radius:6px;font-size:12px;cursor:pointer" ' +
+                html += '<button type="button" style="background:#2563eb;color:#fff;border:none;padding:6px 14px;border-radius:6px;font-size:12px;cursor:pointer" ' +
                     'onclick="window.open(\'/research/' + assetId + '\', \'_blank\')">查看完整研报 →</button>';
                 html += '</div>';
 
@@ -12056,7 +12015,7 @@
             try {
                 const data = await fetchJSON('/api/market/sector-heatmap?limit=12');
                 if (!data.ok) {
-                    content.innerHTML = '<div style="text-align:center;padding:20px;color:#ef5350;font-size:13px">加载失败：' + escapeHtml(data.error || '未知错误') + '<br><button onclick=\"loadSectorHeatmap()\" style=\"margin-top:8px;padding:6px 14px;background:#ef5350;color:#fff;border:none;border-radius:6px;cursor:pointer;font-size:12px\">重试</button></div>';
+                    content.innerHTML = '<div style="text-align:center;padding:20px;color:#ef5350;font-size:13px">加载失败：' + escapeHtml(data.error || '未知错误') + '<br><button type="button" onclick=\"loadSectorHeatmap()\" style=\"margin-top:8px;padding:6px 14px;background:#ef5350;color:#fff;border:none;border-radius:6px;cursor:pointer;font-size:12px\">重试</button></div>';
                     return;
                 }
 
@@ -12110,7 +12069,7 @@
                     updated.textContent = '更新于 ' + now.toLocaleTimeString('zh-CN') + ' · 共 ' + data.total_sectors + ' 赛道 / ' + data.total_tokens + ' 币';
                 }
             } catch (e) {
-                content.innerHTML = '<div style="text-align:center;padding:20px;color:#ef5350;font-size:13px">网络错误：' + escapeHtml(e.message) + '<br><button onclick=\"loadSectorHeatmap()\" style=\"margin-top:8px;padding:6px 14px;background:#ef5350;color:#fff;border:none;border-radius:6px;cursor:pointer;font-size:12px\">重试</button></div>';
+                content.innerHTML = '<div style="text-align:center;padding:20px;color:#ef5350;font-size:13px">网络错误：' + escapeHtml(e.message) + '<br><button type="button" onclick=\"loadSectorHeatmap()\" style=\"margin-top:8px;padding:6px 14px;background:#ef5350;color:#fff;border:none;border-radius:6px;cursor:pointer;font-size:12px\">重试</button></div>';
             }
         }
 
@@ -12146,7 +12105,7 @@
 
                 renderBacktest(data);
             } catch (e) {
-                container.innerHTML = '<div class="bt-empty">网络错误：' + escapeHtml(e.message) + '<br><button onclick=\"loadBacktest()\" style=\"margin-top:8px;padding:6px 14px;background:#ef5350;color:#fff;border:none;border-radius:6px;cursor:pointer;font-size:12px\">重试</button></div>';
+                container.innerHTML = '<div class="bt-empty">网络错误：' + escapeHtml(e.message) + '<br><button type="button" onclick=\"loadBacktest()\" style=\"margin-top:8px;padding:6px 14px;background:#ef5350;color:#fff;border:none;border-radius:6px;cursor:pointer;font-size:12px\">重试</button></div>';
             }
         }
 
@@ -12291,7 +12250,7 @@
                 });
                 highlightAssetIdSet = newSet;
             } catch (e) {
-                grid.innerHTML = '<div class="dim-card" style="grid-column:1/-1;color:#ff5b5b;display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap"><span>加载失败：' + escapeHtml(e.message) + '</span><button onclick="loadMarketOverview(true)" style="padding:6px 14px;background:#ff5b5b;color:#fff;border:none;border-radius:6px;cursor:pointer;font-size:12px">重试</button></div>';
+                grid.innerHTML = '<div class="dim-card" style="grid-column:1/-1;color:#ff5b5b;display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap"><span>加载失败：' + escapeHtml(e.message) + '</span><button type="button" onclick="loadMarketOverview(true)" style="padding:6px 14px;background:#ff5b5b;color:#fff;border:none;border-radius:6px;cursor:pointer;font-size:12px">重试</button></div>';
             }
         }
 
@@ -12768,8 +12727,8 @@
                     if (totalPages > 1) {
                         row += '<div class="drill-paginator" data-drill="' + drillId + '" data-page="0" data-total="' + totalPages + '" data-total-coins="' + totalCoins + '">'
                             + '<span class="drill-page-info">1 / ' + totalPages + ' · 共 ' + totalCoins + ' 币</span>'
-                            + '<button class="drill-page-btn" onclick="SF.page(\'' + drillId + '\',-1,event)" disabled>◀</button>'
-                            + '<button class="drill-page-btn" onclick="SF.page(\'' + drillId + '\',1,event)">▶</button></div>';
+                            + '<button type="button" class="drill-page-btn" onclick="SF.page(\'' + drillId + '\',-1,event)" disabled>◀</button>'
+                            + '<button type="button" class="drill-page-btn" onclick="SF.page(\'' + drillId + '\',1,event)">▶</button></div>';
                     }
                     row += '</div>';
                 }
@@ -12952,11 +12911,11 @@
                 + '<span class="dim-card-icon">🔄</span>'
                 + '<span class="dim-card-title">板块资金净流入</span>'
                 + '<div class="sector-window-switch" id="sector-window-switch">'
-                + '<button class="sw-btn" data-win="1d" onclick="SF.switchWindow(\'1d\')">1d</button>'
-                + '<button class="sw-btn active" data-win="7d" onclick="SF.switchWindow(\'7d\')">7d</button>'
-                + '<button class="sw-btn" data-win="30d" onclick="SF.switchWindow(\'30d\')">30d</button>'
+                + '<button type="button" class="sw-btn" data-win="1d" onclick="SF.switchWindow(\'1d\')">1d</button>'
+                + '<button type="button" class="sw-btn active" data-win="7d" onclick="SF.switchWindow(\'7d\')">7d</button>'
+                + '<button type="button" class="sw-btn" data-win="30d" onclick="SF.switchWindow(\'30d\')">30d</button>'
                 + '</div>'
-                + '<button class="sf-export-btn" onclick="SF.exportCsv()" title="导出当前周期三榜CSV">导出CSV</button>'
+                + '<button type="button" class="sf-export-btn" onclick="SF.exportCsv()" title="导出当前周期三榜CSV">导出CSV</button>'
                 + '</div>'
                 + '<div class="dim-metrics"><div class="sector-flow-cols">'
                 + '<div class="sector-flow-col" id="sector-narr-col">' + narrColInit + '</div>'
@@ -13075,7 +13034,7 @@
                 if (o.asset_id) {
                     actionButtons = `<div style="display:flex;align-items:center;gap:8px;margin-top:8px">
                         <a href="/research/${o.asset_id}" target="_blank" style="font-size:11px;color:#60a5fa;text-decoration:none;background:#1e293b;padding:3px 8px;border-radius:4px;border:1px solid #334155">📄 研报</a>
-                        <button class="watch-btn" data-asset-id="${o.asset_id}" data-symbol="${o.target}" style="font-size:11px;color:#e2e8f0;background:#334155;padding:3px 8px;border-radius:4px;border:none;cursor:pointer">🔔 加入观察</button>
+                        <button type="button" class="watch-btn" data-asset-id="${o.asset_id}" data-symbol="${o.target}" style="font-size:11px;color:#e2e8f0;background:#334155;padding:3px 8px;border-radius:4px;border:none;cursor:pointer">🔔 加入观察</button>
                     </div>`;
                 }
 
@@ -13487,7 +13446,7 @@
 
             // FEAT-HIGHLIGHT-004: 折叠展开按钮
             if (collapsedCount > 0) {
-                html += '<div style="text-align:center"><button class="signal-collapse-btn" onclick="window.__signalShowAll=true;renderSignalHighlight(window.__signalOppList,window.__signalOppExcluded)">展开全部(' + total + ')</button></div>';
+                html += '<div style="text-align:center"><button type="button" class="signal-collapse-btn" onclick="window.__signalShowAll=true;renderSignalHighlight(window.__signalOppList,window.__signalOppExcluded)">展开全部(' + total + ')</button></div>';
             }
 
             container.innerHTML = html;
@@ -13551,7 +13510,7 @@
             html += '</div>';
 
             if (collapsedCount > 0) {
-                html += '<div style="text-align:center"><button class="signal-collapse-btn" onclick="window.__riskShowAll=true;renderRiskSignals(window.__riskList)">展开全部(' + total + ')</button></div>';
+                html += '<div style="text-align:center"><button type="button" class="signal-collapse-btn" onclick="window.__riskShowAll=true;renderRiskSignals(window.__riskList)">展开全部(' + total + ')</button></div>';
             }
 
             container.innerHTML = html;
@@ -14598,7 +14557,7 @@
             try {
                 const data = await fetchJSON(url);
                 if (!data.ok) {
-                    content.innerHTML = '<div style="text-align:center;padding:20px;color:#ef5350;font-size:13px">加载失败：' + escapeHtml(data.error || '未知错误') + '<br><button onclick=\"loadHotTokens()\" style=\"margin-top:8px;padding:6px 14px;background:#ef5350;color:#fff;border:none;border-radius:6px;cursor:pointer;font-size:12px\">重试</button></div>';
+                    content.innerHTML = '<div style="text-align:center;padding:20px;color:#ef5350;font-size:13px">加载失败：' + escapeHtml(data.error || '未知错误') + '<br><button type="button" onclick=\"loadHotTokens()\" style=\"margin-top:8px;padding:6px 14px;background:#ef5350;color:#fff;border:none;border-radius:6px;cursor:pointer;font-size:12px\">重试</button></div>';
                     return;
                 }
 
@@ -14615,7 +14574,7 @@
                 const now = new Date();
                 updated.textContent = '更新于 ' + now.toLocaleTimeString('zh-CN');
             } catch (e) {
-                content.innerHTML = '<div style="text-align:center;padding:20px;color:#ef5350;font-size:13px">网络错误：' + escapeHtml(e.message) + '<br><button onclick=\"loadHotTokens()\" style=\"margin-top:8px;padding:6px 14px;background:#ef5350;color:#fff;border:none;border-radius:6px;cursor:pointer;font-size:12px\">重试</button></div>';
+                content.innerHTML = '<div style="text-align:center;padding:20px;color:#ef5350;font-size:13px">网络错误：' + escapeHtml(e.message) + '<br><button type="button" onclick=\"loadHotTokens()\" style=\"margin-top:8px;padding:6px 14px;background:#ef5350;color:#fff;border:none;border-radius:6px;cursor:pointer;font-size:12px\">重试</button></div>';
             } finally {
                 btn.classList.remove('loading');
                 btn.textContent = '刷新';
@@ -14719,7 +14678,7 @@
             // 加载更多按钮
             if (!hotShowingAll && hotAllTokens.length > HOT_PAGE_SIZE) {
                 html += '<div class="hot-load-more-wrap">';
-                html += '<button class="hot-load-more" onclick="showAllHotTokens()">加载更多（剩余 ' + (hotAllTokens.length - HOT_PAGE_SIZE) + ' 个）</button>';
+                html += '<button type="button" class="hot-load-more" onclick="showAllHotTokens()">加载更多（剩余 ' + (hotAllTokens.length - HOT_PAGE_SIZE) + ' 个）</button>';
                 html += '</div>';
             }
 
@@ -14907,8 +14866,8 @@
 
             function startModuleRefresh (mod) {
                 if (mod.timer) return;
-                // 按每个模块自己的间隔刷新
-                mod.timer = setInterval(function () {
+                // 按每个模块自己的间隔刷新（纳入可暂停注册表，后台标签页不轮询）
+                mod.timer = pausableInterval(function () {
                     if (mod.visible) {
                         mod.loaders.forEach(function (fn) { fn(); });
                     }
@@ -14923,6 +14882,23 @@
                 });
                 startModuleRefresh(mod);
             }
+
+            // 供导航点击复用，受 mod.loaded 保护，避免与懒加载重复触发
+            window.__loadWorkbenchModule = function (id) {
+                const mod = MODULES.find(function (m) { return m.id === id; });
+                if (mod) loadModule(mod);
+            };
+
+            // 从后台切回时补一次已加载且可见模块的最新数据
+            _visibilityResumeHooks.push(function () {
+                MODULES.forEach(function (mod) {
+                    if (mod.loaded && mod.visible) {
+                        mod.loaders.forEach(function (fn) {
+                            try { fn(); } catch (e) { console.error('visibility reload error:', mod.id, e); }
+                        });
+                    }
+                });
+            });
 
             // 用 IntersectionObserver 监听各模块
             if (!('IntersectionObserver' in window)) {
@@ -14963,12 +14939,14 @@
                 origLoadDailyDiff(isRefresh);
                 if (!dailyDiffLoaded) {
                     dailyDiffLoaded = true;
-                    dailyDiffTimer = setInterval(function () {
+                    const reloadDailyDiff = function () {
                         const marketMod = MODULES.find(function (m) { return m.id === 'market'; });
                         if (marketMod && marketMod.visible) {
                             origLoadDailyDiff(false);
                         }
-                    }, 10 * 60 * 1000);
+                    };
+                    dailyDiffTimer = pausableInterval(reloadDailyDiff, 10 * 60 * 1000);
+                    _visibilityResumeHooks.push(reloadDailyDiff);
                 }
             };
 
@@ -14980,12 +14958,14 @@
                 origLoadThermometer();
                 if (!thermoLoaded) {
                     thermoLoaded = true;
-                    thermoTimer = setInterval(function () {
+                    const reloadThermometer = function () {
                         const marketMod = MODULES.find(function (m) { return m.id === 'market'; });
                         if (marketMod && marketMod.visible) {
                             origLoadThermometer();
                         }
-                    }, 10 * 60 * 1000);
+                    };
+                    thermoTimer = pausableInterval(reloadThermometer, 10 * 60 * 1000);
+                    _visibilityResumeHooks.push(reloadThermometer);
                 }
             };
         })();
@@ -15000,36 +14980,16 @@
             tabs.forEach(function (tab) {
                 tab.addEventListener('click', function (e) {
                     var section = tab.getAttribute('data-section');
-                    // 其他模块由懒加载机制处理，但点击时立即触发（不用等滚动动画）
-                    var modMap = {
-                        overview: loadMarketOverview,
-                        market: function () {
-                            loadDailyDiff(false);
-                            loadSectorHeatmap();
-                            loadHotTokens();
-                            loadOnchainThermometer();
-                        },
-                        backtest: loadBacktest,
-                        catalyst: function () {
-                            loadCatalystOverview();
-                        },
-                        tasks: function () {
-                            loadTaskDefs();
-                            loadTasks();
-                            loadTaskProgress();
-                        }
-                    };
-                    if (modMap[section]) {
-                        // 通过自定义事件触发懒加载（即使模块还没滚到视口也加载）
-                        var el = document.getElementById(section);
-                        if (el) {
-                            // 简单粗暴：直接把模块滚到可见区域附近来触发 IO
-                            // 或者用 setTimeout 等待滚动完成后由 IO 自动触发
-                            // 这里选择立即调用加载函数，体验更顺滑
-                            setTimeout(function () {
-                                try { modMap[section](); } catch (err) { }
-                            }, 100);
-                        }
+                    // MODULES 覆盖的模块统一走 loadModule（受 mod.loaded 保护，避免与懒加载重复触发）
+                    var moduleIds = ['overview', 'market', 'backtest', 'tasks'];
+                    if (moduleIds.indexOf(section) !== -1 && window.__loadWorkbenchModule) {
+                        setTimeout(function () {
+                            try { window.__loadWorkbenchModule(section); } catch (err) { }
+                        }, 100);
+                    } else if (section === 'catalyst') {
+                        setTimeout(function () {
+                            try { loadCatalystOverview(); } catch (err) { }
+                        }, 100);
                     }
                 });
             });
@@ -15259,10 +15219,10 @@
             const filterEl = document.getElementById('ws-chain-filter');
             if (filterEl) {
                 const chains = Object.keys(stats.by_chain).filter(c => stats.by_chain[c].medium > 0).sort();
-                let html = `<button class="${_walletSidebar.currentChain === '' ? 'active' : ''}" data-chain="">全部 (${stats.totals.medium})</button>`;
+                let html = `<button type="button" class="${_walletSidebar.currentChain === '' ? 'active' : ''}" data-chain="">全部 (${stats.totals.medium})</button>`;
                 for (const c of chains) {
                     const n = stats.by_chain[c].medium;
-                    html += `<button class="${_walletSidebar.currentChain === c ? 'active' : ''}" data-chain="${c}">${c.toUpperCase()} (${n})</button>`;
+                    html += `<button type="button" class="${_walletSidebar.currentChain === c ? 'active' : ''}" data-chain="${c}">${c.toUpperCase()} (${n})</button>`;
                 }
                 filterEl.innerHTML = html;
                 filterEl.querySelectorAll('button').forEach(btn => {
@@ -15371,8 +15331,8 @@
                         <a href="${explorerUrl}" target="_blank" rel="noopener" title="${w.address}">${shortAddr}</a>
                     </div>
                     <div class="wi-actions">
-                        <button class="btn-approve" onclick="verifyWallet(${w.wallet_id}, 'approve')">✅ 验证通过</button>
-                        <button class="btn-reject" onclick="verifyWallet(${w.wallet_id}, 'reject')">❌ 非交易所</button>
+                        <button type="button" class="btn-approve" onclick="verifyWallet(${w.wallet_id}, 'approve')">✅ 验证通过</button>
+                        <button type="button" class="btn-reject" onclick="verifyWallet(${w.wallet_id}, 'reject')">❌ 非交易所</button>
                     </div>
                 </div>`;
             }
@@ -15380,7 +15340,7 @@
             // 加载更多 / 计数
             const total = _walletSidebar.totalCount || items.length;
             if (_walletSidebar.hasMore) {
-                html += `<div class="wallet-load-more"><button onclick="loadWalletPendingList()">加载更多 (${items.length} / ${total})</button></div>`;
+                html += `<div class="wallet-load-more"><button type="button" onclick="loadWalletPendingList()">加载更多 (${items.length} / ${total})</button></div>`;
             } else if (items.length > 50) {
                 html += `<div class="wallet-load-more" style="opacity:.6">已显示全部 ${items.length} 条</div>`;
             }
@@ -15755,15 +15715,15 @@
                 '🔍 AI 信号分析追溯日志' +
                 '<span class="meta" id="ai-trace-meta"></span>' +
                 '</div>' +
-                '<button class="ai-trace-modal-close" onclick="closeAiTraceModal()">×</button>' +
+                '<button type="button" class="ai-trace-modal-close" onclick="closeAiTraceModal()">×</button>' +
                 '</div>' +
                 '<div class="ai-trace-modal-body">' +
                 '<div class="ai-trace-filter" id="ai-trace-filter">' +
                 '<span class="filter-label">筛选：</span>' +
-                '<button class="filter-chip active" data-f="all" onclick="setAiTraceFilter(\'all\')">全部</button>' +
-                '<button class="filter-chip" data-f="highlighted" onclick="setAiTraceFilter(\'highlighted\')">🔥 入选高亮</button>' +
-                '<button class="filter-chip" data-f="high" onclick="setAiTraceFilter(\'high\')">HIGH</button>' +
-                '<button class="filter-chip" data-f="conflict" onclick="setAiTraceFilter(\'conflict\')">方向冲突</button>' +
+                '<button type="button" class="filter-chip active" data-f="all" onclick="setAiTraceFilter(\'all\')">全部</button>' +
+                '<button type="button" class="filter-chip" data-f="highlighted" onclick="setAiTraceFilter(\'highlighted\')">🔥 入选高亮</button>' +
+                '<button type="button" class="filter-chip" data-f="high" onclick="setAiTraceFilter(\'high\')">HIGH</button>' +
+                '<button type="button" class="filter-chip" data-f="conflict" onclick="setAiTraceFilter(\'conflict\')">方向冲突</button>' +
                 '</div>' +
                 '<div class="ai-trace-list" id="ai-trace-list">' +
                 '<div class="ai-trace-list-empty">加载中...</div>' +
@@ -15984,7 +15944,7 @@
                 '<div class="ai-trace-section">' +
                 '<div class="ai-trace-section-title">' +
                 '📤 AI 原始响应' +
-                '<button class="toggle-btn" onclick="this.nextElementSibling.classList.toggle(\'collapsed\');this.textContent = this.nextElementSibling.classList.contains(\'collapsed\') ? \'展开\' : \'收起\'">展开</button>' +
+                '<button type="button" class="toggle-btn" onclick="this.nextElementSibling.classList.toggle(\'collapsed\');this.textContent = this.nextElementSibling.classList.contains(\'collapsed\') ? \'展开\' : \'收起\'">展开</button>' +
                 '</div>' +
                 '<div class="ai-trace-section-content collapsed">' + _escapeHtml(responseText) + '</div>' +
                 '</div>';
@@ -15995,7 +15955,7 @@
                     '<div class="ai-trace-section">' +
                     '<div class="ai-trace-section-title">' +
                     '🧠 思考过程' +
-                    '<button class="toggle-btn" onclick="this.nextElementSibling.classList.toggle(\'collapsed\');this.textContent = this.nextElementSibling.classList.contains(\'collapsed\') ? \'展开全文\' : \'收起\'">展开全文</button>' +
+                    '<button type="button" class="toggle-btn" onclick="this.nextElementSibling.classList.toggle(\'collapsed\');this.textContent = this.nextElementSibling.classList.contains(\'collapsed\') ? \'展开全文\' : \'收起\'">展开全文</button>' +
                     '</div>' +
                     '<div class="ai-trace-section-content collapsed" style="color:#6ee7b7;">' + _escapeHtml(item.thinking_content) + '</div>' +
                     '</div>';
@@ -16006,7 +15966,7 @@
                 '<div class="ai-trace-section">' +
                 '<div class="ai-trace-section-title">' +
                 '📥 用户输入 (User Prompt)' +
-                '<button class="toggle-btn" onclick="this.nextElementSibling.classList.toggle(\'collapsed\');this.textContent = this.nextElementSibling.classList.contains(\'collapsed\') ? \'展开\' : \'收起\'">收起</button>' +
+                '<button type="button" class="toggle-btn" onclick="this.nextElementSibling.classList.toggle(\'collapsed\');this.textContent = this.nextElementSibling.classList.contains(\'collapsed\') ? \'展开\' : \'收起\'">收起</button>' +
                 '</div>' +
                 '<div class="ai-trace-section-content">' + _escapeHtml(item.user_prompt || '') + '</div>' +
                 '</div>';
@@ -16016,7 +15976,7 @@
                 '<div class="ai-trace-section">' +
                 '<div class="ai-trace-section-title">' +
                 '⚙️ 系统提示词 (System Prompt)' +
-                '<button class="toggle-btn" onclick="this.nextElementSibling.classList.toggle(\'collapsed\');this.textContent = this.nextElementSibling.classList.contains(\'collapsed\') ? \'展开\' : \'收起\'">展开</button>' +
+                '<button type="button" class="toggle-btn" onclick="this.nextElementSibling.classList.toggle(\'collapsed\');this.textContent = this.nextElementSibling.classList.contains(\'collapsed\') ? \'展开\' : \'收起\'">展开</button>' +
                 '</div>' +
                 '<div class="ai-trace-section-content collapsed">' + _escapeHtml(item.system_prompt || '') + '</div>' +
                 '</div>';
@@ -16064,9 +16024,9 @@
         <div class="modal-dialog">
             <h3>➕ 添加代币</h3>
             <div class="modal-tabs">
-                <button class="tab-btn active" id="tab-ds" onclick="switchAssetTab('ds')">DexScreener
+                <button type="button" class="tab-btn active" id="tab-ds" onclick="switchAssetTab('ds')">DexScreener
                     搜索</button>
-                <button class="tab-btn" id="tab-manual" onclick="switchAssetTab('manual')">手动输入</button>
+                <button type="button" class="tab-btn" id="tab-manual" onclick="switchAssetTab('manual')">手动输入</button>
             </div>
 
             <!-- DexScreener 搜索 -->
@@ -16076,7 +16036,7 @@
                     <input type="text" id="ds-search-input" placeholder="如 PEPE, 0x... 等"
                         onkeydown="if(event.key==='Enter')searchDexScreener()">
                 </div>
-                <button class="btn btn-primary" onclick="searchDexScreener()" id="ds-search-btn">搜索</button>
+                <button type="button" class="btn btn-primary" onclick="searchDexScreener()" id="ds-search-btn">搜索</button>
                 <div id="ds-results" class="ds-results"></div>
             </div>
 
@@ -16104,8 +16064,8 @@
             </div>
 
             <div class="btn-row">
-                <button class="btn btn-secondary" onclick="closeAddAssetModal()">取消</button>
-                <button class="btn btn-primary" id="create-asset-btn" onclick="createAsset()">创建代币</button>
+                <button type="button" class="btn btn-secondary" onclick="closeAddAssetModal()">取消</button>
+                <button type="button" class="btn btn-primary" id="create-asset-btn" onclick="createAsset()">创建代币</button>
             </div>
         </div>
     </div>
@@ -16127,8 +16087,8 @@
                 若无法提供网址，点「改用 AI 测算」将直接调用 AI 估算。
             </p>
             <div class="btn-row">
-                <button class="btn btn-secondary" id="url-ai-btn">改用 AI 测算</button>
-                <button class="btn btn-primary" id="url-confirm-btn">抓取</button>
+                <button type="button" class="btn btn-secondary" id="url-ai-btn">改用 AI 测算</button>
+                <button type="button" class="btn btn-primary" id="url-confirm-btn">抓取</button>
             </div>
         </div>
     </div>
@@ -16138,7 +16098,7 @@
         <div class="pdf-viewer-container">
             <div class="pdf-viewer-header">
                 <span id="pdf-viewer-title">PDF 预览</span>
-                <button class="pdf-viewer-close" onclick="closePdfViewer()">✕</button>
+                <button type="button" class="pdf-viewer-close" onclick="closePdfViewer()">✕</button>
             </div>
             <iframe id="pdf-viewer-iframe" class="pdf-viewer-iframe"></iframe>
         </div>
@@ -16154,8 +16114,8 @@
                     <span class="sd-sector" id="sd-sector">赛道</span>
                 </div>
                 <div class="sd-header-right">
-                    <button class="sd-refresh-btn" onclick="refreshSignalDetailAi()" title="重新分析">🔄 AI 刷新</button>
-                    <button class="sd-close-btn" onclick="closeSignalDetail()">✕</button>
+                    <button type="button" class="sd-refresh-btn" onclick="refreshSignalDetailAi()" title="重新分析">🔄 AI 刷新</button>
+                    <button type="button" class="sd-close-btn" onclick="closeSignalDetail()">✕</button>
                 </div>
             </div>
             <div class="signal-detail-body" id="signal-detail-body">

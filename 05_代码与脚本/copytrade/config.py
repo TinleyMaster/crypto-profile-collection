@@ -191,6 +191,15 @@ class Config:
     #    10x 杠杆下标的反向 5% ≈ 保证金亏损 50%！若要保证金亏 5% 即止损，
     #    应设 CT_STOP_LOSS_PCT=0.005。默认值 0.05 是按用户字面要求设置。
     stop_loss_pct: float = 0.08
+    # 【2026-12-24 用户要求】保本损：盈利后把止损抬到成本价上方。
+    # breakeven_trigger_pct = 标的价格相对成本的盈利幅度，达到后启用保本损。
+    #   口径同 stop_loss_pct（标的价格百分比）：0.025 = 价格涨 2.5%（5x 下约保证金 +12.5%）。
+    #   取值依据 ETH 4h ATR(14)≈2.48%、近 30 日均振幅 3.07%，放 1 倍 ATR 外避免噪声打掉。
+    # breakeven_buffer_pct = 保本止损挂在「成本 ± 缓冲」而不是恰好成本：
+    #   双边 taker 手续费约 0.10% 价格，留 0.2% 避免触发后仍小亏。
+    #   0 / 负数 = 关闭保本损（只保留原 -stop_loss_pct 止损）。
+    breakeven_trigger_pct: float = 0.0
+    breakeven_buffer_pct: float = 0.0
 
     # 模式开关：paper 默认，live 必须显式开启且凭证齐全
     mode: str = "paper"  # paper | live
@@ -259,6 +268,8 @@ class Config:
             allocated_capital=_float("CT_ALLOCATED_CAPITAL", 1000.0),
             follow_leverage=_float("CT_FOLLOW_LEVERAGE", 10.0),
             stop_loss_pct=_float("CT_STOP_LOSS_PCT", 0.05),
+            breakeven_trigger_pct=_float("CT_BREAKEVEN_TRIGGER_PCT", 0.025),
+            breakeven_buffer_pct=_float("CT_BREAKEVEN_BUFFER_PCT", 0.002),
             mode=_env("CT_MODE", "paper").lower(),
             api_key=_env("CT_API_KEY", ""),
             api_secret=_env("CT_API_SECRET", ""),
@@ -292,6 +303,10 @@ class Config:
             raise ValueError("CT_FOLLOW_LEVERAGE 不能为负")
         if self.risk.min_notional_floor < 0:
             raise ValueError("CT_MIN_NOTIONAL_FLOOR 不能为负")
+        if self.breakeven_trigger_pct < 0:
+            raise ValueError("CT_BREAKEVEN_TRIGGER_PCT 不能为负")
+        if self.breakeven_buffer_pct < 0:
+            raise ValueError("CT_BREAKEVEN_BUFFER_PCT 不能为负")
 
     @property
     def is_live(self) -> bool:

@@ -26,6 +26,7 @@ from typing import Any, Callable
 
 from config import AccountConfig, Config
 from decision import Decision
+import breakeven
 import protective
 
 # 复用系统已有开仓客户端（经多个实盘事故修复的成熟实现）
@@ -273,6 +274,7 @@ class LiveExecutor(BaseExecutor):
                 break
 
         if amt <= 0 or entry <= 0:
+            breakeven.clear(self.store, self.account, symbol, position_side)
             self._cancel_protective(symbol, position_side)
             return True
 
@@ -281,11 +283,24 @@ class LiveExecutor(BaseExecutor):
             self.log(f"[LIVE/{self.account}] 止损已关闭（stop_loss_pct<=0），不挂保护单")
             return True
 
-        trig = protective.trigger_price(entry, position_side, pct)
         try:
             cur = float(self.client.get_price(symbol))
         except Exception:  # noqa: BLE001 取不到现价就不判断越位，照常挂
             cur = None
+
+        # 【2026-12-24】保本损：价格曾达到 +trigger 线后，止损从「成本 −pct」抬到
+        # 「成本 +buffer」。arm 状态落 meta，跨轮保持（价格回落不解除）。
+        # trigger<=0 = 关闭，行为与旧版逐字节一致。
+        be_trig = float(getattr(self.cfg, "breakeven_trigger_pct", 0) or 0)
+        be_buf = float(getattr(self.cfg, "breakeven_buffer_pct", 0) or 0)
+        armed = False
+        if be_trig > 0:
+            armed = breakeven.update(self.store, self.account, symbol,
+                                     position_side, entry, cur, be_trig)
+            trig = breakeven.effective_stop(entry, position_side, pct,
+                                            armed, be_buf)
+        else:
+            trig = protective.trigger_price(entry, position_side, pct)
         if cur is not None and protective.would_trigger_immediately(trig, cur, position_side):
             # 已越过止损位：挂单会被 -2021 拒，交给进程内止损立即平仓
             self.log(f"[LIVE/{self.account}] ⚠ {symbol} {position_side} 现价 {cur:.8g} "
@@ -326,8 +341,10 @@ class LiveExecutor(BaseExecutor):
                     time.sleep(0.5)
 
         if last_err is None:
+            label = f"保本 成本{'+' if position_side.upper() == 'LONG' else '-'}" \
+                    f"{be_buf*100:.1f}%" if armed else f"成本 {entry:.8g} {pct*100:.1f}%"
             self.log(f"[LIVE/{self.account}] 🛡 保护止损已挂 {symbol} {position_side} "
-                     f"触发 {trig:.8g}（成本 {entry:.8g} {pct*100:.1f}%）algoId={algo_id}")
+                     f"触发 {trig:.8g}（{label}）algoId={algo_id}")
             return True
 
         # 挂单失败必须响亮记录：仓位此刻无交易所侧保护，只能靠进程内止损

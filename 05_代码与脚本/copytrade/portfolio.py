@@ -64,6 +64,8 @@ class PositionView:
     # 为什么要显示：用户只看到浮亏 -2%，不知道跌到哪儿会被平仓。
     stop_price: float | None = None
     stop_pct: float = 0.0
+    # 【2026-12-24】止损价是否来自保本损（已上移到成本上方/下方）。
+    stop_is_breakeven: bool = False
 
     @property
     def price_is_approx(self) -> bool:

@@ -4113,6 +4113,28 @@
             });
             html += '</div>';
 
+            // 固定持有期表现（日线精确口径，与「推荐日 vs 当前价」互补）
+            if (data.horizon && data.horizon.length > 0) {
+                html += '<div style="margin:0 0 16px">';
+                html += '<div style="font-size:13px;font-weight:600;margin-bottom:8px">⏱ 固定持有期表现'
+                    + '<span style="font-size:11px;font-weight:400;opacity:.65;margin-left:8px">'
+                    + '推荐日 → +1/+3/+7 日线收盘价，仅精确合约样本</span></div>';
+                html += '<div class="bt-stats-grid">';
+                data.horizon.forEach(function (h) {
+                    const cls = h.avg_return_pct >= 0 ? 'positive' : 'negative';
+                    const sign = h.avg_return_pct >= 0 ? '+' : '';
+                    const msign = h.median_return_pct >= 0 ? '+' : '';
+                    const pf = h.profit_factor !== null && h.profit_factor !== undefined ? h.profit_factor.toFixed(2) : '—';
+                    html += '<div class="bt-stat-card"><div class="bt-label">' + escapeHtml(h.label) + ' 平均收益</div>';
+                    html += '<div class="bt-value ' + cls + '">'
+                        + escapeHtml(sign + h.avg_return_pct.toFixed(2) + '%') + '</div>';
+                    html += '<div class="bt-sub">样本 ' + h.count + ' / 胜率 ' + h.win_rate_pct.toFixed(1)
+                        + '% / PF ' + pf + ' / 中位 ' + escapeHtml(msign + h.median_return_pct.toFixed(2) + '%')
+                        + '</div></div>';
+                });
+                html += '</div></div>';
+            }
+
             // 评分分层表现
             if (data.by_score_tier && data.by_score_tier.length > 0) {
                 // 找最大绝对值用于进度条缩放

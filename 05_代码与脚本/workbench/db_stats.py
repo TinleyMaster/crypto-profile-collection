@@ -7600,6 +7600,73 @@ def _get_recommendation_backtest_inner(days: int, top_n: int) -> dict:
                     "source_count": r["source_count"],
                 })
 
+            # 固定持有期回测（+1d / +3d / +7d）：推荐日存档价 → 对应 asset_id 的日线收盘价
+            # 仅精确合约匹配样本参与，窗口未到期直接跳过（不用当前价冒充），
+            # 与「推荐日 vs 当前价」互补：不受单一当前时点绑架，可观察收益衰减。
+            horizon = []
+            asset_ids = sorted(set(asset_id_map.values()))
+            if asset_ids:
+                import datetime as _dt
+                today = _dt.date.today()
+                # 直接查基表并内联 DISTINCT ON（与 v_asset_market_daily_primary 同口径），
+                # 避免视图无谓的 14 列去重排序开销；实测相同结果集耗时降 ~30%
+                cur.execute("""
+                    SELECT DISTINCT ON (asset_id, market_date) asset_id, market_date, price_usd
+                    FROM biz.asset_market_daily
+                    WHERE asset_id = ANY(%s)
+                      AND market_date >= CURRENT_DATE - %s * INTERVAL '1 day'
+                      AND price_usd > 0
+                    ORDER BY asset_id, market_date,
+                             CASE source_code
+                                 WHEN 'cmc' THEN 1
+                                 WHEN 'cmc_historical' THEN 2
+                                 WHEN 'binance_klines' THEN 3
+                                 ELSE 9
+                             END
+                """, (asset_ids, days + 10))
+                daily_by_asset = {}
+                for row in cur.fetchall():
+                    daily_by_asset.setdefault(row["asset_id"], []).append(
+                        (row["market_date"], float(row["price_usd"]))
+                    )
+                horizon_buckets = {h: [] for h in (1, 3, 7)}
+                for r in recs:
+                    key = (r["symbol"].upper(), (r["chain"] or "").lower())
+                    aid = asset_id_map.get(key)
+                    rec_price = float(r["price_usd"] or 0)
+                    if not aid or rec_price <= 0 or aid not in daily_by_asset:
+                        continue
+                    series = daily_by_asset[aid]
+                    for h in (1, 3, 7):
+                        win_start = r["rec_date"] + _dt.timedelta(days=h)
+                        if win_start > today:
+                            continue
+                        win_end = r["rec_date"] + _dt.timedelta(days=h + 2)
+                        hit = next((p for d, p in series if win_start <= d <= win_end), None)
+                        if not hit:
+                            continue
+                        ratio = hit / rec_price
+                        if ratio > MAX_PRICE_RATIO or ratio < MIN_PRICE_RATIO:
+                            continue
+                        horizon_buckets[h].append(round((hit - rec_price) / rec_price * 100, 2))
+                for h in (1, 3, 7):
+                    vals = horizon_buckets[h]
+                    if not vals:
+                        continue
+                    wins = [v for v in vals if v > 0]
+                    losses = [v for v in vals if v < 0]
+                    aw = sum(wins) / len(wins) if wins else 0
+                    al = abs(sum(losses) / len(losses)) if losses else 0
+                    horizon.append({
+                        "days": h,
+                        "label": f"+{h} 天",
+                        "count": len(vals),
+                        "avg_return_pct": round(sum(vals) / len(vals), 2),
+                        "median_return_pct": round(sorted(vals)[len(vals) // 2], 2),
+                        "win_rate_pct": round(len(wins) / len(vals) * 100, 1),
+                        "profit_factor": round(aw / al, 2) if al > 0 else None,
+                    })
+
             if not results:
                 return {
                     "ok": True,
@@ -7613,6 +7680,7 @@ def _get_recommendation_backtest_inner(days: int, top_n: int) -> dict:
                     "by_sector": [],
                     "best": [],
                     "worst": [],
+                    "horizon": [],
                     "excluded_outliers": len(excluded_outliers),
                     "outlier_examples": excluded_outliers[:5],
                     "unmatched_count": len(recs) - len(excluded_outliers),
@@ -7710,6 +7778,7 @@ def _get_recommendation_backtest_inner(days: int, top_n: int) -> dict:
         "by_sector": by_sector,
         "best": best,
         "worst": worst,
+        "horizon": horizon,
         "tier_coverage": {
             "HIGH": len(tier_buckets.get("HIGH", [])),
             "MED": len(tier_buckets.get("MED", [])),

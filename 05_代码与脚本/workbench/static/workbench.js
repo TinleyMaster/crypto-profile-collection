@@ -3106,8 +3106,8 @@
         // 高亮信号币种集合（变化榜 ⭐ 标记用）
         let highlightSignalSymbols = new Set();
 
-        // 涨跌颜色惯例：green-up（国际：绿涨红跌） / red-up（A股：红涨绿跌）
-        let diffColorScheme = localStorage.getItem('diffColorScheme') || 'green-up';
+        // 涨跌颜色惯例：red-up（A股：红涨绿跌，与 catalyst.html 统一） / green-up（国际：绿涨红跌）
+        let diffColorScheme = localStorage.getItem('diffColorScheme') || 'red-up';
         function applyDiffColorScheme () {
             const sec = document.getElementById('daily-diff');
             if (!sec) return;

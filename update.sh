@@ -4,7 +4,7 @@
 # 用法：在服务器 /opt/crypto-research 下执行 bash update.sh
 # 
 # 核心流程：
-#   git pull → force-recreate 容器 → 挂载校验 → 健康检查
+#   git pull → force-recreate app → 同步 Caddyfile → 挂载校验 → 健康检查
 #
 # 为什么必须 force-recreate 而不是 restart？
 #   Docker restart 不重建挂载，丢失的 bind-mount 不会恢复。
@@ -35,6 +35,27 @@ info "[2/4] force-recreate app 容器（恢复可能丢失的 bind-mount）..."
 #    数据在具名卷里没丢，但数据库实例被无谓地重启了一次。
 docker compose up -d --no-deps --force-recreate app
 info "✓ 容器已重建"
+
+# ── 2.1 Caddyfile 同步 ──────────────────────────────────────
+# Caddyfile 是单文件 bind-mount；git pull 替换文件 inode 后容器内可能仍是旧内容，
+# 此时仅 caddy reload 不生效，须 force-recreate caddy 重建挂载。用 md5 实测判定。
+info "[2/4+] 同步 Caddy 配置（使 Caddyfile 改动生效）..."
+CADDY_CID=$(docker compose ps -q caddy 2>/dev/null || true)
+if [ -n "$CADDY_CID" ]; then
+    HOST_CADDY_MD5=$(md5sum Caddyfile 2>/dev/null | awk '{print $1}' || true)
+    CID_CADDY_MD5=$(docker exec "$CADDY_CID" md5sum /etc/caddy/Caddyfile 2>/dev/null | awk '{print $1}' || true)
+    if [ -n "$HOST_CADDY_MD5" ] && [ "$HOST_CADDY_MD5" != "$CID_CADDY_MD5" ]; then
+        warn "Caddyfile 宿主机/容器内不一致（单文件 bind-mount inode 未更新），force-recreate caddy ..."
+        docker compose up -d --no-deps --force-recreate caddy || warn "⚠ Caddy 重建失败，请人工检查公网反代"
+    elif docker compose exec -T caddy caddy reload --config /etc/caddy/Caddyfile >/dev/null 2>&1; then
+        info "✓ Caddy 配置已热重载"
+    else
+        warn "⚠ Caddy 热重载失败，尝试 force-recreate caddy ..."
+        docker compose up -d --no-deps --force-recreate caddy || warn "⚠ Caddy 重建失败，请人工检查公网反代"
+    fi
+else
+    warn "⚠ 找不到 caddy 容器，跳过 Caddy 配置同步"
+fi
 
 # ── 3. 绑定挂载校验 ──────────────────────────────────────────
 info "[3/4] 绑定挂载完整性校验 ..."

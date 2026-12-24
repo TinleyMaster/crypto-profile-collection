@@ -26,6 +26,7 @@ from typing import Any, Callable
 
 from config import AccountConfig, Config
 from decision import Decision
+import atr
 import breakeven
 import protective
 
@@ -291,7 +292,8 @@ class LiveExecutor(BaseExecutor):
         # 【2026-12-24】保本损：价格曾达到 +trigger 线后，止损从「成本 −pct」抬到
         # 「成本 +buffer」。arm 状态落 meta，跨轮保持（价格回落不解除）。
         # trigger<=0 = 关闭，行为与旧版逐字节一致。
-        be_trig = float(getattr(self.cfg, "breakeven_trigger_pct", 0) or 0)
+        # 触发线按品种 4h ATR 自适应（mult×ATR%，夹 min/max）；ATR 取不到回退固定值。
+        be_trig = atr.effective_trigger_pct(symbol, self.cfg)
         be_buf = float(getattr(self.cfg, "breakeven_buffer_pct", 0) or 0)
         armed = False
         if be_trig > 0:

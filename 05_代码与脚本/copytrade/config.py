@@ -200,6 +200,12 @@ class Config:
     #   0 / 负数 = 关闭保本损（只保留原 -stop_loss_pct 止损）。
     breakeven_trigger_pct: float = 0.0
     breakeven_buffer_pct: float = 0.0
+    # 【2026-12-24】按品种波动自适应：触发线 = mult × 该品种 4h ATR%。
+    # mult<=0 = 用固定 breakeven_trigger_pct（旧行为）；ATR 取不到也回退固定值。
+    # 默认 1.0（≈1 倍 ATR），并夹在 [min,max] 防止极端行情下触发线过近/过远。
+    breakeven_atr_mult: float = 0.0
+    breakeven_trigger_min: float = 0.01
+    breakeven_trigger_max: float = 0.08
 
     # 模式开关：paper 默认，live 必须显式开启且凭证齐全
     mode: str = "paper"  # paper | live
@@ -270,6 +276,9 @@ class Config:
             stop_loss_pct=_float("CT_STOP_LOSS_PCT", 0.05),
             breakeven_trigger_pct=_float("CT_BREAKEVEN_TRIGGER_PCT", 0.025),
             breakeven_buffer_pct=_float("CT_BREAKEVEN_BUFFER_PCT", 0.002),
+            breakeven_atr_mult=_float("CT_BREAKEVEN_ATR_MULT", 1.0),
+            breakeven_trigger_min=_float("CT_BREAKEVEN_TRIGGER_MIN", 0.01),
+            breakeven_trigger_max=_float("CT_BREAKEVEN_TRIGGER_MAX", 0.08),
             mode=_env("CT_MODE", "paper").lower(),
             api_key=_env("CT_API_KEY", ""),
             api_secret=_env("CT_API_SECRET", ""),
@@ -307,6 +316,12 @@ class Config:
             raise ValueError("CT_BREAKEVEN_TRIGGER_PCT 不能为负")
         if self.breakeven_buffer_pct < 0:
             raise ValueError("CT_BREAKEVEN_BUFFER_PCT 不能为负")
+        if self.breakeven_atr_mult < 0:
+            raise ValueError("CT_BREAKEVEN_ATR_MULT 不能为负")
+        if self.breakeven_trigger_min < 0 or self.breakeven_trigger_max < 0:
+            raise ValueError("CT_BREAKEVEN_TRIGGER_MIN/MAX 不能为负")
+        if self.breakeven_trigger_max and self.breakeven_trigger_min > self.breakeven_trigger_max:
+            raise ValueError("CT_BREAKEVEN_TRIGGER_MIN 不能大于 MAX")
 
     @property
     def is_live(self) -> bool:

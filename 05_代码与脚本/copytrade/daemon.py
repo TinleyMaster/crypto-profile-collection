@@ -32,6 +32,7 @@ from state_machine import (  # noqa: E402
     Confidence, FollowSignal, PositionStateMachine, SignalStatus,
 )
 from stoploss import Position, StopLossGuard  # noqa: E402
+import atr  # noqa: E402 按品种 4h ATR 定保本触发线
 import breakeven  # noqa: E402 保本损状态（meta 表）
 from store import Store  # noqa: E402
 
@@ -647,8 +648,8 @@ class CopyTradeDaemon:
             # 否则交易所保护单挂不上去（现价已越过保本价）时，仓位会一路回落
             # 到 -stop_loss_pct 才平，保本形同虚设。
             stop_override = None
-            be_trig = float(getattr(self.cfg, "breakeven_trigger_pct", 0) or 0)
-            if be_trig > 0 and breakeven.is_armed(self.store, account, sym, side, entry):
+            if atr.effective_trigger_pct(sym, self.cfg) > 0 and breakeven.is_armed(
+                    self.store, account, sym, side, entry):
                 stop_override = breakeven.effective_stop(
                     entry, side, float(getattr(self.cfg, "stop_loss_pct", 0) or 0),
                     True, float(getattr(self.cfg, "breakeven_buffer_pct", 0) or 0))
@@ -736,17 +737,15 @@ class CopyTradeDaemon:
                     stop_loss_pct=float(getattr(self.cfg, "stop_loss_pct", 0.0) or 0.0),
                 )
                 # 【2026-12-24】保本损已 arm 的持仓，展示的止损价同步为保本价
-                be_trig = float(getattr(self.cfg, "breakeven_trigger_pct", 0) or 0)
                 be_buf = float(getattr(self.cfg, "breakeven_buffer_pct", 0) or 0)
-                if be_trig > 0:
-                    for pv in getattr(pf, "positions", []):
-                        if breakeven.is_armed(self.store, acct, pv.symbol,
-                                              pv.side, pv.avg_entry):
-                            pv.stop_price = breakeven.effective_stop(
-                                pv.avg_entry, pv.side,
-                                float(getattr(self.cfg, "stop_loss_pct", 0) or 0),
-                                True, be_buf)
-                            pv.stop_is_breakeven = True
+                for pv in getattr(pf, "positions", []):
+                    if atr.effective_trigger_pct(pv.symbol, self.cfg) > 0 and breakeven.is_armed(
+                            self.store, acct, pv.symbol, pv.side, pv.avg_entry):
+                        pv.stop_price = breakeven.effective_stop(
+                            pv.avg_entry, pv.side,
+                            float(getattr(self.cfg, "stop_loss_pct", 0) or 0),
+                            True, be_buf)
+                        pv.stop_is_breakeven = True
                 out.append(pf)
             except Exception as ex:  # noqa: BLE001 单账户失败不影响其他账户
                 self.log(f"⚠ [持仓] {acct} 重建失败: {type(ex).__name__}: {str(ex)[:120]}")
@@ -868,23 +867,24 @@ class CopyTradeDaemon:
 
             # 【2026-12-24】保本损：每轮（15s）更新 arm 状态后把止损价改为保本价。
             # 比只靠保护单巡检（60s）更及时，价格尖峰不依赖交易所下单节奏。
-            be_trig = float(getattr(self.cfg, "breakeven_trigger_pct", 0) or 0)
             be_buf = float(getattr(self.cfg, "breakeven_buffer_pct", 0) or 0)
-            if be_trig > 0:
-                sl_pct = float(getattr(self.cfg, "stop_loss_pct", 0) or 0)
-                for p in positions:
-                    try:
-                        pr = price_getter(p.symbol)
-                    except Exception:  # noqa: BLE001 取价失败按未触发处理
-                        pr = None
-                    armed = breakeven.update(
-                        self.store, acct, p.symbol, p.side,
-                        p.entry_price, pr, be_trig)
-                    # 只有已 arm 才接管止损价；未 arm 走原 -threshold_pct 判定，
-                    # 避免原因文案把普通止损写成「保本止损」。
-                    p.stop_price = (breakeven.effective_stop(
-                        p.entry_price, p.side, sl_pct, True, be_buf)
-                        if armed else None)
+            sl_pct = float(getattr(self.cfg, "stop_loss_pct", 0) or 0)
+            for p in positions:
+                be_trig = atr.effective_trigger_pct(p.symbol, self.cfg)
+                if be_trig <= 0:
+                    continue
+                try:
+                    pr = price_getter(p.symbol)
+                except Exception:  # noqa: BLE001 取价失败按未触发处理
+                    pr = None
+                armed = breakeven.update(
+                    self.store, acct, p.symbol, p.side,
+                    p.entry_price, pr, be_trig)
+                # 只有已 arm 才接管止损价；未 arm 走原 -threshold_pct 判定，
+                # 避免原因文案把普通止损写成「保本止损」。
+                p.stop_price = (breakeven.effective_stop(
+                    p.entry_price, p.side, sl_pct, True, be_buf)
+                    if armed else None)
 
             events = guard.scan(positions, price_getter)
             for ev in events:

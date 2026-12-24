@@ -487,7 +487,12 @@ def _portfolio_html(portfolios: list[Any] | None, mode: str = "paper") -> str:
             if sp:
                 spct = float(getattr(p, "stop_pct", 0) or 0)
                 stop_txt = f"{sp:,.6g}"
-                if spct > 0:
+                if getattr(p, "stop_is_breakeven", False) and p.avg_entry > 0:
+                    bpct = ((sp / p.avg_entry - 1.0) * 100.0
+                            if p.side == "LONG" else (1.0 - sp / p.avg_entry) * 100.0)
+                    stop_txt += (f"<div style='font-size:10px;color:#059669'>"
+                                 f"保本 {bpct:+.1f}%</div>")
+                elif spct > 0:
                     stop_txt += (f"<div style='font-size:10px;color:#6b7280'>"
                                  f"成本{-spct * 100:+.1f}%</div>")
                 if p.mark_price is not None and p.mark_price > 0:

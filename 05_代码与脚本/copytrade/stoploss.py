@@ -15,6 +15,9 @@ class Position:
     side: str          # LONG / SHORT
     qty: float
     entry_price: float
+    # 【2026-12-24】保本损等「已上移的止损价」：非 None 时按此价判定触发，
+    # 而不是 -threshold_pct。None = 保持原阈值行为（旧逻辑零变化）。
+    stop_price: float | None = None
 
 
 @dataclass
@@ -69,6 +72,21 @@ class StopLossGuard:
                 continue
             price = float(price)
             loss = pnl_pct(p.entry_price, price, p.side)
+            if p.stop_price is not None and p.stop_price > 0:
+                crossed = (price <= p.stop_price if p.side.upper() == "LONG"
+                           else price >= p.stop_price)
+                if not crossed:
+                    continue
+                self._fired.add(key)
+                out.append(StopLossEvent(
+                    symbol=p.symbol, side=p.side, qty=p.qty,
+                    entry_price=p.entry_price, current_price=price,
+                    loss_pct=loss,
+                    reason=(f"保本止损：{p.side} 触及 {p.stop_price:.8g} "
+                            f"(成本 {p.entry_price:.8g} → 现价 {price:.8g})"),
+                ))
+                self.log(f"🛑 [止损] {p.symbol} {p.side} {out[-1].reason}")
+                continue
             if loss > -self.threshold_pct:
                 continue  # 未达阈值
             self._fired.add(key)

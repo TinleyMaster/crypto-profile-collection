@@ -177,7 +177,13 @@ class BinanceFuturesClient:
             data = resp.json()
         except ValueError as e:
             raise BinanceFuturesError(f"[parse] {path} 非JSON响应: {resp.text[:200]}") from e
-        if isinstance(data, dict) and data.get("code") is not None and data["code"] != 200:
+        # 【2026-12-24 修复】binance 部分端点（如 DELETE /fapi/v1/algoOrder 撤条件单）
+        # 成功返回 {"code": "200", "msg": "success"}，code 是字符串而非 200。
+        # 旧写法 `!= 200` 把成功当异常抛出 → 撤保护止损被判失败 → 本轮不挂新单，
+        # 下一轮撤单返回 -2013 再重挂，止损单每 2 分钟抖动、期间裸奔。
+        # 统一按字符串比较（200 / "200" 都算成功）。
+        if (isinstance(data, dict) and data.get("code") is not None
+                and str(data["code"]) != "200"):
             raise BinanceFuturesError(f"[{data.get('code')}] {data.get('msg')}")
         return data
 

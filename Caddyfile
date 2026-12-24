@@ -15,6 +15,12 @@
 # 如果你还没配域名，用 http://43.165.185.221 先访问：
 :80 {
     reverse_proxy app:9999
+    # 工作台 HTML/CSS/JS 已外置，开启 gzip：首屏传输 663KB -> 126KB（-81%）
+    encode gzip
+    # 静态资源带 ?v=<内容md5前8位> 指纹；1 小时缓存减少 304 往返，
+    # 过期后仍由 Flask ETag 条件缓存兜底，改内容同步升 ?v= 即可失效
+    @static path /static/*
+    header @static Cache-Control "public, max-age=3600"
 }
 
 # ─── K线刻意练习平台（本机 systemd :8787，经 docker 网关访问）─────────

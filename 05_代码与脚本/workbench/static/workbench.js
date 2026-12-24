@@ -4048,8 +4048,16 @@
             const container = document.getElementById('backtest-container');
             const o = data.overall;
 
+            // 数据质量口径提示（后端已剔除疑似标的/价格错配样本）
+            let html = '';
+            if (data.data_quality_note) {
+                html += '<div class="bt-quality-note" style="margin-bottom:12px;padding:8px 12px;border-radius:6px;'
+                    + 'background:rgba(245,158,11,.1);border:1px solid rgba(245,158,11,.3);'
+                    + 'color:#fbbf24;font-size:12px">⚠️ ' + escapeHtml(data.data_quality_note) + '</div>';
+            }
+
             // 核心指标卡片
-            let html = '<div class="bt-stats-grid">';
+            html += '<div class="bt-stats-grid">';
             const statItems = [
                 {
                     l: '平均收益率', v: (o.avg_return_pct >= 0 ? '+' : '') + o.avg_return_pct.toFixed(2) + '%',
@@ -4088,7 +4096,7 @@
                 html += '<div class="bt-tiers">';
                 data.by_score_tier.forEach(function (t) {
                     const pct = Math.min(100, Math.abs(t.avg_return_pct) / maxAbs * 100);
-                    const color = t.avg_return_pct >= 0 ? '#10b981' : '#ef4444';
+                    const color = t.avg_return_pct >= 0 ? '#ef4444' : '#10b981';
                     html += '<div class="bt-tier-card">';
                     html += '<div class="bt-tier-label"><span>' + escapeHtml(t.label) + '</span>';
                     html += '<span style="color:' + color + '">' + (t.avg_return_pct >= 0 ? '+' : '') + t.avg_return_pct.toFixed(2) + '%</span></div>';

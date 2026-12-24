@@ -2468,11 +2468,11 @@
         }
 
         .bt-stat-card .bt-value.positive {
-            color: #10b981;
+            color: #ef4444;
         }
 
         .bt-stat-card .bt-value.negative {
-            color: #ef4444;
+            color: #10b981;
         }
 
         .bt-stat-card .bt-sub {
@@ -2572,11 +2572,11 @@
         }
 
         .bt-bw-item .bt-bw-ret.positive {
-            color: #10b981;
+            color: #ef4444;
         }
 
         .bt-bw-item .bt-bw-ret.negative {
-            color: #ef4444;
+            color: #10b981;
         }
 
         .bt-empty {

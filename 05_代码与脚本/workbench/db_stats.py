@@ -7530,6 +7530,15 @@ def _get_recommendation_backtest_inner(days: int, top_n: int) -> dict:
                 else:
                     tier_buckets["LOW"].append(r)
 
+            # 价格匹配护栏：推荐表存的是链上小币（带 contract+chain），但 core.asset_contract
+            # 常缺少对应映射，fallback 的 symbol 匹配会撞上同名股票/高价资产
+            # （prod 实测：OI 撞 520 万美元资产 → 7.7e12% 假收益；NVDA 撞 139.9 美元英伟达股价），
+            # 把 avg_return_pct / profit_factor 彻底拉爆。宁可少算不可误算：
+            # 现价/推荐价比值超出 [0.01, 100]（30 天涨超 100 倍 / 跌超 99%）判为疑似错配并剔除。
+            MIN_PRICE_RATIO = 0.01
+            MAX_PRICE_RATIO = 100.0
+            excluded_outliers = []
+
             # 计算每个推荐的收益率
             results = []
             for r in recs:
@@ -7537,6 +7546,17 @@ def _get_recommendation_backtest_inner(days: int, top_n: int) -> dict:
                 key = (r["symbol"].upper(), (r["chain"] or "").lower())
                 cur_price = price_map.get(key)
                 if not rec_price or not cur_price or rec_price <= 0:
+                    continue
+                ratio = cur_price / rec_price
+                if ratio > MAX_PRICE_RATIO or ratio < MIN_PRICE_RATIO:
+                    excluded_outliers.append({
+                        "symbol": r["symbol"],
+                        "rec_date": str(r["rec_date"]),
+                        "rec_price": rec_price,
+                        "current_price": cur_price,
+                        "ratio": round(ratio, 2),
+                        "reason": "price_ratio_out_of_range",
+                    })
                     continue
                 return_pct = round((cur_price - rec_price) / rec_price * 100, 2)
                 days_held = (
@@ -7665,6 +7685,13 @@ def _get_recommendation_backtest_inner(days: int, top_n: int) -> dict:
             "LOW": len(tier_buckets.get("LOW", [])),
         },
         "tier_notes": tier_notes,
+        "excluded_outliers": len(excluded_outliers),
+        "outlier_examples": excluded_outliers[:5],
+        "data_quality_note": (
+            f"已剔除 {len(excluded_outliers)} 条疑似标的/价格错配样本"
+            f"（现价/推荐价比值超出 {MIN_PRICE_RATIO}~{MAX_PRICE_RATIO} 区间，"
+            "多因同名 symbol 撞上股票或非同链资产）"
+        ) if excluded_outliers else "",
     }
 
 

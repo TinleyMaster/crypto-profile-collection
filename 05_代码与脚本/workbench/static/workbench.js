@@ -6824,14 +6824,19 @@
                 if (mod) loadModule(mod);
             };
 
-            // 从后台切回时补一次已加载且可见模块的最新数据
+            // 从后台切回时补一次已加载且处于视口内模块的最新数据
+            // visibilitychange 通常先于 IntersectionObserver 回调触发，故用几何判断而非 mod.visible
             _visibilityResumeHooks.push(function () {
                 MODULES.forEach(function (mod) {
-                    if (mod.loaded && mod.visible) {
-                        mod.loaders.forEach(function (fn) {
-                            try { fn(); } catch (e) { console.error('visibility reload error:', mod.id, e); }
-                        });
-                    }
+                    if (!mod.loaded) return;
+                    const el = document.getElementById(mod.id);
+                    const rect = el ? el.getBoundingClientRect() : null;
+                    const inView = !!(rect && rect.bottom > 0 && rect.top < window.innerHeight);
+                    mod.visible = inView;
+                    if (!inView) return;
+                    mod.loaders.forEach(function (fn) {
+                        try { fn(); } catch (e) { console.error('visibility reload error:', mod.id, e); }
+                    });
                 });
             });
 

@@ -4032,9 +4032,16 @@
                 }
 
                 if (data.message || !data.overall || !data.overall.total_samples) {
-                    container.innerHTML = '<div class="bt-empty">' +
+                    let emptyHtml = '';
+                    if (data.data_quality_note) {
+                        emptyHtml += '<div class="bt-quality-note" style="margin-bottom:12px;padding:8px 12px;border-radius:6px;'
+                            + 'background:rgba(245,158,11,.1);border:1px solid rgba(245,158,11,.3);'
+                            + 'color:#fbbf24;font-size:12px">⚠️ ' + escapeHtml(data.data_quality_note) + '</div>';
+                    }
+                    emptyHtml += '<div class="bt-empty">' +
                         escapeHtml(data.message || '暂无回测数据') +
                         '<small>每日推荐会自动存档，积累 3-7 天后可查看回测结果</small></div>';
+                    container.innerHTML = emptyHtml;
                     return;
                 }
 
@@ -4054,6 +4061,25 @@
                 html += '<div class="bt-quality-note" style="margin-bottom:12px;padding:8px 12px;border-radius:6px;'
                     + 'background:rgba(245,158,11,.1);border:1px solid rgba(245,158,11,.3);'
                     + 'color:#fbbf24;font-size:12px">⚠️ ' + escapeHtml(data.data_quality_note) + '</div>';
+            }
+
+            // 疑似错配样本明细（可展开审计，仅展示前 5 条）
+            if (data.outlier_examples && data.outlier_examples.length > 0) {
+                let rows = '';
+                data.outlier_examples.forEach(function (x) {
+                    rows += '<div style="display:flex;gap:10px;flex-wrap:wrap;padding:3px 0;'
+                        + 'border-top:1px solid rgba(255,255,255,.06)">'
+                        + '<span>' + escapeHtml(x.symbol || '') + '</span>'
+                        + '<span>' + escapeHtml(String(x.rec_date || '')) + '</span>'
+                        + '<span>推荐价 ' + escapeHtml(String(x.rec_price)) + '</span>'
+                        + '<span>现价 ' + escapeHtml(String(x.current_price)) + '</span>'
+                        + '<span>比值 ' + escapeHtml(String(x.ratio)) + 'x</span></div>';
+                });
+                html += '<details style="margin:-4px 0 12px;font-size:11px;color:#94a3b8">'
+                    + '<summary style="cursor:pointer">查看疑似错配样本（前 '
+                    + data.outlier_examples.length + ' 条）</summary>'
+                    + '<div style="margin-top:6px;padding:6px 10px;border-radius:6px;'
+                    + 'background:rgba(0,0,0,.2)">' + rows + '</div></details>';
             }
 
             // 核心指标卡片

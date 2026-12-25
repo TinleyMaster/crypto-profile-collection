@@ -323,6 +323,9 @@ SCHEDULE: list[tuple[str, str, str, list[str], str, str]] = [
     # 每日信号汇总（纯代码逐板块汇总 A/B/C 三栏，复用既有 SMTP_TO 发信；不调 LLM、不触发重算）
     ("daily_signal_digest", "10 9 * * *", "send_daily_signal_digest.py", [],
      "每日信号汇总邮件（09:10，交易输入/KOL选题/数据异常）", "core"),
+    # KOL 观点每日汇总：覆盖 /kol 板块当日全部观点，21:30 发信保证全天观点落库完整
+    ("kol_digest", "30 21 * * *", "send_kol_digest.py", [],
+     "KOL 观点汇总邮件（21:30，按博主汇总当日观点/共识分歧/链路）", "core"),
     # 高亮信号增量提醒：只读 08:30 落库的 overview 快照（不重算/不调 LLM），
     # 仅「新增卡片」或「tier 升到 HIGH / 共振源数增加」时发信，24h 冷却去重。
     ("highlight_alert", "5 * * * *", "send_highlight_alert.py", [], "高亮信号增量邮件提醒（每小时探测，仅新增/升级发信）", "core"),

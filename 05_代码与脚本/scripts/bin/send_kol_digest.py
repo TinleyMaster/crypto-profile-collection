@@ -35,8 +35,9 @@ if os.path.isdir(_scripts_src) and _scripts_src not in sys.path:
     sys.path.insert(0, _scripts_src)
 
 TZ = ZoneInfo("Asia/Shanghai")
-MAX_OPINIONS = 40
-EXCERPT_LEN = 260
+MAX_OPINIONS = 120
+MAX_PER_KOL = 50
+EXCERPT_LEN = 5000  # 仅防御极端长文；常规 KOL 观点全量展示，不截断
 MIN_TEXT_LEN = 20
 
 POST_TYPE_LABEL = {
@@ -214,7 +215,7 @@ def render_html(today: str, kept: list[dict], filter_stats: dict, data: dict) ->
     sections = []
     total_shown = 0
     for name in kol_order:
-        rows = by_kol[name][:12]
+        rows = by_kol[name][:MAX_PER_KOL]
         total_shown += len(rows)
         sections.append(
             f"<div style='margin-bottom:14px'>"
@@ -298,7 +299,7 @@ def render_html(today: str, kept: list[dict], filter_stats: dict, data: dict) ->
   <div style="background:#1e293b;border:1px solid #334155;border-radius:8px;padding:14px 18px;margin-bottom:14px">
     <h3 style="margin:0 0 8px;color:#38bdf8;font-size:14px">A 栏 · 今日观点（按博主）</h3>
     {a_html}
-    {f'<div style="color:#94a3b8;font-size:11px;margin-top:6px">每博主限显 12 条，共省略 {omit} 条</div>' if omit else ''}
+    {f'<div style="color:#94a3b8;font-size:11px;margin-top:6px">观点全文展示；每博主最多 {MAX_PER_KOL} 条，共省略 {omit} 条</div>' if omit else '<div style="color:#64748b;font-size:11px;margin-top:6px">观点全文展示，未截断</div>'}
   </div>
 
   <div style="background:#1e293b;border:1px solid #334155;border-radius:8px;padding:14px 18px;margin-bottom:14px">

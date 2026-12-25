@@ -59,6 +59,7 @@ KEY_JOBS = [
     # 阈值 30h（> 24h 周期，与其余日频任务一致，避免调度后误报）。
     ("daily_brief_email", "每日大盘早报邮件（09:00）", 30),
     ("daily_signal_digest", "每日信号汇总邮件（09:10）", 30),
+    ("sector_flow_digest", "板块资金净流入汇总邮件（09:20）", 30),
     ("kol_digest", "KOL 观点汇总邮件（21:30）", 30),
     ("catalyst_digest", "催化剂汇总邮件（21:45）", 30),
 ]

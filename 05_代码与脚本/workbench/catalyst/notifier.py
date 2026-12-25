@@ -1673,7 +1673,7 @@ def _build_channel_silence_html(snap: dict, threshold: int, days_silent) -> str:
 -- 1) 高分信号为何没进 open
 SELECT signal_id, asset_id, tier, status, composite_score, resonance_state, created_at
 FROM biz.catalyst_signal
-WHERE created_at &gt; NOW() - INTERVAL '7 days' AND composite_score &gt;= 80
+WHERE created_at &gt; NOW() - INTERVAL '7 days' AND tier = 'A'
 ORDER BY created_at DESC;
 
 -- 2) 上游供给趋势（按发布日）

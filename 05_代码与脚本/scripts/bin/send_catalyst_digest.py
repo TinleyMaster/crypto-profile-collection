@@ -2,12 +2,13 @@
 """催化剂板块每日汇总邮件（纯代码只读，对应 /catalyst 决策台）。
 
 按北京时间当日汇总 biz.catalyst_signal / biz.asset_catalyst / biz.catalyst_outcome：
-  - A 栏：今日新建 A/B 级可动作信号（全文决策依据 + 交易参数）、去广播后的高分 C 级观察、
+  - A 栏：今日新建 A/B 级可动作信号（全文决策依据 + 交易参数）、降信息重复后的高分 C 级观察、
           今日 outcome 兑现、当前 A/B open 存量与临近到期
-  - B 栏：KOL 选题素材（B 级信号叙事、一对多广播污染反差、二阶扩散板块）
+  - B 栏：KOL 选题素材（B 级信号叙事、一对多广播降信息重复、二阶扩散板块）
   - C 栏：事件采集/AI 处理/结局结算/推送链路统计与数据质量告警
 
-去噪规则：同 catalyst_id 影响 >=10 个资产的判为广播事件，不进 A 栏个股信号（在 B/C 栏报统计）。
+降信息重复规则：同 catalyst_id 影响 >=10 个资产的判为广播事件，A 栏只取代表信号避免刷屏
+（实测广播事件 72h 超额 +0.79% 高于单资产 -0.22%，属大事件一对多扩散而非数据污染，在 B/C 栏报统计）。
 发信复用 crypto_research.clients.notifier.EmailNotifier（走既有 SMTP_TO），零 LLM、零 DDL。
 
 用法：
@@ -434,9 +435,9 @@ def render_html(today: str, data: dict) -> tuple[str, dict]:
         ))
     for b in broadcasts[:2]:
         B.append((
-            f"广播污染：单事件扩散 {b['n_assets']} 个标的",
+            f"降信息重复：单事件扩散 {b['n_assets']} 个标的",
             f"事件 #{b['catalyst_id']}「{_esc(_title_of(b))}」· 来源 {_esc(b.get('source_code'))} · 最高分 {_esc(b.get('max_score'))}",
-            "同一个泛媒体稿被一对多关联到数十个标的，直接污染 C 级评分池——适合做「数据清洗与评分去噪」方法论选题",
+            "同一大事件被一对多关联到数十个标的，A 栏去重后只留代表信号；实测广播事件 72h 超额高于单资产，适合做「信息去重与信号排序」方法论选题",
         ))
     so = data["so_sectors"]
     if so:
@@ -464,7 +465,7 @@ def render_html(today: str, data: dict) -> tuple[str, dict]:
     C.append(("信号分层", tier_dist or "—"))
     C.append(("结局结算", f"今日新 outcome {outcome_total} · 有效 24h 超额收益 {outcome_ret} 条"
                        + ("（⚠️ 收益字段全空，后验验证断链）" if outcome_total and not outcome_ret else "")))
-    C.append(("广播事件", f"同事件关联 ≥{BROADCAST_ASSET_MIN} 资产共 {len(broadcasts)} 起"
+    C.append(("降信息重复（广播事件）", f"同事件关联 ≥{BROADCAST_ASSET_MIN} 资产共 {len(broadcasts)} 起"
                        + (f"，最大 {broadcasts[0]['n_assets']} 个标的" if broadcasts else "")))
     C.append(("二阶共振", f"今日新增 {st.get('so_new', {}).get('count', 0) if isinstance(st.get('so_new'), dict) else 0} 条"))
     nt = st.get("notify_today") or []
@@ -482,7 +483,7 @@ def render_html(today: str, data: dict) -> tuple[str, dict]:
     }
     summary = (
         f"快照 {today} · 新事件 {event_new} · 新信号 {signal_new} · A/B 新建 {len(ab)} "
-        f"· C 级观察 {len(c_clean)} · 兑现 {outcome_total} · 广播污染 {len(broadcasts)} · 链路异常 {len(errs)}"
+        f"· C 级观察 {len(c_clean)} · 兑现 {outcome_total} · 降信息重复 {len(broadcasts)} · 链路异常 {len(errs)}"
     )
 
     def _b_html(item):
@@ -577,7 +578,7 @@ def main() -> int:
 
         subject = (
             f"[催化剂汇总] {today} | A/B级 {metrics['ab']} · C级观察 {metrics['c_watch']} "
-            f"· 兑现 {metrics['outcome']} · 广播污染 {metrics['broadcast']}"
+            f"· 兑现 {metrics['outcome']} · 降信息重复 {metrics['broadcast']}"
         )
         ok, msg = notifier.send(subject=subject, body_html=html_body, from_name="催化剂每日汇总")
         if not ok:

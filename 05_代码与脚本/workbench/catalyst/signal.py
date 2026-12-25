@@ -6,15 +6,23 @@
 - 下游（API/前端/早报/看板）只能读 tier 和 composite_score，禁止自己算
 - P0 阶段 G4（基本面）和 G5（技术面）用占位值，P1 填充
 
-综合分计算：
-    composite_score = kind_strength * 0.25
-                    + resonance   * 0.30
-                    + persistence * 0.15
+综合分计算（2026-12-25 校准，权重/阈值单点真源在 catalyst_rules.yaml）：
+    composite_score = kind_strength * 0.20
+                    + resonance   * 0.10
+                    + persistence * 0.25
                     + fundamental * 0.15
-                    + technical   * 0.15
+                    + technical   * 0.30
 
-tier 阈值：A≥80 / B≥60 / C≥40
+tier 阈值：A≥62 / B≥55 / C≥40
 <40 不写入 signal 表（仅 grade/resonance 留底供回测）
+
+校准依据（biz.catalyst_outcome 全量 resolved n=65,908，72h 超额）：
+    旧口径分数与收益倒挂：40-49 +0.83% / 60-69 +1.19% / 70-79 +0.20% / ≥80 -0.62%；
+    tier A -1.02%(n=26)、B +0.63%、C +0.95%，且 A≥80 近 45 天零产出。
+    resonance 是事后动量且已由 d3 状态闸门独立管定价程度，故 0.30→0.10；
+    实测单调的 technical(up +2.36%/down -0.32%) 与 persistence(structural
+    +1.50%/decaying -0.29%) 加权至 0.30/0.25。离线重放经 d6 方向+价格闸门后：
+    C(40-54) +0.09% < B(55-61) +2.11% < A(≥62) +2.63%。
 
 信号生命周期（d3 分层，2026-09-18）：
     status = 价格定价程度（由 resonance_state 映射，见 signal_actionability 配置）

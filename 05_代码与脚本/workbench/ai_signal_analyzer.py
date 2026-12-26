@@ -3402,6 +3402,41 @@ def ai_enrich_signals_v2(
         elif sig.get("ai_analysis_v2") and not ai_result.get("error"):
             sig["ai_endorsed"] = True
 
+        # P0-3 闸门 3（CCKLINE-P0-20261226）：信号方向与 AI 评语结论互斥时
+        # 以评语为准——反向或中性否决直接剔除；同向但未背书则降档留痕。
+        try:
+            from signal_filter_guard import ai_verdict_conflict, log_filter
+            sig_dir = sig.get("direction") or direction
+            decision_key = "should_highlight" if sig_dir == "long" else "should_risk"
+            conflict, action, reason = ai_verdict_conflict(ai_result, sig_dir, decision_key)
+            if conflict:
+                log_filter(
+                    "ai_verdict_conflict", reason, action=action,
+                    signal_type=sig.get("signal_type", ""),
+                    target=str(sig.get("target") or ""),
+                    asset_id=sig.get("asset_id"),
+                    event_date=sig.get("event_date"),
+                    days_old=sig.get("days_old"),
+                    expire_days=sig.get("expire_days"),
+                    detail={"ai_direction": ai_result.get("direction"),
+                            "reason_summary": str(ai_result.get("reason_summary") or "")[:300]},
+                )
+                if action == "drop":
+                    sig["_ai_verdict_dropped"] = True
+                    sig["_ai_filter_reason"] = reason
+                    skipped.append(sig)
+                    continue
+                sig["conviction_tier"] = "LOW"
+                sig["ai_endorsed"] = False
+                sig["_ai_verdict_downgraded"] = True
+                sig["_ai_filter_reason"] = reason
+                try:
+                    sig["decayed_score"] = round(float(sig.get("decayed_score") or 0) * 0.5, 1)
+                except Exception:
+                    pass
+        except Exception:
+            pass  # 闸门异常不影响主流程（只做减法，不因子模块故障扩大拦截面）
+
         enriched.append(sig)
 
     # 第三步：全量统一排序（AI认可的排前，被降级的和未送AI的按基础分混排）
@@ -3429,6 +3464,12 @@ def ai_enrich_signals_v2(
             mixed = risk_score * 0.5 + base_score * 0.5 if has_v2 else base_score
             return (ai_approved, mixed, base_score, es)
 
-    all_signals = enriched + skipped
+    # P0-3 闸门 3：被 AI 评语否决的卡不进入任何下游展示池（enriched+skipped 均排除）。
+    # 既有 skipped（机械信号/无 asset_id 等）保持原返回契约不变，只剔除本闸门标记的卡。
+    verdict_dropped = [s for s in enriched + skipped if s.get("_ai_verdict_dropped")]
+    if verdict_dropped:
+        print(f"[signal_filter] AI 评语互斥剔除 {len(verdict_dropped)} 条: "
+              f"{[s.get('target') for s in verdict_dropped][:10]}")
+    all_signals = [s for s in enriched + skipped if not s.get("_ai_verdict_dropped")]
     all_signals.sort(key=_sort_key, reverse=True)
     return all_signals

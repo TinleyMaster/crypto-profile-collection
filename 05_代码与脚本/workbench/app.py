@@ -3168,6 +3168,22 @@ def api_market_overview():
         return jsonify({"ok": False, "error": str(e)}), 500
 
 
+@app.route("/api/signal-filter-log")
+def api_signal_filter_log():
+    """P0-3 信号入列前过滤审计日志：条数 + 原因分布 + 最近明细。
+
+    Query params: limit(1-200, 默认50), days(默认7)
+    """
+    try:
+        from signal_filter_guard import get_filter_log_summary
+        limit = request.args.get("limit", 50, type=int) or 50
+        days = request.args.get("days", 7, type=int) or 7
+        return jsonify(get_filter_log_summary(limit=limit, days=days))
+    except Exception as e:
+        return jsonify({"ok": False, "error": str(e), "total": 0,
+                        "recent_total": 0, "by_reason": [], "rows": []}), 500
+
+
 @app.route("/api/market/onchain-thermometer")
 def api_onchain_thermometer():
     """主流币链上估值温度计：MVRV + ROI + 活跃地址 + 交易数 综合百分位。"""

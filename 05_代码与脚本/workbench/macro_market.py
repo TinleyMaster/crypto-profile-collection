@@ -2656,7 +2656,7 @@ OPPORTUNITY_THRESHOLDS_DEFAULT = {
     "github_decline_ratio": 0.5,             # last4 < 0.5*prev4 → 骤降
     "github_top_n": 5,
     # 工单4: 融资落地
-    "raise_window_days": 90,                 # 融资回看窗口（天，低频用 90d 避免空板）
+    "raise_window_days": 3,                  # 融资回看窗口硬上限=funding.expire_days（P0-3，过期融资不入列）
     "raise_top_n": 5,
     # 工单5: 代币解锁抛压
     "unlock_window_days": 14,                # 未来解锁窗口（天）
@@ -3923,11 +3923,11 @@ def _annotate_horizon(opp: dict, t: dict, signal_date: str | None = None) -> dic
     opp["expire_days"] = info["expire_days"]
     opp["is_valuation"] = info["is_valuation"]
 
-    # 信号日期（默认今天）
+    # 信号日期：显式参数优先，其次沿用上游真实事件日期（P0-3），最后才默认今天
     if signal_date:
         opp["signal_date"] = signal_date
     else:
-        opp["signal_date"] = date.today().isoformat()
+        opp.setdefault("signal_date", date.today().isoformat())
 
     # 计算衰减后分数
     try:
@@ -4483,10 +4483,14 @@ def _recent_whale_flow_targets(
 
     返回 [(asset_id, symbol, usd_total, n_tx, max_value_usd, is_to_exchange, chain), ...]。
     失败返回 []（降级不崩）。
+
+    P0-3 闸门 2（CCKLINE-P0-20261226）：稳定币（core.asset.asset_type='stablecoin'）
+    转入交易所通常是赎回/做市回流，不能等同「巨鲸抛压」；在入列前排除并逐条记审计日志。
     """
     try:
         from crypto_research.config import get_settings
         from crypto_research.db.conn import get_connection
+        from signal_filter_guard import STABLECOIN_SYMBOLS_FROZEN, log_filter
 
         settings = get_settings(require_database=True)
         with get_connection(settings.database_url) as conn:
@@ -4497,7 +4501,8 @@ def _recent_whale_flow_targets(
                            COUNT(*) AS n_tx,
                            MAX(t.value_usd) AS max_val,
                            BOOL_OR(t.is_to_exchange) AS any_to_ex,
-                           MAX(t.chain) AS chain
+                           MAX(t.chain) AS chain,
+                           MAX(a.asset_type) AS asset_type
                     FROM biz.onchain_transfer_log t
                     JOIN core.asset a ON a.asset_id = t.asset_id
                     WHERE (t.is_to_exchange OR t.from_exchange IS NOT NULL)
@@ -4507,15 +4512,30 @@ def _recent_whale_flow_targets(
                     GROUP BY t.asset_id, a.canonical_symbol
                     ORDER BY usd_total DESC
                     LIMIT %s
-                """, (usd_min, int(hours), limit))
+                """, (usd_min, int(hours), max(int(limit) * 4, 20)))
                 rows = cur.fetchall()
-                return [
-                    (
-                        r[0], r[1] or "?", float(r[2] or 0), int(r[3] or 0),
-                        float(r[4] or 0), bool(r[5]), r[6] or "",
-                    )
-                    for r in rows
-                ]
+        results = []
+        for r in rows:
+            sym = r[1] or "?"
+            asset_type = str(r[7] or "").lower()
+            is_stable = asset_type == "stablecoin" or (
+                not asset_type and sym.upper() in STABLECOIN_SYMBOLS_FROZEN
+            )
+            if is_stable:
+                log_filter(
+                    "pre_entry_stablecoin",
+                    f"稳定币({asset_type or sym})转入交易所属赎回/做市噪声，不作巨鲸抛压信号",
+                    signal_type="whale_flow",
+                    target=sym,
+                    asset_id=r[0],
+                    detail={"usd_total": float(r[2] or 0), "n_tx": int(r[3] or 0)},
+                )
+                continue
+            results.append((
+                r[0], sym, float(r[2] or 0), int(r[3] or 0),
+                float(r[4] or 0), bool(r[5]), r[6] or "",
+            ))
+        return results[:limit]
     except Exception:
         return []
 
@@ -4589,7 +4609,7 @@ _ASSET_IDENTITY_OK = (
 
 
 def _recent_raises(
-    window_days: int = 90, limit: int = 5,
+    window_days: int | None = None, limit: int = 5,
 ) -> list[tuple]:
     """近期融资落地（asset_raises）。返回 [(asset_id, symbol, round, amount_m, lead, raise_date, protocol_name), ...]。
 
@@ -4597,11 +4617,20 @@ def _recent_raises(
 
     P1-4 护栏：占位资产上的 raises 行属历史错配（DL 协议被批量映射到同一占位资产），
     直接排除，避免「甲协议标题 + 乙资产身份」的嵌合卡片进入 AI 画像与前端跳转。
+
+    P0-3 闸门 1（CCKLINE-P0-20261226）：窗口硬上限卡死为 signal_horizon_map.funding
+    的 expire_days（3 天），过期融资不得作为新鲜信号入列；超期行逐条记过滤日志。
     """
     try:
         from crypto_research.config import get_settings
         from crypto_research.db.conn import get_connection
+        from signal_filter_guard import is_expired_event, log_filter
 
+        max_days = int(
+            OPPORTUNITY_THRESHOLDS_DEFAULT.get("signal_horizon_map", {})
+            .get("funding", {}).get("expire_days", 3)
+        )
+        eff_days = max_days if window_days is None else min(int(window_days), max_days)
         settings = get_settings(require_database=True)
         with get_connection(settings.database_url) as conn:
             with conn.cursor() as cur:
@@ -4614,10 +4643,24 @@ def _recent_raises(
                       AND {_ASSET_IDENTITY_OK}
                     ORDER BY r.raise_date DESC
                     LIMIT %s
-                """, (window_days, limit))
+                """, (eff_days, limit))
                 rows = cur.fetchall()
         results = []
         for r in rows:
+            expired, days_old = is_expired_event(r[5], eff_days)
+            if expired:
+                log_filter(
+                    "pre_entry_expired",
+                    f"融资事件日期 {str(r[5])[:10]} 距今 {days_old} 天 > 有效期 {eff_days} 天",
+                    signal_type="funding",
+                    target=r[1] or r[6] or "",
+                    asset_id=r[0],
+                    event_date=str(r[5])[:10],
+                    days_old=days_old,
+                    expire_days=eff_days,
+                    detail={"round": r[2] or "", "protocol_name": r[6] or ""},
+                )
+                continue
             lead = r[4]
             if isinstance(lead, (list, tuple)):
                 lead = ", ".join(str(x) for x in lead[:2])
@@ -6566,7 +6609,7 @@ def score_opportunities(overview: dict) -> dict:
 
     # ── 1f) 融资近期落地卡（工单4） ──
     _raise_targets = _recent_raises(
-        window_days=int(t.get("raise_window_days", 90)),
+        window_days=int(t.get("raise_window_days", 3)),
         limit=int(t.get("raise_top_n", 5)),
     )
     for rt in _raise_targets:
@@ -6592,6 +6635,9 @@ def score_opportunities(overview: dict) -> dict:
              "signal_type": "funding",
              "key_metric": f"融资 {amount_str}",
              "asset_id": aid,
+             # P0-3：落真实事件日期，_annotate_horizon 不得覆盖为今天
+             "event_date": rdate,
+             "signal_date": rdate,
              "trigger_logic": (
                  f"{target} {rnd} 轮融资落地 {amount_str}（领投 {lead_str}，{rdate}）"
              ),
@@ -7140,6 +7186,16 @@ def score_opportunities(overview: dict) -> dict:
                 opportunities, excluded, t,
                 cycle_phase=cycle_phase, n_confirm=2,
             )
+
+    # P0-3 闸门 1 兜底（CCKLINE-P0-20261226）：任何带真实事件日期的信号，
+    # 超过其 signal_type 有效期一律不得入列；须在 _annotate_horizon 之前执行。
+    try:
+        from signal_filter_guard import filter_expired_opportunities
+        opportunities = filter_expired_opportunities(
+            opportunities, _signal_horizon_info, t,
+        )
+    except Exception as _e:
+        print(f"[WARN] 过期信号闸门执行异常: {_e}")
 
     # FEAT-HORIZON-001: 为所有信号标注周期 + 时间衰减 + 估值过滤器
     # 获取 BTC MVRV 百分位作为大盘估值参考

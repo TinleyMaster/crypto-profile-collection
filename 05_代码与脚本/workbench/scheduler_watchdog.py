@@ -129,6 +129,31 @@ def _last_done_ts(key: str) -> float | None:
         return None
 
 
+def _first_submission_ts(key: str) -> float | None:
+    """取该调度 key 最早一次被 scheduler 提交的 started_at（epoch 秒）。
+
+    用于区分「新注册、尚未到首次 cron」与「注册已久但从未成功」：
+    2026-12-26 部署 5 封新汇总邮件后，看护启动即见 5 个 key 在 sys.task 无 done 行，
+    把 `last is None` 一律判为「停滞 0h」并自动补跑，一次发出 5 封误报告警 +
+    3 封提前发出的汇总邮件（21:30/21:45 的任务被 11:32 提前触发）。
+    新注册任务必须等首次提交后再过完整阈值才具备告警资格。
+    """
+    try:
+        with _get_db() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "SELECT MIN(started_at) FROM sys.task WHERE name LIKE %s",
+                    (f"[调度] {key}%",),
+                )
+                row = cur.fetchone()
+        if row and row[0]:
+            return row[0].timestamp()
+        return None
+    except Exception as e:
+        print(f"[看护] _first_submission_ts 查询失败 {key}: {e}", file=sys.stderr)
+        return None
+
+
 def _last_run_error(key: str, within_seconds: float) -> str | None:
     """取该调度任务**最近 within_seconds 内**最近一次运行的 error 文本。
 
@@ -235,8 +260,14 @@ def _check_key(key: str, desc: str, threshold_hours: int, check_only: bool) -> d
     last = _last_done_ts(key)
     now = time.time()
     if last is None:
-        # 从未成功过（或表里没有）——首次发现即告警
-        stale_for = None
+        # 无 done 记录：区分「新注册尚未到首次 cron」与「已调度但从未成功」。
+        # 从未被 scheduler 提交过 → 尚在首个周期内，不告警、不补跑；
+        # 已提交过但距首次提交超过阈值仍无 done → 真故障，按停滞时长告警。
+        first = _first_submission_ts(key)
+        if first is None or now - first <= threshold:
+            return {"key": key, "ok": True, "last_done": None,
+                    "note": "新注册/尚未到首次 cron，跳过"}
+        stale_for = now - first
         stale = True
     else:
         stale_for = now - last

@@ -112,6 +112,83 @@ try:
 except Exception as e:
     check(False, "scheduler_watchdog 可导入并测 helpers", f"{type(e).__name__}: {e}")
 
+# ── 新注册 cron 不误报「停滞 0h」（2026-12-26 部署事故护栏） ──
+print("[行为] 新注册 cron 首次调度宽限")
+try:
+    import time as _time
+    import scheduler_watchdog as sw
+
+    class _Cur2:
+        def __init__(self, row=None):
+            self._row = row
+
+        def execute(self, sql, params=None):
+            pass
+
+        def fetchone(self):
+            return self._row
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+    class _Conn2:
+        def __init__(self, cur):
+            self._cur = cur
+
+        def cursor(self, *a, **k):
+            return self._cur
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+    _orig = sw._get_db
+    _orig_send = sw._send_alert_email
+    _orig_submit = sw.submit_scheduled_task
+    try:
+        sw._send_alert_email = lambda *a, **k: (_ for _ in ()).throw(
+            AssertionError("新注册任务不得发告警"))
+        sw.submit_scheduled_task = lambda *a, **k: (_ for _ in ()).throw(
+            AssertionError("新注册任务不得自动补跑"))
+
+        # 场景 1：sys.task 中完全没有该 key 的行（刚部署）
+        sw._get_db = lambda: _Conn2(_Cur2(row=None))
+        r1 = sw._check_key("new_digest", "新汇总邮件", 30, False)
+        check(r1["ok"] is True and r1.get("note", "").startswith("新注册"),
+              "无提交记录 → 正常跳过，不告警不补跑", str(r1))
+
+        # 场景 2：无 done，但首次提交在 30h 阈值内
+        _t = datetime.fromtimestamp(_time.time() - 3600, tz=timezone.utc)
+
+        class _Cur3:
+            def execute(self, sql, params=None):
+                self._is_min = "MIN(started_at)" in sql
+
+            def fetchone(self):
+                return (_t,) if self._is_min else None
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+        sw._get_db = lambda: _Conn2(_Cur3())
+        r2 = sw._check_key("new_digest", "新汇总邮件", 30, False)
+        check(r2["ok"] is True and r2.get("note", "").startswith("新注册"),
+              "首次提交未满阈值 → 正常跳过", str(r2))
+    finally:
+        sw._get_db = _orig
+        sw._send_alert_email = _orig_send
+        sw.submit_scheduled_task = _orig_submit
+except Exception as e:
+    check(False, "新注册任务宽限行为可测", f"{type(e).__name__}: {e}")
+
 print("\n" + "=" * 46)
 print(f"{passed}/{passed + failed} 通过")
 print("=" * 46)

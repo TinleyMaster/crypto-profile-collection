@@ -39,6 +39,7 @@ from crypto_research.config import get_settings  # noqa: E402
 from crypto_research.db.conn import get_connection  # noqa: E402
 
 YAHOO = "https://query1.finance.yahoo.com/v8/finance/chart"
+FRED_CSV = "https://fred.stlouisfed.org/graph/fredgraph.csv"
 TIMEOUT = 30
 RANGE = "2y"
 INTERVAL = "1d"
@@ -94,6 +95,33 @@ def fetch_symbol(symbol: str) -> dict[datetime, float]:
     return out
 
 
+def fetch_fred_csv(series_id: str) -> dict[datetime, float]:
+    """FRED 无 key CSV 兜底（如 DGS10 美债 10Y 收益率，单位与 ^TNX 同为 %）。
+
+    Yahoo 免费接口对共享出口 IP 常返回 429（2026-12-19 起实测连续 8 天断更），
+    FRED CSV 无需 key、直连可达，用作 us10y 的独立兜底源。
+    注意：FRED 的 DTWEXBGS 是广义贸易加权美元指数，与 ICE DXY 口径不同，
+    不混入 dxy 列，避免污染历史序列。
+    """
+    import csv
+    import io
+
+    r = requests.get(f"{FRED_CSV}?id={series_id}", timeout=TIMEOUT)
+    r.raise_for_status()
+    out: dict[datetime, float] = {}
+    for row in csv.DictReader(io.StringIO(r.text)):
+        vals = list(row.values())
+        if len(vals) < 2:
+            continue
+        try:
+            d = datetime.strptime(vals[0].strip(), "%Y-%m-%d").date()
+            v = float(vals[1].strip())
+        except (ValueError, TypeError):
+            continue  # '.' 等缺失占位
+        out[d] = v
+    return out
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="宏观/跨资产日频数据采集（Yahoo 免费接口）")
     ap.add_argument("--full", action="store_true", help="全量回填（默认只 upsert 最近 30 天）")
@@ -109,9 +137,31 @@ def main() -> int:
             print(f"[macro] {cn}({sym}): {len(data)} 天, {dates[0]} ~ {dates[-1]}")
         except Exception as e:
             print(f"[macro] {cn}({sym}) 拉取失败: {e}", file=sys.stderr)
+    # FRED 无 key 兜底：只补 Yahoo 之后的新日期，不覆盖已有口径
+    try:
+        fred_u10 = fetch_fred_csv("DGS10")
+        if fred_u10:
+            y_last = max(series.get("us10y") or {}) if series.get("us10y") else None
+            added = {d: v for d, v in fred_u10.items() if y_last is None or d > y_last}
+            if added:
+                series["us10y"] = {**(series.get("us10y") or {}), **added}
+                print(f"[macro] FRED DGS10 兜底补齐 us10y {len(added)} 天"
+                      f"（{min(added)} ~ {max(added)}）")
+    except Exception as e:
+        print(f"[macro] FRED DGS10 兜底失败: {e}", file=sys.stderr)
+
     if not series:
         print("[macro] 全部拉取失败")
         return 1
+
+    # 显式告警：防止 DXY 静默断更（提示消费侧在汇总 C 栏标注滞后）
+    dxy_last = max(series.get("dxy") or {}) if series.get("dxy") else None
+    if dxy_last is None:
+        print("[macro] ⚠️ DXY 无数据（Yahoo 429？）", file=sys.stderr)
+    else:
+        lag = (datetime.now(timezone.utc).date() - dxy_last).days
+        if lag > 3:
+            print(f"[macro] ⚠️ DXY 滞后 {lag} 天（最新 {dxy_last}）", file=sys.stderr)
 
     # 按日期合并
     all_dates = sorted(set().union(*[set(v) for v in series.values()]))

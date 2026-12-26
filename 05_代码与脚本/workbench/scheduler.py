@@ -320,6 +320,10 @@ SCHEDULE: list[tuple[str, str, str, list[str], str, str]] = [
 
     # ═══ 大盘早报邮件 ═══
     ("daily_brief_email", "0 9 * * *", "send_daily_brief.py", [], "每日大盘早报邮件发送（09:00，在 snapshot 之后）", "core"),
+    # 盘面变化与触发：替代静态「大盘定调」读数，只报变化量+阈值触发+真实 T+1 兑现
+    # （情绪/结构/周期/温度计日常读数 116~546 天回测无前瞻力，已剔除；DXY20d/稳定币30d/温度计≥90 仅跨阈触发）
+    ("market_change_digest", "5 9 * * *", "send_market_change_digest.py", [],
+     "盘面变化与触发汇总邮件（09:05，信号池变化/T+1兑现/宏观与稳定币阈值/异动）", "core"),
     # 每日信号汇总（纯代码逐板块汇总 A/B/C 三栏，复用既有 SMTP_TO 发信；不调 LLM、不触发重算）
     ("daily_signal_digest", "10 9 * * *", "send_daily_signal_digest.py", [],
      "每日信号汇总邮件（09:10，交易输入/KOL选题/数据异常）", "core"),

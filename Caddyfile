@@ -11,9 +11,22 @@
 # 申请证书失败刷屏。应用本体仍在运行：docker 服务 crypto-app:9999。
 # 如需恢复域名访问，把新域名 A 记录指向 43.165.185.221 后加站点块即可。
 
+# ─── 研究系统主站（cckline.online）───────────────────────────
+# DNS A 记录指向 43.165.185.221（DNSPod）；Caddy 自动签 Let's Encrypt
+# 证书并启用 443，HTTP 请求 301 跳转 HTTPS。
+cckline.online, www.cckline.online {
+    reverse_proxy app:9999
+    encode gzip
+    @static path /static/*
+    header @static Cache-Control "public, max-age=3600"
+}
+
 # ─── 临时调试（IP 直接访问，不推荐生产用）─────────────────────
 # 如果你还没配域名，用 http://43.165.185.221 先访问：
 :80 {
+    # 兜底显式跳转（Caddy 自动 HTTPS 重定向命中前/后均为同一 301）
+    @cckline host cckline.online www.cckline.online
+    redir @cckline https://{host}{uri} permanent
     reverse_proxy app:9999
     # 工作台 HTML/CSS/JS 已外置，开启 gzip：首屏传输 663KB -> 126KB（-81%）
     encode gzip

@@ -4179,7 +4179,7 @@
             container.innerHTML = html;
         }
 
-        // ── 多源热度榜（综合评分已证伪，默认客观涨幅榜） ──
+        // ── 多源热度榜（多源共识分含追高动量项，已加过热惩罚，默认客观涨幅榜） ──
         let hotFilter = 'gainers';
         let hotTier = 'top500';
 

@@ -176,9 +176,20 @@ def _compute_consensus(binance_idx: dict, cmc_idx: dict, sector_map: dict[str, s
         else:
             consensus = "1/3"
 
-        # CMC 标准化评分：rank 越小越好，volume 越大越好
+        # CMC 标准化评分：rank 越小越好，24h 涨幅温和正向、>50% 过热反向扣分。
+        # 审计 2026-12-26：1010 个 contract+chain 精确匹配样本的固定持有 T+7 实证，
+        # 24h 涨幅 ≥50% 组均值 -16.00% / 中位 -14.75% / 胜率 34.6%（n=52），显著跑输其余组；
+        # 原 min(100, c_change + 50) 把 +50%~+210% 全部截断满分，无法区分过热程度，
+        # 且让「已暴涨」的票排到推荐榜前列（30d 浮动收益口径下 ≥70 档 n=1 为 +83% 后 -81.94%）。
+        # 现改为：≤+30% 温和正向（与旧口径一致），+30~+50% 递减，>+50% 逐级扣分。
         c_rank_score = max(0, 100 - c_rank * 0.1) if c_rank < 1000 else 0
-        c_score = c_rank_score * 0.5 + min(100, c_change + 50) * 0.5
+        if c_change > 50:
+            c_chg_score = max(0, 80 - (c_change - 50) * 0.6)
+        elif c_change > 30:
+            c_chg_score = 80 - (c_change - 30) * 0.5
+        else:
+            c_chg_score = min(100, max(0, c_change + 50))
+        c_score = c_rank_score * 0.5 + c_chg_score * 0.5
 
         # 综合评分
         composite = (
@@ -212,6 +223,7 @@ def _compute_consensus(binance_idx: dict, cmc_idx: dict, sector_map: dict[str, s
             "binance_score": round(b_score, 1),
             "cmc_rank": c_rank if c_rank < 99999 else None,
             "consensus": consensus,
+            "overheat": c_change >= 50,
             "sources": sources,
             "source_count": source_count,
             # 详细数据

@@ -7,9 +7,14 @@
   - biz.catalyst_outcome：近 30 日事件驱动假设的中位数超额与命中率（仅稳健统计）
   - biz.daily_recommendation：当日推荐存档背景
 
-  - A 栏「交易系统输入」：核心指标、评分分层、固定持有期衰减、事件驱动兑现、今日存档背景
-  - B 栏「KOL 选题素材」：评分倒挂、持有越久越亏、极值样本复盘
+  - A 栏「交易系统输入」：核心指标、多源共识推荐评分分层（含样本量门槛）、固定持有期衰减、
+    事件驱动兑现、催化剂评分分层对照、今日存档背景
+  - B 栏「KOL 选题素材」：过热追高盲区、持有越久越亏、极值样本复盘、高分层达标时的倒挂复核
   - C 栏「数据质量与链路异常」：样本匹配率、异常剔除、极端值污染提示、表新鲜度
+
+口径边界（审计 2026-12-26）：本邮件 A2 的「评分」是 daily_recommendation.composite_score
+（多源共识推荐分，24h 涨幅动量项已在 cross_market.py 加过热惩罚），与催化剂评分
+catalyst_signal.composite_score 是两套体系；全量 catalyst 评分与收益正相关，不与之混称。
 
 发信复用 crypto_research.clients.notifier.EmailNotifier（走既有 SMTP_TO）；
 幂等复用 biz.catalyst_notification_log（notification_type='backtest_digest'）。
@@ -129,7 +134,7 @@ def _load(conn) -> dict:
     import db_stats
     from psycopg.rows import dict_row
 
-    data: dict = {"errors": [], "outcomes": [], "freshness": {}}
+    data: dict = {"errors": [], "outcomes": [], "cat_tiers": [], "freshness": {}}
     t0 = time.monotonic()
     try:
         data["bt"] = db_stats._get_recommendation_backtest_inner(BT_DAYS, BT_TOP_N)
@@ -160,6 +165,28 @@ def _load(conn) -> dict:
         except Exception as e:
             conn.rollback()
             data["errors"].append(f"催化剂结局查询失败: {str(e)[:120]}")
+
+        # 催化剂评分分层对照（与 daily_recommendation 的多源共识评分是两套体系）
+        try:
+            cur.execute("""
+                SELECT CASE WHEN s.composite_score >= 70 THEN '>=70'
+                            WHEN s.composite_score >= 50 THEN '50-70'
+                            ELSE '<50' END AS band,
+                       COUNT(*) AS n,
+                       ROUND(AVG(o.ret_24h)::numeric, 2) AS avg_r24,
+                       ROUND(AVG(o.excess_24h)::numeric, 2) AS avg_e24,
+                       COUNT(*) FILTER (WHERE o.created_at >= NOW() - %s * INTERVAL '1 day') AS n30,
+                       ROUND(AVG(o.ret_24h) FILTER (WHERE o.created_at >= NOW() - %s * INTERVAL '1 day')::numeric, 2) AS avg_r24_30
+                FROM biz.catalyst_signal s
+                JOIN biz.catalyst_outcome o ON o.signal_id = s.signal_id
+                WHERE o.ret_24h IS NOT NULL
+                GROUP BY 1
+                ORDER BY 1 DESC
+            """, (OUTCOME_DAYS, OUTCOME_DAYS))
+            data["cat_tiers"] = list(cur.fetchall())
+        except Exception as e:
+            conn.rollback()
+            data["errors"].append(f"催化剂评分分层查询失败: {str(e)[:120]}")
 
         # 今日推荐存档（背景，不作决策输入）
         try:
@@ -223,24 +250,32 @@ def build_sections(data: dict):
     else:
         A.append(("30 日推荐回测", f"⚠️ 无有效回测结果：{_esc(bt.get('message') or '查询失败')}"))
 
-    # ── A2：评分分层 + 证伪判据 ──
+    # ── A2：多源共识推荐评分分层 + 样本量门槛（非催化剂评分） ──
+    MIN_HIGH_N = 20
+    hi = next((t for t in tiers if t.get("tier") == "high" and (t.get("count") or 0) > 0), None)
+    lo = next((t for t in tiers if t.get("tier") == "low" and (t.get("count") or 0) > 0), None)
     if tiers:
         bits = [
             f"{_esc(t['label'])}：n={t['count']} · 均值 {_span(t['avg_return_pct'])}"
             f" · 胜率 {_esc(_pct(t.get('win_rate_pct'), False, 1))}"
             for t in tiers
         ]
-        hi = next((t for t in tiers if t.get("tier") == "high" and (t.get("count") or 0) > 0), None)
-        lo = next((t for t in tiers if t.get("tier") == "low" and (t.get("count") or 0) > 0), None)
         verdict = ""
         if hi and lo and (_f(hi.get("avg_return_pct")) is not None) and (_f(lo.get("avg_return_pct")) is not None):
             if _f(hi["avg_return_pct"]) < _f(lo["avg_return_pct"]):
-                verdict = (f"<br><b style='color:#dc2626'>证伪结论：评分与收益倒挂</b>"
-                           f"（高评分 {_pct(hi['avg_return_pct'])} &lt; 低评分 {_pct(lo['avg_return_pct'])}，"
-                           f"高评分仅 n={hi['count']}）；composite_score 不可直接作为开仓权重")
+                if int(hi["count"] or 0) < MIN_HIGH_N:
+                    verdict = (f"<br><span style='color:#64748b'>高评分档仅 n={hi['count']}（&lt;{MIN_HIGH_N}），"
+                               f"属单样本个案，不作「评分体系倒挂」结论；真正的可证伪盲区是 "
+                               f"24h 涨幅 ≥50% 过热追高组（固定持有 T+7 -16.00%，n=52，审计 2026-12-26）</span>")
+                else:
+                    verdict = (f"<br><b style='color:#dc2626'>证伪结论：多源共识评分与浮动收益倒挂</b>"
+                               f"（高评分 {_pct(hi['avg_return_pct'])} &lt; 低评分 {_pct(lo['avg_return_pct'])}，"
+                               f"n={hi['count']}/{lo['count']}）；composite_score 不可直接作为开仓权重")
             else:
-                verdict = "<br>评分分层与收益方向一致（仍须结合样本量判断）"
-        A.append(("评分分层证伪", " · ".join(bits) + verdict))
+                verdict = "<br>评分分层与浮动收益方向一致（仍须结合样本量判断）"
+        A.append(("多源共识评分分层", " · ".join(bits) + verdict
+                  + "<br><span style='color:#64748b'>收益口径：推荐日买入至今日的浮动收益（非固定持有期）；"
+                    "此分为 daily_recommendation.composite_score，与催化剂评分是两套体系</span>"))
 
     # ── A3：固定持有期 + 证伪判据 ──
     if horizon:
@@ -269,7 +304,25 @@ def build_sections(data: dict):
     else:
         A.append(("事件驱动兑现（30d）", "近 30 日无有效结局样本"))
 
-    # ── A5：今日推荐存档背景 ──
+    # ── A5：催化剂评分分层对照（与推荐评分区分） ──
+    cat_tiers = data.get("cat_tiers") or []
+    if cat_tiers:
+        bits = [
+            f"{_esc(r['band'])}：n={r['n']} · 24h 均值 {_span(r['avg_r24'])} · 超额 {_span(r['avg_e24'])}"
+            + (f" ｜ 30d n={r['n30']} · {_span(r['avg_r24_30'])}" if r.get("n30") else "")
+            for r in cat_tiers
+        ]
+        hi_c = next((r for r in cat_tiers if r["band"] == ">=70"), None)
+        lo_c = next((r for r in cat_tiers if r["band"] == "<50"), None)
+        conclusion = ""
+        if hi_c and lo_c and _f(hi_c.get("avg_e24")) is not None and _f(lo_c.get("avg_e24")) is not None:
+            conclusion = ("<br>全量结论：催化剂评分与超额收益正相关（≥70 高于 &lt;50），"
+                          "与多源共识推荐评分是两套体系，勿混称"
+                          if _f(hi_c["avg_e24"]) > _f(lo_c["avg_e24"])
+                          else "<br>⚠️ 催化剂评分全量亦现倒挂，需重校权重")
+        A.append(("催化剂评分分层（对照）", " · ".join(bits) + conclusion))
+
+    # ── A6：今日推荐存档背景 ──
     recs = data.get("today_recs") or []
     if recs:
         A.append(("今日推荐存档背景",
@@ -277,18 +330,29 @@ def build_sections(data: dict):
                       f"{_esc(r['symbol'])}({_esc(r['sector'])}, 分 {_esc(r['composite_score'])}, "
                       f"24h {_span(r['change_24h'])})"
                       for r in recs[:5]
-                  ) + " · 仅作背景，综合评分已证伪，不作开仓依据"))
+                  ) + " · 仅作背景，多源共识分含追高动量项（已加过热惩罚），不作开仓依据"))
 
     # ── B 栏：KOL 选题素材 ──
     hi = next((t for t in tiers if t.get("tier") == "high" and (t.get("count") or 0) > 0), None)
     lo = next((t for t in tiers if t.get("tier") == "low" and (t.get("count") or 0) > 0), None)
+    hot = [r for r in recs if _f(r.get("change_24h")) is not None and _f(r["change_24h"]) >= 50]
+    hot_txt = ("；今日 " + "、".join(f"{_esc(r['symbol'])} {_pct(r['change_24h'])}" for r in hot[:3])
+               + " 命中过热区") if hot else "；今日推荐无 ≥50% 过热票"
     if hi and lo and (_f(hi.get("avg_return_pct")) is not None) and (_f(lo.get("avg_return_pct")) is not None) \
-            and _f(hi["avg_return_pct"]) < _f(lo["avg_return_pct"]):
+            and _f(hi["avg_return_pct"]) < _f(lo["avg_return_pct"]) and int(hi["count"] or 0) >= MIN_HIGH_N:
         B.append((
             "高评分反跑输低评分：评分体系到底在排什么？",
             f"高评分 (≥70) n={hi['count']} 均值 {_pct(hi['avg_return_pct'])} / 胜率 {_pct(hi.get('win_rate_pct'), False, 1)}；"
             f"低评分 (&lt;50) n={lo['count']} 均值 {_pct(lo['avg_return_pct'])} / 胜率 {_pct(lo.get('win_rate_pct'), False, 1)}",
-            "拆解「多源共振分」为何与未来收益负相关：是追高动量、还是热度滞后，适合做方法论复盘"
+            "拆解「多源共识分」为何与未来收益负相关：是追高动量、还是热度滞后，适合做方法论复盘"
+        ))
+    else:
+        B.append((
+            "24h 涨幅 ≥50% 的过热追高盲区",
+            "固定持有 T+7 实证（n=1010 精确匹配，审计 2026-12-26）：≥50% 组均值 -16.00% / "
+            "中位 -14.75% / 胜率 34.6%（n=52），其余组均值 -0.08%~+2.05%；"
+            "原评分把 +50%~+210% 全部截断满分，已在 cross_market.py 加过热扣分" + hot_txt,
+            "讨论「暴涨即推荐」的动量陷阱与过热惩罚设计，比拿 n=1 高分档当体系倒挂更有说服力"
         ))
 
     avgs = [_f(h.get("avg_return_pct")) for h in horizon]

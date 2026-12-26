@@ -1,0 +1,493 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>组合风控体检 · 投研工作台</title>
+<style>
+  :root {
+    --bg: #0d1014; --panel: #151920; --panel2: #1a1f28; --border: #252b36;
+    --text: #e6e9ef; --muted: #8a94a6; --accent: #3b82f6; --accent2: #60a5fa;
+    --high: #ef4444; --medium: #f59e0b; --low: #64748b; --ok: #22c55e;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text);
+         font-family: -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+         font-size: 13px; line-height: 1.55; }
+  a { color: var(--accent2); text-decoration: none; }
+  a:hover { text-decoration: underline; }
+  .topbar { display: flex; align-items: center; justify-content: space-between;
+            padding: 14px 24px; background: #0a0d11; border-bottom: 1px solid var(--border);
+            position: sticky; top: 0; z-index: 20; }
+  .brand { font-size: 17px; font-weight: 700; letter-spacing: .3px; }
+  .brand .sub { font-size: 11px; color: var(--muted); font-weight: 400; margin-left: 8px; }
+  .wrap { max-width: 1360px; margin: 0 auto; padding: 20px 24px 60px; }
+  .card { background: var(--panel); border: 1px solid var(--border); border-radius: 10px;
+          padding: 16px 18px; margin-bottom: 16px; }
+  .card h2 { margin: 0 0 12px; font-size: 14px; font-weight: 600; }
+  .card h3 { margin: 0 0 8px; font-size: 13px; font-weight: 600; color: #c8d0de; }
+  .row-between { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+  .muted { color: var(--muted); font-size: 12px; }
+  .small { font-size: 12px; }
+  .hidden { display: none !important; }
+  .btn { border: 1px solid var(--border); background: var(--panel2); color: var(--text);
+         padding: 7px 14px; border-radius: 7px; cursor: pointer; font-size: 13px; transition: all .12s; }
+  .btn:hover { border-color: #3a4354; background: #202632; }
+  .btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
+  .btn.primary:hover { background: #2f6fe0; }
+  .btn.ghost { background: transparent; color: var(--muted); }
+  .btn.ghost:hover { color: var(--text); }
+  .btn:disabled { opacity: .5; cursor: not-allowed; }
+  .builder { display: flex; gap: 8px; margin-bottom: 10px; flex-wrap: wrap; }
+  .builder input { background: #0f1319; border: 1px solid var(--border); color: var(--text);
+                   border-radius: 7px; padding: 8px 10px; font-size: 13px; outline: none; }
+  .builder input:focus { border-color: var(--accent); }
+  #add-symbol { flex: 1; min-width: 220px; }
+  #add-weight { width: 150px; }
+  .presets { display: flex; gap: 6px; flex-wrap: wrap; }
+  .pos-list { display: flex; flex-wrap: wrap; gap: 8px; min-height: 8px; margin-bottom: 12px; }
+  .pos-chip { display: flex; align-items: center; gap: 8px; background: #0f1319;
+              border: 1px solid var(--border); border-radius: 8px; padding: 6px 8px 6px 10px; }
+  .pos-chip .sym { font-weight: 600; }
+  .pos-chip .sec { font-size: 11px; color: var(--muted); }
+  .pos-chip input { width: 72px; background: #151920; border: 1px solid var(--border);
+                    color: var(--text); border-radius: 5px; padding: 4px 6px; text-align: right; }
+  .pos-chip .del { cursor: pointer; color: var(--muted); border: none; background: none;
+                   font-size: 15px; padding: 0 4px; }
+  .pos-chip .del:hover { color: var(--high); }
+  .options { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; }
+  .options select { background: #0f1319; border: 1px solid var(--border); color: var(--text);
+                    border-radius: 6px; padding: 6px 8px; margin-left: 6px; }
+  .options label { color: #c8d0de; }
+  .chk { display: flex; align-items: center; gap: 6px; cursor: pointer; }
+  .kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px; margin-bottom: 16px; }
+  .kpi { background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 14px 16px; }
+  .kpi .lbl { color: var(--muted); font-size: 12px; margin-bottom: 4px; }
+  .kpi .val { font-size: 24px; font-weight: 700; letter-spacing: -.3px; }
+  .kpi .sub { color: var(--muted); font-size: 11px; margin-top: 4px; }
+  .kpi.warn .val { color: var(--medium); }
+  .kpi.bad .val { color: var(--high); }
+  .kpi.good .val { color: var(--ok); }
+  .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+  @media (max-width: 960px) { .grid-2 { grid-template-columns: 1fr; } }
+  .alert { border-left: 3px solid var(--low); background: #12161d; border-radius: 0 7px 7px 0;
+           padding: 9px 12px; margin-bottom: 8px; }
+  .alert.high { border-left-color: var(--high); background: rgba(239,68,68,.07); }
+  .alert.medium { border-left-color: var(--medium); background: rgba(245,158,11,.07); }
+  .alert.ok { border-left-color: var(--ok); }
+  .alert .t { font-weight: 600; margin-bottom: 2px; }
+  .alert.high .t { color: #fca5a5; }
+  .alert.medium .t { color: #fcd34d; }
+  .alert.ok .t { color: #86efac; }
+  .alert .m { color: #b6bfce; font-size: 12px; }
+  table { width: 100%; border-collapse: collapse; font-size: 12px; }
+  th { text-align: left; color: var(--muted); font-weight: 500; padding: 7px 8px;
+       border-bottom: 1px solid var(--border); white-space: nowrap; }
+  td { padding: 7px 8px; border-bottom: 1px solid #1b2029; vertical-align: middle; }
+  tr:hover td { background: #171c24; }
+  .num { text-align: right; font-variant-numeric: tabular-nums; }
+  .bar-cell { position: relative; }
+  .bar-cell .bar { position: absolute; left: 0; top: 4px; bottom: 4px; border-radius: 3px;
+                   background: rgba(59,130,246,.28); z-index: 0; }
+  .bar-cell span { position: relative; z-index: 1; }
+  .tag { display: inline-block; padding: 1px 6px; border-radius: 4px; font-size: 11px;
+         background: #202632; color: #a8b3c5; }
+  .ow-pos { color: #fcd34d; }
+  .ow-neg { color: #86efac; }
+  .corr-wrap { overflow: auto; max-height: 640px; }
+  .corr-tbl td, .corr-tbl th { padding: 4px 5px; font-size: 11px; text-align: center;
+        border: 1px solid #1b2029; white-space: nowrap; }
+  .corr-tbl th { position: sticky; top: 0; background: var(--panel); z-index: 2; }
+  .corr-tbl td.sym { text-align: left; font-weight: 600; position: sticky; left: 0;
+                     background: var(--panel); z-index: 1; }
+  .msg { margin-top: 8px; font-size: 12px; }
+  .msg.err { color: #fca5a5; }
+  .msg.ok { color: #86efac; }
+  .loading { opacity: .55; pointer-events: none; }
+  .pair-line { display: flex; justify-content: space-between; gap: 8px; padding: 5px 0;
+               border-bottom: 1px dashed #1b2029; font-size: 12px; }
+  .pair-line .c { color: #fca5a5; font-weight: 600; font-variant-numeric: tabular-nums; }
+</style>
+</head>
+<body>
+<div class="topbar">
+  <div class="brand">组合风控体检 <span class="sub">滚动相关矩阵 · ENB · 预测波动 · 风险贡献</span></div>
+  <a href="/">← 返回投研工作台</a>
+</div>
+
+<div class="wrap">
+  <!-- 输入区 -->
+  <section class="card">
+    <div class="row-between" style="margin-bottom: 12px;">
+      <h2 style="margin: 0;">① 输入持仓</h2>
+      <div class="presets">
+        <button id="btn-preset-leaders" class="btn ghost" title="每个主要板块取市值最大者等权">跨板块龙头等权</button>
+        <button id="btn-equal" class="btn ghost">权重均分</button>
+        <button id="btn-clear" class="btn ghost">清空</button>
+      </div>
+    </div>
+    <div class="builder">
+      <input id="add-symbol" list="univ-list" placeholder="输入币种，如 BTC / ETH / SOL（支持自动补 USDT）" autocomplete="off" />
+      <datalist id="univ-list"></datalist>
+      <input id="add-weight" type="number" step="any" min="0" placeholder="权重（默认 1）" />
+      <button id="btn-add" class="btn primary">添加</button>
+    </div>
+    <div id="pos-list" class="pos-list"></div>
+    <div class="options">
+      <label>滚动窗口
+        <select id="opt-window">
+          <option value="30">30 日</option>
+          <option value="60">60 日</option>
+          <option value="90" selected>90 日</option>
+          <option value="120">120 日</option>
+          <option value="180">180 日</option>
+        </select>
+      </label>
+      <label class="chk"><input type="checkbox" id="opt-residual" /> 扣 BTC 残差相关（去除大盘 beta）</label>
+      <button id="btn-run" class="btn primary">开始体检</button>
+      <span id="meta-info" class="muted"></span>
+    </div>
+    <div id="msg" class="msg"></div>
+  </section>
+
+  <!-- 结果区 -->
+  <div id="result" class="hidden">
+    <div id="kpi-grid" class="kpis"></div>
+    <div class="grid-2">
+      <div class="card"><h2>告警与超配提示</h2><div id="alerts"></div></div>
+      <div class="card"><h2>组合结构与基准对比</h2><div id="struct"></div></div>
+    </div>
+    <div class="card">
+      <h2>风险贡献（占组合方差比例）</h2>
+      <div id="rc-table"></div>
+    </div>
+    <div class="card">
+      <div class="row-between"><h2>相关性矩阵</h2><span id="corr-note" class="muted"></span></div>
+      <div id="corr-wrap" class="corr-wrap"></div>
+      <h3 style="margin-top: 14px;">相关度最高的持仓对</h3>
+      <div id="top-pairs"></div>
+    </div>
+  </div>
+
+  <!-- 全市场快照 -->
+  <section class="card" id="market-card">
+    <div class="row-between">
+      <h2 style="margin: 0;">全市场共动快照</h2>
+      <span id="mkt-meta" class="muted">加载中…</span>
+    </div>
+    <div id="mkt-summary" class="kpis" style="margin-top: 12px;"></div>
+    <div class="grid-2">
+      <div>
+        <h3>板块有效独立仓位数（ENB，n≥5）</h3>
+        <div id="mkt-sectors"></div>
+      </div>
+      <div>
+        <h3>跨板块高相关对（相关系数 ≥ 0.85）</h3>
+        <div id="mkt-pairs"></div>
+      </div>
+    </div>
+    <div id="mkt-notes" class="muted small" style="margin-top: 12px; line-height: 1.8;"></div>
+  </section>
+</div>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const state = { universe: [], bySym: {}, positions: [], snapshot: null };
+
+function esc(s) {
+  return String(s == null ? '' : s).replace(/[&<>"']/g, c => (
+    {'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
+}
+function fmt(x, nd = 2) {
+  return (x === null || x === undefined || Number.isNaN(Number(x))) ? '—' : Number(x).toFixed(nd);
+}
+function showMsg(text, cls) {
+  const el = $('msg'); el.textContent = text || ''; el.className = 'msg ' + (cls || '');
+}
+function corrColor(c) {
+  if (c >= 0) {
+    const a = Math.pow(Math.min(1, c), 1.1);
+    return `rgba(239,68,68,${(a * 0.72).toFixed(3)})`;
+  }
+  const a = Math.min(1, Math.abs(c));
+  return `rgba(34,197,94,${(a * 0.5).toFixed(3)})`;
+}
+
+async function loadUniverse() {
+  try {
+    const r = await fetch('/api/portfolio-risk/universe');
+    const d = await r.json();
+    if (!d.ok) throw new Error(d.error || '加载失败');
+    state.universe = d.items || [];
+    state.bySym = {};
+    state.universe.forEach(it => { state.bySym[it.symbol] = it; });
+    $('univ-list').innerHTML = state.universe.map(it =>
+      `<option value="${esc(it.symbol)}">${esc(it.name)} · ${esc(it.sector)}</option>`).join('');
+    $('meta-info').textContent =
+      `数据截至 ${d.meta.as_of} · 可用资产 ${d.meta.n_assets} · 日线 biz.asset_klines(1d) · 单次最多 ${d.meta.max_positions} 个持仓`;
+  } catch (e) {
+    $('meta-info').textContent = '资产列表加载失败：' + e.message;
+  }
+}
+
+function resolveSymbol(raw) {
+  const s = String(raw || '').trim().toUpperCase();
+  if (!s) return null;
+  if (state.bySym[s]) return s;
+  if (state.bySym[s + 'USDT']) return s + 'USDT';
+  if (s.endsWith('USDT') && state.bySym[s.slice(0, -4)]) return s.slice(0, -4);
+  return null;
+}
+
+function addPosition() {
+  const raw = $('add-symbol').value;
+  const sym = resolveSymbol(raw);
+  if (!sym) {
+    showMsg(`未找到「${raw}」：不在资产宇宙，或已被剔除（稳定币/包装币/同根去重）`, 'err');
+    return;
+  }
+  const wi = $('add-weight').value;
+  let w = wi === '' ? 1 : Number(wi);
+  if (!Number.isFinite(w) || w < 0) { showMsg('权重需为非负数值', 'err'); return; }
+  if (w === 0) w = 1;
+  const exist = state.positions.find(p => p.symbol === sym);
+  if (exist) {
+    exist.weight = Number(exist.weight) + w;
+    showMsg(`${sym} 已在列表中，权重已累加`, 'ok');
+  } else {
+    if (state.positions.length >= 60) { showMsg('单次最多 60 个持仓', 'err'); return; }
+    state.positions.push({ symbol: sym, weight: w });
+    showMsg('', '');
+  }
+  $('add-symbol').value = ''; $('add-weight').value = ''; $('add-symbol').focus();
+  renderPositions();
+}
+
+function renderPositions() {
+  const el = $('pos-list');
+  if (!state.positions.length) {
+    el.innerHTML = '<span class="muted">尚未添加持仓。可点右上角「跨板块龙头等权」快速载入示例，或手动添加币种。</span>';
+    return;
+  }
+  el.innerHTML = state.positions.map((p, i) => {
+    const it = state.bySym[p.symbol] || {};
+    return `<div class="pos-chip">
+      <span class="sym">${esc(p.symbol)}</span>
+      <span class="sec">${esc(it.sector || '')}</span>
+      <input type="number" step="any" min="0" value="${p.weight}" data-i="${i}" class="w-inp" title="权重（自动归一化）" />
+      <button class="del" data-i="${i}" title="移除">×</button>
+    </div>`;
+  }).join('');
+  el.querySelectorAll('.w-inp').forEach(inp => {
+    inp.addEventListener('input', () => {
+      const i = Number(inp.dataset.i); const v = Number(inp.value);
+      if (Number.isFinite(v) && v >= 0) state.positions[i].weight = v;
+    });
+  });
+  el.querySelectorAll('.del').forEach(btn => {
+    btn.addEventListener('click', () => {
+      state.positions.splice(Number(btn.dataset.i), 1);
+      renderPositions();
+    });
+  });
+}
+
+async function runAnalysis() {
+  if (state.positions.length < 1) { showMsg('请先添加至少 1 个持仓', 'err'); return; }
+  const btn = $('btn-run'); btn.disabled = true; btn.textContent = '体检中…';
+  showMsg('正在计算滚动相关矩阵与风险贡献…', '');
+  try {
+    const payload = {
+      positions: state.positions.map(p => ({ symbol: p.symbol, weight: Number(p.weight) })),
+      window: Number($('opt-window').value),
+      residual: $('opt-residual').checked,
+    };
+    const r = await fetch('/api/portfolio-risk/analyze', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload),
+    });
+    const d = await r.json();
+    if (!d.ok) throw new Error(d.error || '分析失败');
+    renderResult(d);
+    showMsg('', '');
+    $('result').classList.remove('hidden');
+    $('result').scrollIntoView({ behavior: 'smooth', block: 'start' });
+  } catch (e) {
+    showMsg(e.message || String(e), 'err');
+  } finally {
+    btn.disabled = false; btn.textContent = '开始体检';
+  }
+}
+
+function kpiHtml(lbl, val, sub, cls) {
+  return `<div class="kpi ${cls || ''}"><div class="lbl">${lbl}</div>
+    <div class="val">${val}</div><div class="sub">${sub || ''}</div></div>`;
+}
+
+function renderResult(d) {
+  const p = d.portfolio;
+  const enbCls = p.enb < 2.5 ? 'bad' : (p.enb < 4 ? 'warn' : 'good');
+  const corrCls = (p.avg_corr !== null && p.avg_corr >= 0.65) ? 'bad' : ((p.avg_corr !== null && p.avg_corr >= 0.45) ? 'warn' : 'good');
+  const divCls = p.diversification_ratio === null ? '' : (p.diversification_ratio < 1.15 ? 'bad' : (p.diversification_ratio < 1.4 ? 'warn' : 'good'));
+  $('kpi-grid').innerHTML = [
+    kpiHtml('有效独立仓位数 ENB', fmt(p.enb, 2),
+      `持仓 ${p.n_assets} 个 · 等权 ENB ${fmt(p.enb_equal_weight, 2)} · 占持仓数 ${fmt(p.enb / p.n_assets * 100, 0)}%`, enbCls),
+    kpiHtml('预测年化波动', fmt(p.vol_ann_pct, 1) + '%',
+      `20日波动 ${fmt(p.vol_20d_pct, 1)}% · 1日 VaR95 ${fmt(p.var95_1d_pct, 2)}%`),
+    kpiHtml('持仓平均相关', fmt(p.avg_corr, 2),
+      `最大相关对 ${fmt(p.max_pair_corr, 2)} · 窗口 ${d.meta.window} 日${d.meta.residual ? '（扣BTC残差）' : ''}`, corrCls),
+    kpiHtml('分散化比率', fmt(p.diversification_ratio, 2),
+      'Σ(w·σ) / 组合σ，越接近 1 越没有分散效果', divCls),
+    kpiHtml('忽略相关性的低估倍数', '×' + fmt(p.vol_underestimate_ratio, 2),
+      `独立波动 ${fmt(p.vol_indep_ann_pct, 1)}% → 组合 ${fmt(p.vol_ann_pct, 1)}%`),
+    kpiHtml('权重有效仓位数', fmt(p.effective_n_by_weight, 2),
+      '1/Σw²（仅按权重计算，不含相关性）'),
+  ].join('');
+
+  // alerts
+  $('alerts').innerHTML = (d.alerts || []).map(a =>
+    `<div class="alert ${esc(a.level)}"><div class="t">${esc(a.title)}</div>
+     <div class="m">${esc(a.message)}</div></div>`).join('') || '<span class="muted">无</span>';
+
+  // structure
+  const rc = d.risk_contributions || [];
+  const maxW = Math.max(...rc.map(r => r.weight_pct), 0);
+  const maxRisk = Math.max(...rc.map(r => r.risk_share_pct), 0);
+  const top3W = rc.slice().sort((a, b) => b.weight_pct - a.weight_pct).slice(0, 3)
+    .reduce((s, r) => s + r.weight_pct, 0);
+  const top3R = rc.slice().sort((a, b) => b.risk_share_pct - a.risk_share_pct).slice(0, 3)
+    .reduce((s, r) => s + r.risk_share_pct, 0);
+  const droppedHtml = (d.dropped || []).length
+    ? `<div class="muted small" style="margin-top:8px;">被剔除：` +
+      d.dropped.map(x => `${esc(x.symbol)}（${esc(x.reason)}）`).join('；') + '</div>'
+    : '';
+  $('struct').innerHTML = `<table>
+    <tr><th>项目</th><th class="num">当前组合</th><th class="num">等权基准</th></tr>
+    <tr><td>ENB（有效独立仓位）</td><td class="num">${fmt(p.enb, 2)}</td><td class="num">${fmt(d.equal_weight_benchmark.enb, 2)}</td></tr>
+    <tr><td>年化波动</td><td class="num">${fmt(p.vol_ann_pct, 1)}%</td><td class="num">${fmt(d.equal_weight_benchmark.vol_ann_pct, 1)}%</td></tr>
+    <tr><td>最大单一权重</td><td class="num" colspan="2">${fmt(maxW, 1)}%</td></tr>
+    <tr><td>前三大权重合计</td><td class="num" colspan="2">${fmt(top3W, 1)}%</td></tr>
+    <tr><td>前三大风险占比合计</td><td class="num" colspan="2">${fmt(top3R, 1)}%</td></tr>
+    <tr><td>最大单一风险占比</td><td class="num" colspan="2">${fmt(maxRisk, 1)}%</td></tr>
+  </table>
+  <div class="muted small" style="margin-top:8px;">数据截至 ${esc(d.meta.as_of)} · 门槛：近 ${d.meta.window} 日至少 ${d.meta.min_obs} 天有效收益</div>
+  ${droppedHtml}`;
+
+  // risk contribution table
+  $('rc-table').innerHTML = `<table><thead><tr>
+    <th>币种</th><th>板块</th><th class="num">权重%</th><th class="num">年化波动%</th>
+    <th class="num">风险占比%</th><th class="num">风险-权重(pp)</th>
+    <th class="num">平均相关</th><th>最高相关对</th></tr></thead><tbody>` +
+    rc.map(r => {
+      const barW = maxRisk > 0 ? Math.min(100, r.risk_share_pct / maxRisk * 100) : 0;
+      const owCls = r.overweight_pp > 4 ? 'ow-pos' : (r.overweight_pp < -4 ? 'ow-neg' : '');
+      return `<tr>
+        <td><strong>${esc(r.symbol)}</strong> <span class="muted">${esc(r.name)}</span></td>
+        <td><span class="tag">${esc(r.sector)}</span></td>
+        <td class="num">${fmt(r.weight_pct, 1)}</td>
+        <td class="num">${fmt(r.vol_ann_pct, 1)}</td>
+        <td class="num bar-cell"><div class="bar" style="width:${barW}%"></div><span>${fmt(r.risk_share_pct, 1)}</span></td>
+        <td class="num ${owCls}">${r.overweight_pp >= 0 ? '+' : ''}${fmt(r.overweight_pp, 1)}</td>
+        <td class="num">${fmt(r.avg_corr, 2)}</td>
+        <td>${r.top_corr_symbol === r.symbol ? '—' : esc(r.top_corr_symbol) + ' <span class="muted">' + fmt(r.top_corr, 2) + '</span>'}</td>
+      </tr>`;
+    }).join('') + '</tbody></table>';
+
+  // correlation matrix (top 25 by risk share)
+  const cm = d.corr_matrix; const idx = {};
+  cm.symbols.forEach((s, i) => { idx[s] = i; });
+  const show = rc.slice(0, 25);
+  $('corr-note').textContent = rc.length > 25
+    ? `按风险占比展示前 25 个（共 ${rc.length} 个）；红色越深正相关越强，绿色为负相关`
+    : '红色越深正相关越强，绿色为负相关';
+  let html = '<table class="corr-tbl"><thead><tr><th>币种</th>' +
+    show.map(r => `<th title="${esc(r.symbol)}">${esc(r.symbol.replace(/USDT$/, ''))}</th>`).join('') +
+    '</tr></thead><tbody>';
+  show.forEach(ra => {
+    const ia = idx[ra.symbol];
+    html += `<tr><td class="sym">${esc(ra.symbol.replace(/USDT$/, ''))}</td>` +
+      show.map(rb => {
+        const c = cm.values[ia][idx[rb.symbol]];
+        const isDiag = ra.symbol === rb.symbol;
+        return `<td style="background:${isDiag ? 'transparent' : corrColor(c)};color:${Math.abs(c) > 0.55 && !isDiag ? '#fff' : '#c8d0de'}">${fmt(c, 2)}</td>`;
+      }).join('') + '</tr>';
+  });
+  html += '</tbody></table>';
+  $('corr-wrap').innerHTML = html;
+
+  $('top-pairs').innerHTML = (d.top_pairs || []).slice(0, 6).map(pair =>
+    `<div class="pair-line"><span>${esc(pair.a)} ~ ${esc(pair.b)}</span><span class="c">${fmt(pair.corr, 3)}</span></div>`).join('')
+    || '<span class="muted">仅 1 个持仓，无相关对</span>';
+}
+
+function renderMarket(d) {
+  const s = d.summary;
+  state.snapshot = d;
+  $('mkt-meta').textContent = `截至 ${d.meta.as_of} · 窗口 ${d.meta.window} 日 · 有效资产 ${d.meta.n_assets}`;
+  const lb = s.leaders_basket;
+  $('mkt-summary').innerHTML = [
+    kpiHtml('全市场平均相关', fmt(s.avg_corr, 3),
+      `中位 ${fmt(s.median_corr, 2)} · p90 ${fmt(s.p90_corr, 2)} · 扣BTC ${fmt(s.avg_corr_ex_btc, 2)}`),
+    kpiHtml('高相关占比', fmt(s.share_ge_06 * 100, 1) + '%',
+      `相关≥0.6 的资产对占比（≥0.8 占 ${fmt(s.share_ge_08 * 100, 1)}%）`),
+    kpiHtml('同板块 vs 跨板块', `${fmt(s.within_sector_avg_corr, 2)} / ${fmt(s.cross_sector_avg_corr, 2)}`,
+      '板块标签几乎无相关性区分力'),
+    kpiHtml('跨板块龙头篮子 ENB', lb ? fmt(lb.enb_raw, 2) : '—',
+      lb ? `${lb.n} 个板块龙头等权 · 扣BTC ${fmt(lb.enb_res, 2)} · 平均相关 ${fmt(lb.avg_corr_raw, 2)}` : '数据不足'),
+  ].join('');
+
+  $('mkt-sectors').innerHTML = `<table><thead><tr>
+    <th>板块</th><th class="num">币数</th><th class="num">平均相关</th>
+    <th class="num">ENB(raw)</th><th class="num">ENB(扣BTC)</th></tr></thead><tbody>` +
+    d.sectors.map(it => `<tr>
+      <td>${esc(it.sector)}</td><td class="num">${it.n}</td>
+      <td class="num">${fmt(it.avg_corr, 2)}</td>
+      <td class="num"><strong>${fmt(it.enb_raw, 2)}</strong></td>
+      <td class="num">${fmt(it.enb_res, 2)}</td></tr>`).join('') + '</tbody></table>';
+
+  $('mkt-pairs').innerHTML = (d.top_cross_pairs || []).map(p =>
+    `<div class="pair-line"><span>${esc(p.a)} <span class="muted">(${esc(p.sa)})</span> ~ ${esc(p.b)} <span class="muted">(${esc(p.sb)})</span></span>
+     <span class="c">${fmt(p.corr, 3)}</span></div>`).join('')
+    || '<span class="muted">当前窗口内无 ≥0.85 的跨板块高相关对</span>';
+
+  $('mkt-notes').innerHTML = (d.notes || []).map(n => '· ' + esc(n)).join('<br>');
+}
+
+async function loadMarket() {
+  try {
+    const r = await fetch('/api/portfolio-risk/market');
+    const d = await r.json();
+    if (!d.ok) throw new Error(d.error || '加载失败');
+    renderMarket(d);
+  } catch (e) {
+    $('mkt-meta').textContent = '市场快照加载失败：' + e.message;
+  }
+}
+
+document.addEventListener('DOMContentLoaded', () => {
+  $('btn-add').addEventListener('click', addPosition);
+  $('add-symbol').addEventListener('keydown', e => { if (e.key === 'Enter') addPosition(); });
+  $('add-weight').addEventListener('keydown', e => { if (e.key === 'Enter') addPosition(); });
+  $('btn-run').addEventListener('click', runAnalysis);
+  $('btn-clear').addEventListener('click', () => {
+    state.positions = []; renderPositions(); showMsg('', '');
+    $('result').classList.add('hidden');
+  });
+  $('btn-equal').addEventListener('click', () => {
+    state.positions.forEach(p => { p.weight = 1; }); renderPositions();
+  });
+  $('btn-preset-leaders').addEventListener('click', () => {
+    const lb = state.snapshot && state.snapshot.summary && state.snapshot.summary.leaders_basket;
+    if (!lb || !lb.symbols || !lb.symbols.length) {
+      showMsg('市场快照尚未加载完成，稍后再试', 'err'); return;
+    }
+    state.positions = lb.symbols.map(s => ({ symbol: s, weight: 1 }));
+    renderPositions();
+    showMsg(`已载入跨板块龙头 ${lb.symbols.length} 个（等权），点击「开始体检」`, 'ok');
+  });
+  renderPositions();
+  loadUniverse();
+  loadMarket();
+});
+</script>
+</body>
+</html>

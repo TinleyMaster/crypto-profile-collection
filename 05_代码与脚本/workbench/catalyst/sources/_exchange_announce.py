@@ -268,7 +268,7 @@ class ExchangeAnnouncementSource(BaseCatalystSource):
                 try:
                     r = self.session.get(
                         url, params=params, timeout=self.timeout,
-                        proxies=px_map, verify=False,
+                        proxies=px_map,
                     )
                     if r.status_code == 200:
                         return r.json()

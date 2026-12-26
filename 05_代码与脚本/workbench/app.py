@@ -68,6 +68,14 @@ try:
 except Exception as _e:
     print(f"[WARN] onchain_alert blueprint 挂载失败: {_e}")
 
+# 组合风控体检模块（滚动 90d 相关矩阵 → ENB / 预测波动 / 风险贡献 / 集中度告警）
+try:
+    from portfolio_risk import portfolio_risk_bp  # noqa: E402
+    app.register_blueprint(portfolio_risk_bp)
+    print("[OK] portfolio_risk blueprint 已挂载：/portfolio-risk")
+except Exception as _e:
+    print(f"[WARN] portfolio_risk blueprint 挂载失败: {_e}")
+
 # 解锁数据异步拉取状态（已迁移到 task_manager 的 TaskManager，走 sys.task 表）。
 # 以下为遗留死代码，仅作注释保留供参考。
 # 原 key 格式: f"{asset_id}:{force}"

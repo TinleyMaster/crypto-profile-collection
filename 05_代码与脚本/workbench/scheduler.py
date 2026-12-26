@@ -324,9 +324,9 @@ SCHEDULE: list[tuple[str, str, str, list[str], str, str]] = [
     # （情绪/结构/周期/温度计日常读数 116~546 天回测无前瞻力，已剔除；DXY20d/稳定币30d/温度计≥90 仅跨阈触发）
     ("market_change_digest", "5 9 * * *", "send_market_change_digest.py", [],
      "盘面变化与触发汇总邮件（09:05，信号池变化/T+1兑现/宏观与稳定币阈值/异动）", "core"),
-    # 每日信号汇总（纯代码逐板块汇总 A/B/C 三栏，复用既有 SMTP_TO 发信；不调 LLM、不触发重算）
+    # 系统体检告警：板块明细已由 09:05/09:20/21:30/21:45 四封独立汇总承接，本任务只报链路异常与昨日 T+1 兑现
     ("daily_signal_digest", "10 9 * * *", "send_daily_signal_digest.py", [],
-     "每日信号汇总邮件（09:10，交易输入/KOL选题/数据异常）", "core"),
+     "系统体检告警邮件（09:10，心跳/快照新鲜度/发信状态/数据质量/昨日兑现）", "core"),
     # 板块资金净流入每日汇总：覆盖首页 #sector-flow-full-section（纯代码只读快照与底表）
     ("sector_flow_digest", "20 9 * * *", "send_sector_flow_digest.py", [],
      "板块资金净流入汇总邮件（09:20，三窗榜单/成分币贡献/稳定币分位/数据质量）", "core"),

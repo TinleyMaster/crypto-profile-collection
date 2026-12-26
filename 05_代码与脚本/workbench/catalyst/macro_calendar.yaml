@@ -1,0 +1,54 @@
+# =====================================================================
+# 宏观日程动态日历配置（零 LLM / 零臆造 / 官方源自动滚动）
+# 位置：workbench/catalyst/macro_calendar.yaml
+# 消费方：workbench/macro_calendar.py
+#
+# 设计原则（2026-12-26）：
+#   1. 不再在 macro_market.py 中硬编码具体日期；日期只来自官方页面实时解析
+#      或经人工对照官方日历核验并填写 verified_at 的条目。
+#   2. 只展示未来 N 天日程，过期条目自动过滤，不再堆积历史硬编码。
+#   3. 官方源不可达时降级读缓存并显式标注陈旧；无缓存则标 partial，绝不臆造。
+#   4. 仅作波动风险观察素材，不参与任何子分、不构成方向信号。
+# =====================================================================
+
+sources:
+  fomc:
+    url: "https://www.federalreserve.gov/monetarypolicy/fomccalendars.htm"
+    note: "美联储官方 FOMC 会议日历（含 SEP 标记）"
+  fred:
+    url: "https://fred.stlouisfed.org/releases/calendar"
+    note: "圣路易斯联储 FRED 官方发布日历，按 rid 精确查询"
+  bls:
+    url: "https://www.bls.gov/schedule/news_release/"
+    note: "BLS 官方 CPI/NFP 日程；当前机房出口 403，不臆造日期"
+    status: "blocked"
+
+# 未来滚动窗口（天）
+lookahead_days: 30
+# 高影响宏观事件提前提示窗口（天），用于 09:05 汇总邮件
+alert_days: 7
+# 缓存路径（相对 workbench 目录）
+cache_path: "output/macro_calendar_cache.json"
+# 请求超时（秒）
+timeout: 12
+
+# FRED 高影响发布白名单（rid -> 中文标签 / 影响级别）
+# 只取有明确发布时间的条目，排除每日刷屏的 SOFR/H.10/H.15/Coinbase 等日频序列。
+fred_rid_whitelist:
+  "180":
+    label: "初请失业金"
+    impact: "high"
+  "435":
+    label: "美国先行经济指标（贸易/库存/零售）"
+    impact: "medium"
+  "484":
+    label: "欧央行利率决议"
+    impact: "high"
+  "374":
+    label: "达拉斯联储制造业指数"
+    impact: "medium"
+
+# 人工核验条目（仅当官方源不可达且已对照官方日历逐条核验时填写）
+# 字段：date(YYYY-MM-DD)、event、type、source_url、verified_at(YYYY-MM-DD)、verified_by
+# 未填 verified_at / source_url 的条目一律忽略，防止未核验日期流入页面。
+verified_events: []

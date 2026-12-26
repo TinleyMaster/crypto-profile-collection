@@ -5098,25 +5098,33 @@
             </div>`;
 
             // 事件日历（独立信息栏，不参与子分）
-            // P2-F：后端只产出 hardcoded（宏观硬日程）/ unlock（人工维护解锁峰）/ token_events
-            // （biz.asset_unlock_event 未来 33 天解锁日程，主源），原 gecko 分支对应已废弃的
-            // CoinGecko /events，键恒为空数组，故移除；真实解锁日程改由 token_events 渲染。
+            // 2026-12-26：宏观日程改由 macro_calendar.py 从 FOMC / FRED 官方页实时解析
+            // 未来 30 天，过期条目自动过滤；代币事件仍来自 biz.asset_unlock_event。
             const eventCal = data.event_calendar || {};
+            const macroMeta = eventCal.macro_meta || {};
+            const macroEvts = eventCal.hardcoded || [];
             const tokenEvts = (eventCal.unlock || []).concat(eventCal.token_events || []);
             const tokenEvtsShown = tokenEvts.slice(0, 15);
+            const macroStatus = macroMeta.status || 'ok';
+            const macroStatusTxt = macroStatus === 'ok' ? '官方已核验' : macroStatus === 'stale_cache' ? '缓存降级' : '源不可用';
             html += `<div class="dim-card">
                 <div class="dim-card-header">
                     <span class="dim-card-icon">📅</span>
                     <span class="dim-card-title">事件日历</span>
-                    <span class="dim-card-score neutral">仅展示 · ${(eventCal.hardcoded || []).length + tokenEvts.length} 条</span>
+                    <span class="dim-card-score neutral">仅展示 · 宏观 ${macroEvts.length} / 代币 ${tokenEvts.length}</span>
                 </div>
                 <div class="dim-metrics">
-                    ${(eventCal.hardcoded || []).map(evt => `
+                    ${macroEvts.map(evt => `
                         <div class="dim-metric-row">
-                            <span class="dim-metric-label">${evt.date}</span>
-                            <span class="dim-metric-val">${evt.event}</span>
+                            <span class="dim-metric-label">${evt.date}${evt.impact === 'high' ? ' · 高影响' : ''}</span>
+                            <span class="dim-metric-val">${evt.event}${evt.time_note ? ` <small style="color:#6b7280">${evt.time_note}</small>` : ''}</span>
                         </div>
                     `).join('')}
+                    ${!macroEvts.length ? `
+                        <div class="dim-metric-row">
+                            <span class="dim-metric-label">—</span>
+                            <span class="dim-metric-val" style="color:#6b7280">未来 30 天无已核验宏观日程</span>
+                        </div>` : ''}
                     ${tokenEvtsShown.map(evt => `
                         <div class="dim-metric-row">
                             <span class="dim-metric-label">${evt.date || 'TBD'}</span>
@@ -5129,7 +5137,7 @@
                             <span class="dim-metric-val" style="color:#6b7280">另有 ${tokenEvts.length - tokenEvtsShown.length} 条代币事件未展示</span>
                         </div>` : ''}
                 </div>
-                <div class="dim-conclusion">代币事件源：biz.asset_unlock_event（未来 33 天解锁日程）</div>
+                <div class="dim-conclusion">宏观源：FOMC/FRED 官方日历（未来 30 天 · ${macroStatusTxt}）；BLS CPI/NFP 不可达未列。代币源：biz.asset_unlock_event（未来 33 天）</div>
             </div>`;
 
             // CM MVRV 估值热度卡

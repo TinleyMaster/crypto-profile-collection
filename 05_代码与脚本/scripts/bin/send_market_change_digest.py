@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import argparse
 import html
+import json
 import os
 import sys
 from collections import defaultdict
@@ -51,7 +52,9 @@ DXY_TRIGGER_PCT = 2.0       # DXY 20d 跨 ±2% 触发
 US10Y_TRIGGER_BP = 10.0     # US10Y 20d 跨 ±10bp 标注（仅 28/546 天）
 SC_TRIGGER_PCT = 2.0        # 稳定币 30d 供应变化 ±2% 触发 regime
 THERMO_EXTREME = 90.0       # 估值温度计仅 ≥90 极热触发
-MACRO_CALENDAR_LAST = date(2026, 12, 9)  # macro_market.py 硬编码宏观日程最后日期
+MACRO_CAL_CACHE = os.path.join(_code_root, "workbench", "output", "macro_calendar_cache.json")
+MACRO_CAL_MAX_AGE_DAYS = 2  # 官方日历缓存超过 2 天视为陈旧，本邮件不引用
+MACRO_EVENT_ALERT_DAYS = 7  # 未来 7 天高影响宏观事件提前提示
 MAX_DELTA_ITEMS = 8
 MAX_T1_ITEMS = 5
 MAX_FLOW_ITEMS = 3
@@ -140,6 +143,25 @@ def _safe(label: str, fn, C: list, A: list | None = None):
 # ══════════════════════════════════════════════════════════════════
 # 数据加载（只读，SQL 端裁剪 JSON 子树与行数，避免拖大 payload）
 # ══════════════════════════════════════════════════════════════════
+
+def _macro_calendar_snapshot() -> dict:
+    """只读 macro_calendar.py 生成的官方日程缓存；不发网络请求、不臆造日期。"""
+    try:
+        with open(MACRO_CAL_CACHE, "r", encoding="utf-8") as f:
+            c = json.load(f)
+        gen = datetime.fromisoformat(c["generated_at"])
+        age = (datetime.now() - gen).total_seconds() / 86400.0
+        return {
+            "status": "ok" if age <= MACRO_CAL_MAX_AGE_DAYS else "stale",
+            "age_days": round(age, 1),
+            "generated_at": c["generated_at"],
+            "events": c.get("events") or [],
+            "warnings": c.get("warnings") or [],
+        }
+    except (OSError, ValueError, KeyError) as e:
+        return {"status": "missing", "age_days": None, "generated_at": None,
+                "events": [], "warnings": [f"缓存不可用: {type(e).__name__}"]}
+
 
 def _load(conn) -> dict:
     import psycopg.rows
@@ -427,6 +449,31 @@ def build_sections(conn, data: dict) -> tuple[list, list, list, dict]:
                       "历史越界仅 28/546 天且方向反直觉（上行期 BTC 30d 偏强），仅作 regime 标注"))
     _safe("宏观触发", _a_macro, C)
 
+    # ── A4b 未来 7 天高影响宏观日程（官方源已核验，仅作波动风险观察，非方向信号）──
+    def _a_macro_events():
+        mc = _macro_calendar_snapshot()
+        if mc["status"] != "ok":
+            return
+        today = date.today()
+        end = today + timedelta(days=MACRO_EVENT_ALERT_DAYS)
+        items = []
+        for ev in mc["events"]:
+            if ev.get("impact") != "high":
+                continue
+            try:
+                d = date.fromisoformat(str(ev["date"])[:10])
+            except ValueError:
+                continue
+            if today <= d <= end:
+                items.append(ev)
+        if items:
+            txt = " · ".join(
+                f"{_esc(e['date'])} {_esc(e['event'])}（{_esc(e.get('time_note') or '官方日程')}）"
+                for e in items[:3]
+            )
+            A.append(("未来7日宏观日程", txt + " · 仅作波动风险观察，非方向信号"))
+    _safe("宏观日程触发", _a_macro_events, C)
+
     # ── A5 稳定币供应 regime（仅 30d 跨 ±2% 触发，不报每日净流美元数）──
     def _a_stablecoin():
         rows = sorted(data.get("stablecoin") or [], key=lambda r: str(r["metric_date"]))
@@ -535,11 +582,16 @@ def build_sections(conn, data: dict) -> tuple[list, list, list, dict]:
                                  "DXY 无同口径无 key 备用源"))
             if mlag > 3:
                 C.append(("⚠️ DXY 断更", f"滞后 {mlag} 天，宏观 20d 触发基于旧值，请勿据此开仓"))
-        cal_lag = (date.today() - MACRO_CALENDAR_LAST).days
-        if cal_lag > 30:
-            C.append(("⚠️ 宏观日程过期",
-                      f"macro_market.py 硬编码 FOMC/CPI/NFP 仅维护至 {MACRO_CALENDAR_LAST}（{cal_lag} 天未更新），"
-                      "本邮件不引用该日程"))
+        mc = _macro_calendar_snapshot()
+        if mc["status"] == "ok":
+            C.append(("宏观日程", f"FOMC/FRED 官方日历已核验 · 未来 30 天 {len(mc['events'])} 条 · "
+                                  f"缓存 {mc['generated_at'][:10]}；BLS CPI/NFP 官网不可达未列，不臆造"))
+        elif mc["status"] == "stale":
+            C.append(("⚠️ 宏观日程缓存陈旧",
+                      f"缓存生成于 {mc['generated_at'][:10]}（{mc['age_days']} 天前 > {MACRO_CAL_MAX_AGE_DAYS} 天），"
+                      "本邮件不引用；需刷新 macro_calendar_cache.json"))
+        else:
+            C.append(("⚠️ 宏观日程未就绪", "无官方日历缓存，本邮件不引用（不臆造）"))
         deg = payload.get("degraded") or []
         if deg:
             C.append(("快照降级模块", f"{len(deg)} 项：" + "、".join(_esc(str(x)) for x in deg[:5])))

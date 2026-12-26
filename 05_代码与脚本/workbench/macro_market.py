@@ -10202,30 +10202,29 @@ def _validate_macro_events(events: list[dict]) -> list[str]:
 
 
 def fetch_event_calendar() -> dict:
-    """事件日历：宏观硬日程 + 代币级催化剂事件。仅展示，不参与子分。
+    """事件日历：官方宏观动态日程 + 代币级催化剂事件。仅展示，不参与子分。
 
     P1-followup 修复：原实现误用 biz.asset_catalyst（新闻文章表），
     其 published_at 是文章发布时间而非未来事件日期，导致 token_events 恒为 0。
     改为读 biz.asset_unlock_event（真实未来解锁日程），配合 biz.asset_catalyst
     的 published_at>=NOW() 兜底（极少数新闻有明确未来事件日期）。
-    宏观日程为公开固定节奏，由 dev 按当年官方日程维护（每季度更新）。
+
+    2026-12-26：原硬编码 6 条 FOMC/CPI/NFP 仅维护至 2026-12-09、已过期，
+    改由 macro_calendar.fetch_macro_calendar 从 FOMC / FRED 官方页实时解析
+    未来 30 天日程；失败降级缓存并显式标注，绝不臆造日期。
     """
-    # ① 宏观硬日程（手动维护近 3 个月，来源 FRED/FOMC/BLS 官网公开日程；零依赖）
-    #    P0-2 修复（2026-09-22）：原把 8 月 CPI 误标为 2026-09-22（实为 2026-09-11 发布，
-    #    来源 BLS 官方 2026 日历），导致早报虚构「今日 CPI」催化。硬编码日期**必须**
-    #    逐条对照官方日历核验后再改；下方 _validate_macro_events 会在运行时自检。
-    hardcoded_events = [
-        {"date": "2026-09-11", "event": "CPI 公布", "type": "macro", "source": "hardcoded"},
-        {"date": "2026-09-16", "event": "FOMC 议息会议", "type": "macro", "source": "hardcoded"},
-        {"date": "2026-10-02", "event": "NFP 非农", "type": "macro", "source": "hardcoded"},
-        {"date": "2026-10-28", "event": "FOMC 议息会议", "type": "macro", "source": "hardcoded"},
-        {"date": "2026-11-13", "event": "CPI 公布", "type": "macro", "source": "hardcoded"},
-        {"date": "2026-12-09", "event": "FOMC 议息会议", "type": "macro", "source": "hardcoded"},
-    ]
-    # P0-2 运行时自检：命中「今天」的硬编码宏观日程必须人工复核（防日期错标再生）
-    import logging as _logging
+    # ① 宏观动态日程（官方源实时解析，配置见 catalyst/macro_calendar.yaml）
+    try:
+        from macro_calendar import fetch_macro_calendar
+        _macro = fetch_macro_calendar()
+        hardcoded_events = _macro.get("hardcoded") or []
+        macro_meta = _macro.get("macro_meta") or {}
+    except Exception as e:
+        logger.warning("fetch_event_calendar macro_calendar failed: %s", e)
+        hardcoded_events = []
+        macro_meta = {"status": "partial", "warnings": [f"宏观日程模块异常: {type(e).__name__}"]}
     for _w in _validate_macro_events(hardcoded_events):
-        _logging.getLogger(__name__).warning("macro calendar: %s", _w)
+        logger.warning("macro calendar: %s", _w)
 
     # ② 已知重大解锁峰（手动维护；TokenUnlocks 网页可查，本期不抓）
     unlock_events: list[dict] = [
@@ -10308,6 +10307,7 @@ def fetch_event_calendar() -> dict:
         "unlock": unlock_events,
         "token_events": token_events,
         "gecko": [],  # CoinGecko /events 已废弃，显式空
+        "macro_meta": macro_meta,
     }
 
 

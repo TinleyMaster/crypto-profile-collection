@@ -8469,9 +8469,12 @@ def fetch_upcoming_unlocks(days: int = 14) -> dict:
                            -- 流通占比：源流通占比 → 源市值占比 → circulating_supply 实时计算。
                            -- 注：unlock_ratio_mcap（占市值）与 unlock_ratio_circulating（占流通）
                            -- 数学同源——unlock_value/mcap = unlock_amount/circulating（价格约去）；
-                           -- 而 core.asset.circulating_supply 可能滞后（实测 XPL 源口径 63.2% vs
-                           -- 实时计算 64.8%），导致同一封早报「占流通」出现两个值（审计 2026-09-24
-                           -- P1-2）。故优先取源口径，与「宏观&代币事件」栏（用 unlock_ratio_mcap）对齐。
+                           -- 而 core.asset.circulating_supply 可能滞后（实测 XPL 源口径 63.2%% vs
+                           -- 实时计算 64.8%%），导致同一封早报「占流通」出现两个值（审计 2026-09-24
+                           -- P1-2）。注：psycopg3 对带参数的 SQL 连注释中的百分号也会解析占位符，
+                           -- 故注释中的百分号必须写成双份，否则 fetch_upcoming_unlocks 报
+                           -- "incomplete placeholder: '%%'" 并使 M6_upcoming_unlocks 整模块 error。
+                           -- 故优先取源口径，与「宏观&代币事件」栏（用 unlock_ratio_mcap）对齐。
                            CASE
                                WHEN e.unlock_ratio_circulating IS NOT NULL
                                    THEN e.unlock_ratio_circulating

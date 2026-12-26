@@ -46,6 +46,17 @@ FRESHNESS_RULES = (
     ("稳定币供应", "biz.stablecoin_supply_daily", "metric_date", 3),
 )
 
+# 心跳超时阈值（小时）：对齐 scan_daemon.TASK_DEFS 周期 × 3 与
+# check_scan_freshness.HEARTBEAT_MAX_AGE_MIN，避免日频/周频任务被「2 小时」误报。
+# __daemon__ 只是进程启动标记，不是周期任务（其存活由各采集任务心跳共同证明），故不纳入。
+HEARTBEAT_MAX_AGE_HOURS = {
+    "scan_klines": 0.25,          # 5min × 3
+    "scan_oi_cvd": 0.25,
+    "scan_liquidation": 0.25,
+    "prune_scan_data": 72.0,      # 24h × 3
+    "refresh_stable_groups": 504.0,  # 7d × 3
+}
+
 # 每日应送达的板块汇总邮件（检查昨日送达状态，避免误报当日尚未到点的任务）
 DIGEST_TYPES = (
     "market_change_digest",
@@ -97,15 +108,23 @@ def _c_row(tag: str, text: str) -> str:
 def _collect_tasks(cur, payload: dict, C: list, metrics: dict):
     issues = 0
     cur.execute("""
-        SELECT task, last_ok_at, LEFT(COALESCE(last_error,''), 140) AS err
+        SELECT task, last_ok_at,
+               (NOW() - last_ok_at) AS age,
+               LEFT(COALESCE(last_error,''), 140) AS err
         FROM biz.scan_heartbeat
-        WHERE last_ok_at >= NOW() - INTERVAL '7 days'
-          AND (last_ok_at < NOW() - INTERVAL '2 hours' OR last_error IS NOT NULL)
-        ORDER BY last_ok_at NULLS FIRST LIMIT 10
-    """)
+        WHERE task = ANY(%s)
+          AND last_ok_at IS NOT NULL
+        ORDER BY last_ok_at NULLS FIRST
+    """, (list(HEARTBEAT_MAX_AGE_HOURS),))
     for x in cur.fetchall():
-        C.append(("心跳异常", f"{_esc(x['task'])} · 最后成功 {_ts(x['last_ok_at'])} · {_esc(x['err'])}"))
-        issues += 1
+        task = x["task"]
+        sla_h = HEARTBEAT_MAX_AGE_HOURS[task]
+        age_h = x["age"].total_seconds() / 3600.0 if x["age"] is not None else None
+        if x["err"] or age_h is None or age_h > sla_h:
+            why = x["err"] or (f"超 SLA {sla_h:g}h（实际 {age_h:.1f}h）"
+                               if age_h is not None else "无成功记录")
+            C.append(("心跳异常", f"{_esc(task)} · 最后成功 {_ts(x['last_ok_at'])} · {_esc(why)}"))
+            issues += 1
 
     cur.execute("""
         SELECT task_id, name, LEFT(COALESCE(error,''), 140) AS err
@@ -124,16 +143,23 @@ def _collect_tasks(cur, payload: dict, C: list, metrics: dict):
                                  f"覆盖{_pct(float(x.get('coverage') or 0)*100,False)} · 滞后{_esc(x.get('lag_days'))}天"))
             issues += 1
 
+    # M9_degraded 区分「常态 1 天滞后」与「真实超阈值降级」：
+    # 08:30 生成早报时上游日频常仍未更新，lag=1 且 threshold=1 属常态，不应天天当故障刷屏。
+    import re as _re
     degraded = payload.get("M9_degraded") or []
-    if degraded:
-        labels = []
-        for x in degraded[:8]:
-            if isinstance(x, dict):
-                labels.append(str(x.get("module") or x.get("section") or x.get("name") or x))
-            else:
-                labels.append(str(x))
-        C.append(("降级模块", f"{len(degraded)} 项：{_esc('、'.join(labels))}"))
+    chronic, real = [], []
+    for x in degraded:
+        s = str(x.get("module") or x.get("section") or x.get("name") or x) if isinstance(x, dict) else str(x)
+        m = _re.search(r"滞后(\d+)天,\s*阈值(\d+)天", s)
+        if m and int(m.group(1)) <= int(m.group(2)) and int(m.group(1)) <= 1:
+            chronic.append(s)
+        else:
+            real.append(s)
+    if real:
+        C.append(("降级模块", f"{len(real)} 项超阈值：{_esc('、'.join(real[:8]))}"))
         issues += 1
+    if chronic:
+        C.append(("降级·常态", f"{len(chronic)} 项上游 1 天常态滞后（未超阈值，非故障）"))
 
     for k, err in (payload.get("_errors") or {}).items():
         C.append((f"快照 {k}", f"模块报错：{_esc(str(err)[:140])}"))

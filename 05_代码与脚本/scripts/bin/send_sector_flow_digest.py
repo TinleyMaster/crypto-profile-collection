@@ -91,12 +91,12 @@ def _cls(v) -> str:
     """红涨绿跌（净流入为正视同涨）。"""
     f = _f(v)
     if f is None:
-        return "#94a3b8"
+        return "#64748b"
     if f > 0:
-        return "#f87171"
+        return "#dc2626"
     if f < 0:
-        return "#4ade80"
-    return "#cbd5e1"
+        return "#16a34a"
+    return "#334155"
 
 
 def _span(v, text: str | None = None, bold: bool = False) -> str:
@@ -177,19 +177,19 @@ def _chain_flow_pct(row: dict, win: str):
 
 def _a_row(tag: str, text: str) -> str:
     return (
-        '<tr><td style="white-space:nowrap;color:#94a3b8;font-size:11px;'
-        'padding:5px 8px;border-bottom:1px solid rgba(148,163,184,.1);vertical-align:top">'
-        f'{_esc(tag)}</td><td style="padding:5px 8px;border-bottom:1px solid rgba(148,163,184,.1);'
-        f'color:#cbd5e1;font-size:12px;line-height:1.6">{text}</td></tr>'
+        '<tr><td style="white-space:nowrap;color:#64748b;font-size:11px;'
+        'padding:5px 8px;border-bottom:1px solid #f1f5f9;vertical-align:top">'
+        f'{_esc(tag)}</td><td style="padding:5px 8px;border-bottom:1px solid #f1f5f9;'
+        f'color:#334155;font-size:12px;line-height:1.6">{text}</td></tr>'
     )
 
 
 def _b_item(title: str, fact: str, angle: str) -> str:
     return (
-        '<div style="padding:8px 0;border-bottom:1px solid rgba(148,163,184,.1)">'
-        f'<b style="color:#e2e8f0;font-size:12px">{_esc(title)}</b>'
-        f'<div style="color:#cbd5e1;font-size:12px;margin-top:4px;line-height:1.6">{fact}</div>'
-        f'<div style="color:#94a3b8;font-size:11px;margin-top:4px">💡 选题角度：{_esc(angle)}</div></div>'
+        '<div style="padding:8px 0;border-bottom:1px solid #f1f5f9">'
+        f'<b style="color:#1f2937;font-size:12px">{_esc(title)}</b>'
+        f'<div style="color:#334155;font-size:12px;margin-top:4px;line-height:1.6">{fact}</div>'
+        f'<div style="color:#64748b;font-size:11px;margin-top:4px">💡 选题角度：{_esc(angle)}</div></div>'
     )
 
 
@@ -511,26 +511,26 @@ def build_sections(data: dict) -> tuple[list[tuple[str, str]], list[tuple[str, s
 # ══════════════════════════════════════════════════════════════════
 
 def render_html(today: str, A, B, C, metrics: dict) -> str:
-    return f"""<!DOCTYPE html><html><body style="margin:0;padding:16px;background:#0f172a;color:#e2e8f0;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif">
+    return f"""<!DOCTYPE html><html><body style="margin:0;padding:16px;background:#ffffff;color:#1f2937;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif">
 <div style="max-width:920px;margin:0 auto">
-  <div style="padding:14px 18px;background:#1e293b;border:1px solid rgba(148,163,184,.18);border-radius:8px;margin-bottom:12px">
-    <div style="font-size:17px;font-weight:700;color:#f8fafc">板块资金净流入 · 每日汇总（{_esc(today)}）</div>
-    <div style="font-size:11px;color:#94a3b8;margin-top:4px">
+  <div style="padding:14px 18px;background:#ffffff;border:1px solid #e2e8f0;border-radius:8px;margin-bottom:12px">
+    <div style="font-size:17px;font-weight:700;color:#111827">板块资金净流入 · 每日汇总（{_esc(today)}）</div>
+    <div style="font-size:11px;color:#64748b;margin-top:4px">
       快照 {_esc(metrics.get('brief_date'))} · 叙事榜 {metrics.get('narrative')} · 链榜 {metrics.get('chain')} · 赛道 {metrics.get('sectors')} · 异常 {metrics.get('errors')}
     </div>
   </div>
-  <div style="padding:14px 18px;background:#1e293b;border:1px solid rgba(148,163,184,.18);border-radius:8px;margin-bottom:12px">
-    <div style="font-size:14px;font-weight:700;color:#fbbf24;border-bottom:1px solid rgba(245,158,11,.25);padding-bottom:8px;margin-bottom:10px">A 栏 · 交易系统输入（可量化 / 可证伪）</div>
+  <div style="padding:14px 18px;background:#ffffff;border:1px solid #e2e8f0;border-radius:8px;margin-bottom:12px">
+    <div style="font-size:14px;font-weight:700;color:#b45309;border-bottom:1px solid #fde68a;padding-bottom:8px;margin-bottom:10px">A 栏 · 交易系统输入（可量化 / 可证伪）</div>
     <table style="width:100%;border-collapse:collapse">
       {"".join(_a_row(t, v) for t, v in A)}
     </table>
   </div>
-  <div style="padding:14px 18px;background:#1e293b;border:1px solid rgba(148,163,184,.18);border-radius:8px;margin-bottom:12px">
-    <div style="font-size:14px;font-weight:700;color:#38bdf8;border-bottom:1px solid rgba(56,189,248,.25);padding-bottom:8px;margin-bottom:10px">B 栏 · KOL 选题素材（冲突 / 反差 / 叙事张力）</div>
+  <div style="padding:14px 18px;background:#ffffff;border:1px solid #e2e8f0;border-radius:8px;margin-bottom:12px">
+    <div style="font-size:14px;font-weight:700;color:#0284c7;border-bottom:1px solid #bae6fd;padding-bottom:8px;margin-bottom:10px">B 栏 · KOL 选题素材（冲突 / 反差 / 叙事张力）</div>
     {"".join(_b_item(t, f, a) for t, f, a in B)}
   </div>
-  <div style="padding:14px 18px;background:#1e293b;border:1px solid rgba(148,163,184,.18);border-radius:8px">
-    <div style="font-size:14px;font-weight:700;color:#94a3b8;border-bottom:1px solid rgba(148,163,184,.2);padding-bottom:8px;margin-bottom:10px">C 栏 · 数据质量与链路异常</div>
+  <div style="padding:14px 18px;background:#ffffff;border:1px solid #e2e8f0;border-radius:8px">
+    <div style="font-size:14px;font-weight:700;color:#64748b;border-bottom:1px solid #e2e8f0;padding-bottom:8px;margin-bottom:10px">C 栏 · 数据质量与链路异常</div>
     <table style="width:100%;border-collapse:collapse">
       {"".join(_a_row(t, v) for t, v in C)}
     </table>

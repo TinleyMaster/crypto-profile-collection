@@ -45,9 +45,9 @@ EXCERPT_LEN = 5000  # 仅防御极端长文，常规全文展示
 
 TIER_CN = {"A": "A · 高确信", "B": "B · 可动作", "C": "C · 观察"}
 SENT_CN = {
-    "bullish": ("🔴 利多", "#ef4444"),
-    "bearish": ("🟢 利空", "#22c55e"),
-    "neutral": ("⚖ 中性", "#94a3b8"),
+    "bullish": ("🔴 利多", "#dc2626"),
+    "bearish": ("🟢 利空", "#16a34a"),
+    "neutral": ("⚖ 中性", "#64748b"),
 }
 ORDER_CN = {
     "direct": "直接标的",
@@ -284,7 +284,7 @@ def _render_ab(r: dict) -> str:
     tier = _esc(r.get("tier") or "?")
     kind = _esc(r.get("kind") or "—")
     sent_raw = r.get("ai_sentiment")
-    sent_label, sent_color = SENT_CN.get(sent_raw, ("⚖ 未标注", "#94a3b8"))
+    sent_label, sent_color = SENT_CN.get(sent_raw, ("⚖ 未标注", "#64748b"))
     score = _esc(r.get("composite_score") if r.get("composite_score") is not None else "—")
     rr = _num(r.get("rr_ratio"))
     conf = _num(r.get("confidence"), 3)
@@ -305,8 +305,8 @@ def _render_ab(r: dict) -> str:
     trade = ""
     if any(x not in ("—", "") for x in (trig, entry, sl, tp)):
         trade = (
-            f'<div style="margin:6px 0;padding:7px 10px;background:rgba(56,189,248,.06);'
-            f'border-left:2px solid #38bdf8;border-radius:3px;font-size:12px">'
+            f'<div style="margin:6px 0;padding:7px 10px;background:#f0f9ff;'
+            f'border-left:2px solid #0284c7;border-radius:3px;font-size:12px">'
             f'<b>交易参数</b> · 触发 {trig} · 入场 ${entry} · 止损 ${sl} · 止盈 ${tp} · RR {rr}'
             f'{" · 失效条件 " + inv if inv else ""}</div>'
         )
@@ -317,18 +317,18 @@ def _render_ab(r: dict) -> str:
             parts.append(f'<a href="http://www.cckline.online/catalyst/trace?catalyst_id={_esc(cid)}">7 步决策链路 ↗</a>')
         if safe_url:
             parts.append(f'<a href="{safe_url}">原文 ↗</a>')
-        links = f'<div style="margin-top:6px;font-size:11px;color:#60a5fa">{" · ".join(parts)}</div>'
+        links = f'<div style="margin-top:6px;font-size:11px;color:#1d4ed8">{" · ".join(parts)}</div>'
 
-    return f"""<div style="padding:10px 0;border-bottom:1px solid rgba(148,163,184,.12)">
-      <div style="font-size:13px;font-weight:600;color:#e2e8f0">
-        <span style="display:inline-block;padding:1px 6px;border-radius:3px;background:rgba(245,158,11,.18);color:#fbbf24;margin-right:6px">{tier}</span>
+    return f"""<div style="padding:10px 0;border-bottom:1px solid #e2e8f0">
+      <div style="font-size:13px;font-weight:600;color:#1f2937">
+        <span style="display:inline-block;padding:1px 6px;border-radius:3px;background:#fef3c7;color:#b45309;margin-right:6px">{tier}</span>
         {sym} <span style="color:{sent_color};font-size:12px">{_esc(sent_label)}</span>
-        <span style="font-weight:400;color:#94a3b8;font-size:11px;margin-left:6px">{kind} · 质量分 {score} · 置信 {conf} · RR {rr}{' · ' + _esc(res) if res else ''} · {_fmt_time(r.get('created_at'))}</span>
+        <span style="font-weight:400;color:#64748b;font-size:11px;margin-left:6px">{kind} · 质量分 {score} · 置信 {conf} · RR {rr}{' · ' + _esc(res) if res else ''} · {_fmt_time(r.get('created_at'))}</span>
       </div>
-      <div style="margin-top:5px;color:#cbd5e1;font-size:12px">{title}</div>
-      {f'<div style="margin-top:4px;color:#94a3b8;font-size:11px">AI 摘要：{summary}</div>' if summary else ''}
+      <div style="margin-top:5px;color:#334155;font-size:12px">{title}</div>
+      {f'<div style="margin-top:4px;color:#64748b;font-size:11px">AI 摘要：{summary}</div>' if summary else ''}
       {trade}
-      {f'<div style="margin-top:6px;color:#94a3b8;font-size:12px;line-height:1.6"><b style="color:#cbd5e1">决策依据：</b>{reason}</div>' if reason else ''}
+      {f'<div style="margin-top:6px;color:#64748b;font-size:12px;line-height:1.6"><b style="color:#334155">决策依据：</b>{reason}</div>' if reason else ''}
       {links}
     </div>"""
 
@@ -378,13 +378,13 @@ def render_html(today: str, data: dict) -> tuple[str, dict]:
     if c_clean:
         rows = []
         for r in c_clean:
-            sent_label, sent_color = SENT_CN.get(r.get("ai_sentiment"), ("⚖ 未标注", "#94a3b8"))
+            sent_label, sent_color = SENT_CN.get(r.get("ai_sentiment"), ("⚖ 未标注", "#64748b"))
             rows.append(
-                f'<tr><td style="padding:5px 8px;border-bottom:1px solid rgba(148,163,184,.1);white-space:nowrap">'
+                f'<tr><td style="padding:5px 8px;border-bottom:1px solid #f1f5f9;white-space:nowrap">'
                 f'<b>{_esc(r.get("canonical_symbol"))}</b></td>'
-                f'<td style="padding:5px 8px;border-bottom:1px solid rgba(148,163,184,.1);color:{sent_color};white-space:nowrap">{_esc(sent_label)}</td>'
-                f'<td style="padding:5px 8px;border-bottom:1px solid rgba(148,163,184,.1);white-space:nowrap">分 {_esc(r.get("composite_score"))} · 强度 {_esc(r.get("base_strength"))} · RR {_num(r.get("rr_ratio"))}</td>'
-                f'<td style="padding:5px 8px;border-bottom:1px solid rgba(148,163,184,.1)">{_esc(_title_of(r))}</td></tr>'
+                f'<td style="padding:5px 8px;border-bottom:1px solid #f1f5f9;color:{sent_color};white-space:nowrap">{_esc(sent_label)}</td>'
+                f'<td style="padding:5px 8px;border-bottom:1px solid #f1f5f9;white-space:nowrap">分 {_esc(r.get("composite_score"))} · 强度 {_esc(r.get("base_strength"))} · RR {_num(r.get("rr_ratio"))}</td>'
+                f'<td style="padding:5px 8px;border-bottom:1px solid #f1f5f9">{_esc(_title_of(r))}</td></tr>'
             )
         A.append((
             f"C 级高分观察（{len(c_clean)} 条，已滤广播/泛稿）",
@@ -395,13 +395,13 @@ def render_html(today: str, data: dict) -> tuple[str, dict]:
     if outcomes:
         rows = []
         for o in outcomes:
-            color = "#ef4444" if float(o["excess_24h"] or 0) > 0 else "#22c55e"
+            color = "#dc2626" if float(o["excess_24h"] or 0) > 0 else "#16a34a"
             rows.append(
-                f'<tr><td style="padding:5px 8px;border-bottom:1px solid rgba(148,163,184,.1);white-space:nowrap">'
+                f'<tr><td style="padding:5px 8px;border-bottom:1px solid #f1f5f9;white-space:nowrap">'
                 f'<b>{_esc(o.get("canonical_symbol"))}</b> · {_esc(o.get("tier") or "?")}</td>'
-                f'<td style="padding:5px 8px;border-bottom:1px solid rgba(148,163,184,.1);color:{color};white-space:nowrap">'
+                f'<td style="padding:5px 8px;border-bottom:1px solid #f1f5f9;color:{color};white-space:nowrap">'
                 f'24h {_pct_raw(o.get("ret_24h"))} / 超额 {_pct_raw(o.get("excess_24h"))}</td>'
-                f'<td style="padding:5px 8px;border-bottom:1px solid rgba(148,163,184,.1);color:#94a3b8">{_esc(_title_of(o))}</td></tr>'
+                f'<td style="padding:5px 8px;border-bottom:1px solid #f1f5f9;color:#64748b">{_esc(_title_of(o))}</td></tr>'
             )
         A.append((
             f"今日催化兑现 Top{len(outcomes)}",
@@ -427,7 +427,7 @@ def render_html(today: str, data: dict) -> tuple[str, dict]:
     # ── B 栏：KOL 选题素材 ──
     B = []
     for r in ab[:5]:
-        sent_label, _ = SENT_CN.get(r.get("ai_sentiment"), ("", "#94a3b8"))
+        sent_label, _ = SENT_CN.get(r.get("ai_sentiment"), ("", "#64748b"))
         B.append((
             f"事件叙事：{r.get('canonical_symbol')} {sent_label} · {r.get('tier')} 级",
             _clean(r.get("ai_summary") or r.get("ai_reason") or _title_of(r))[:600],
@@ -489,30 +489,30 @@ def render_html(today: str, data: dict) -> tuple[str, dict]:
     def _b_html(item):
         title, fact, angle = item
         return (
-            f'<div style="padding:8px 0;border-bottom:1px solid rgba(148,163,184,.1)">'
-            f'<b style="color:#e2e8f0;font-size:12px">{_esc(title)}</b>'
-            f'<div style="color:#cbd5e1;font-size:12px;margin-top:4px;line-height:1.6">{fact}</div>'
-            f'<div style="color:#94a3b8;font-size:11px;margin-top:4px">💡 选题角度：{_esc(angle)}</div></div>'
+            f'<div style="padding:8px 0;border-bottom:1px solid #f1f5f9">'
+            f'<b style="color:#1f2937;font-size:12px">{_esc(title)}</b>'
+            f'<div style="color:#334155;font-size:12px;margin-top:4px;line-height:1.6">{fact}</div>'
+            f'<div style="color:#64748b;font-size:11px;margin-top:4px">💡 选题角度：{_esc(angle)}</div></div>'
         )
 
-    body = f"""<!doctype html><html><body style="margin:0;padding:16px;background:#0f172a;color:#e2e8f0;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif">
+    body = f"""<!doctype html><html><body style="margin:0;padding:16px;background:#ffffff;color:#1f2937;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif">
 <div style="max-width:960px;margin:0 auto">
-  <div style="padding:14px 18px;background:linear-gradient(135deg,#1e293b,#0f172a);border:1px solid rgba(148,163,184,.2);border-radius:8px;margin-bottom:14px">
+  <div style="padding:14px 18px;background:linear-gradient(135deg,#ffffff,#ffffff);border:1px solid #e2e8f0;border-radius:8px;margin-bottom:14px">
     <div style="font-size:18px;font-weight:700">⚡ 催化剂板块 · 每日信号汇总</div>
-    <div style="font-size:12px;color:#94a3b8;margin-top:6px">{_esc(summary)}</div>
+    <div style="font-size:12px;color:#64748b;margin-top:6px">{_esc(summary)}</div>
   </div>
-  <div style="padding:14px 18px;background:#1e293b;border:1px solid rgba(148,163,184,.18);border-radius:8px;margin-bottom:12px">
-    <div style="font-size:14px;font-weight:700;color:#fbbf24;border-bottom:1px solid rgba(245,158,11,.25);padding-bottom:8px;margin-bottom:10px">A 栏 · 交易系统输入（可量化 / 可证伪）</div>
-    {"".join(f'<div style="margin-bottom:14px"><div style="font-size:12px;font-weight:600;color:#38bdf8;margin-bottom:6px">{_esc(t)}</div><div style="font-size:12px;line-height:1.6">{v}</div></div>' for t, v in A)}
+  <div style="padding:14px 18px;background:#ffffff;border:1px solid #e2e8f0;border-radius:8px;margin-bottom:12px">
+    <div style="font-size:14px;font-weight:700;color:#b45309;border-bottom:1px solid #fde68a;padding-bottom:8px;margin-bottom:10px">A 栏 · 交易系统输入（可量化 / 可证伪）</div>
+    {"".join(f'<div style="margin-bottom:14px"><div style="font-size:12px;font-weight:600;color:#0284c7;margin-bottom:6px">{_esc(t)}</div><div style="font-size:12px;line-height:1.6">{v}</div></div>' for t, v in A)}
   </div>
-  <div style="padding:14px 18px;background:#1e293b;border:1px solid rgba(148,163,184,.18);border-radius:8px;margin-bottom:12px">
-    <div style="font-size:14px;font-weight:700;color:#38bdf8;border-bottom:1px solid rgba(56,189,248,.25);padding-bottom:8px;margin-bottom:10px">B 栏 · KOL 选题素材（冲突 / 反差 / 叙事张力）</div>
+  <div style="padding:14px 18px;background:#ffffff;border:1px solid #e2e8f0;border-radius:8px;margin-bottom:12px">
+    <div style="font-size:14px;font-weight:700;color:#0284c7;border-bottom:1px solid #bae6fd;padding-bottom:8px;margin-bottom:10px">B 栏 · KOL 选题素材（冲突 / 反差 / 叙事张力）</div>
     {"".join(_b_html(x) for x in B)}
   </div>
-  <div style="padding:14px 18px;background:#1e293b;border:1px solid rgba(148,163,184,.18);border-radius:8px">
-    <div style="font-size:14px;font-weight:700;color:#94a3b8;border-bottom:1px solid rgba(148,163,184,.2);padding-bottom:8px;margin-bottom:10px">C 栏 · 数据质量与链路异常</div>
+  <div style="padding:14px 18px;background:#ffffff;border:1px solid #e2e8f0;border-radius:8px">
+    <div style="font-size:14px;font-weight:700;color:#64748b;border-bottom:1px solid #e2e8f0;padding-bottom:8px;margin-bottom:10px">C 栏 · 数据质量与链路异常</div>
     <table style="width:100%;border-collapse:collapse;font-size:12px">
-      {"".join(f'<tr><td style="padding:5px 8px;border-bottom:1px solid rgba(148,163,184,.1);color:#94a3b8;white-space:nowrap;vertical-align:top">{_esc(t)}</td><td style="padding:5px 8px;border-bottom:1px solid rgba(148,163,184,.1);color:#cbd5e1">{v}</td></tr>' for t, v in C)}
+      {"".join(f'<tr><td style="padding:5px 8px;border-bottom:1px solid #f1f5f9;color:#64748b;white-space:nowrap;vertical-align:top">{_esc(t)}</td><td style="padding:5px 8px;border-bottom:1px solid #f1f5f9;color:#334155">{v}</td></tr>' for t, v in C)}
     </table>
   </div>
   <div style="margin-top:10px;color:#64748b;font-size:11px;text-align:center">

@@ -46,9 +46,9 @@ POST_TYPE_LABEL = {
     "after_action": "📊 事后复盘",
 }
 DIRECTION_LABEL = {
-    "long": ("🔴 多", "#ef4444"),
-    "short": ("🟢 空", "#22c55e"),
-    "neutral": ("⚖ 中性", "#94a3b8"),
+    "long": ("🔴 多", "#dc2626"),
+    "short": ("🟢 空", "#16a34a"),
+    "neutral": ("⚖ 中性", "#64748b"),
 }
 
 
@@ -168,7 +168,7 @@ def _filter_signals(signals: list[dict]) -> tuple[list[dict], dict]:
 
 def _opinion_html(r: dict) -> str:
     ptype = POST_TYPE_LABEL.get(r.get("post_type"), _esc(r.get("post_type") or "观点"))
-    dlabel, dcolor = DIRECTION_LABEL.get(r.get("direction"), ("—", "#94a3b8"))
+    dlabel, dcolor = DIRECTION_LABEL.get(r.get("direction"), ("—", "#64748b"))
     sym = _esc(r.get("symbol") or "").strip() or "—"
     conf = _fmt_conf(r.get("confidence"))
     extra = []
@@ -178,27 +178,27 @@ def _opinion_html(r: dict) -> str:
         extra.append(_esc(r["signal_category"]))
     extra_s = " · ".join(extra)
     url = _esc(r.get("post_url") or "")
-    link = f'<a href="{url}" style="color:#38bdf8;text-decoration:none">原帖 ↗</a>' if url else ""
-    return f"""<div style="padding:9px 0;border-bottom:1px solid #334155">
+    link = f'<a href="{url}" style="color:#0284c7;text-decoration:none">原帖 ↗</a>' if url else ""
+    return f"""<div style="padding:9px 0;border-bottom:1px solid #e2e8f0">
       <div style="font-size:12px;margin-bottom:4px">
-        <span style="color:#cbd5e1">{_fmt_time(r.get('posted_at'))}</span>
-        <span style="margin:0 6px;color:#475569">|</span>
-        <span style="color:#e2e8f0;font-weight:600">{sym}</span>
-        <span style="margin:0 6px;color:#475569">|</span>
+        <span style="color:#334155">{_fmt_time(r.get('posted_at'))}</span>
+        <span style="margin:0 6px;color:#64748b">|</span>
+        <span style="color:#1f2937;font-weight:600">{sym}</span>
+        <span style="margin:0 6px;color:#64748b">|</span>
         <span style="color:{dcolor};font-weight:600">{dlabel}</span>
-        <span style="margin:0 6px;color:#475569">|</span>
-        <span style="color:#94a3b8">{ptype}</span>
-        <span style="margin:0 6px;color:#475569">|</span>
+        <span style="margin:0 6px;color:#64748b">|</span>
+        <span style="color:#64748b">{ptype}</span>
+        <span style="margin:0 6px;color:#64748b">|</span>
         <span style="color:#64748b">置信 {_esc(conf)}</span>
-        {f'<span style="margin:0 6px;color:#475569">|</span><span style="color:#64748b">{extra_s}</span>' if extra_s else ''}
+        {f'<span style="margin:0 6px;color:#64748b">|</span><span style="color:#64748b">{extra_s}</span>' if extra_s else ''}
         {f'<span style="float:right">{link}</span>' if link else ''}
       </div>
-      <div style="color:#cbd5e1;white-space:pre-wrap">{_esc(_excerpt(r['_text']))}</div>
+      <div style="color:#334155;white-space:pre-wrap">{_esc(_excerpt(r['_text']))}</div>
     </div>"""
 
 
-def _row(tag: str, val: str, color: str = "#cbd5e1") -> str:
-    return (f"<tr><td style='padding:4px 10px 4px 0;color:#94a3b8;font-size:11px;white-space:nowrap;"
+def _row(tag: str, val: str, color: str = "#334155") -> str:
+    return (f"<tr><td style='padding:4px 10px 4px 0;color:#64748b;font-size:11px;white-space:nowrap;"
             f"vertical-align:top'>{_esc(tag)}</td>"
             f"<td style='padding:4px 0;color:{color}'>{val}</td></tr>")
 
@@ -219,13 +219,13 @@ def render_html(today: str, kept: list[dict], filter_stats: dict, data: dict) ->
         total_shown += len(rows)
         sections.append(
             f"<div style='margin-bottom:14px'>"
-            f"<div style='color:#38bdf8;font-size:13px;font-weight:600;margin-bottom:4px'>"
+            f"<div style='color:#0284c7;font-size:13px;font-weight:600;margin-bottom:4px'>"
             f"👤 {_esc(name)} · {len(by_kol[name])} 条</div>"
             + "".join(_opinion_html(r) for r in rows)
             + "</div>"
         )
     a_html = "".join(sections) if sections else \
-        "<div style='color:#94a3b8'>今日无有效 KOL 观点（noise / 短句 / 重复已过滤）</div>"
+        "<div style='color:#64748b'>今日无有效 KOL 观点（noise / 短句 / 重复已过滤）</div>"
     omit = max(0, len(kept) - total_shown)
 
     # B 栏：标的共识 + 方向分布 + 分歧 + 高置信
@@ -244,7 +244,7 @@ def render_html(today: str, kept: list[dict], filter_stats: dict, data: dict) ->
     for r in kept:
         dirs[r.get("direction") or "未标"] += 1
     dir_txt = " · ".join(
-        f"{DIRECTION_LABEL.get(k, (k, '#94a3b8'))[0]} {v}"
+        f"{DIRECTION_LABEL.get(k, (k, '#64748b'))[0]} {v}"
         for k, v in sorted(dirs.items(), key=lambda x: -x[1])
     )
     disagree = [
@@ -267,7 +267,7 @@ def render_html(today: str, kept: list[dict], filter_stats: dict, data: dict) ->
             f"({_fmt_conf(r['confidence'])})"
             for r in high_conf
         )
-        b_rows.append(_row("高置信 ≥0.9", hc, "#fbbf24"))
+        b_rows.append(_row("高置信 ≥0.9", hc, "#b45309"))
 
     # C 栏：采集与分类链路
     kol_posts = [x for x in data["post_stats"] if x["kol_type"] == "kol"]
@@ -283,32 +283,32 @@ def render_html(today: str, kept: list[dict], filter_stats: dict, data: dict) ->
         _row("媒体号（不入观点）", f"{len(media_posts)} 个号 · {media_post_n} 条帖子"),
     ]
     if kol_post_n > kol_cls_n:
-        c_rows.append(_row("⚠️ 分类积压", f"{kol_post_n - kol_cls_n} 条 KOL 帖子尚未 AI 分类", "#fbbf24"))
+        c_rows.append(_row("⚠️ 分类积压", f"{kol_post_n - kol_cls_n} 条 KOL 帖子尚未 AI 分类", "#b45309"))
 
     brief = (
         f"有效观点 {filter_stats['valid']} 条 · 活跃博主 {len(by_kol)}/{data['active_kols']} · "
         f"提及标的 {len(by_sym)} 个 · 高置信 {len(high_conf)} 条 · KOL 发帖 {kol_post_n} 条"
     )
     return f"""<!DOCTYPE html><html><head><meta charset="utf-8"></head>
-<body style="background:#0f172a;color:#e2e8f0;font-family:-apple-system,'Segoe UI',sans-serif;
+<body style="background:#ffffff;color:#1f2937;font-family:-apple-system,'Segoe UI',sans-serif;
              font-size:13px;line-height:1.55;margin:0;padding:20px">
 <div style="max-width:940px;margin:0 auto">
-  <h2 style="margin:0 0 4px;color:#f8fafc">🎙️ KOL 观点汇总 · {_esc(today)}</h2>
-  <div style="color:#94a3b8;font-size:12px;margin-bottom:16px">{brief}</div>
+  <h2 style="margin:0 0 4px;color:#111827">🎙️ KOL 观点汇总 · {_esc(today)}</h2>
+  <div style="color:#64748b;font-size:12px;margin-bottom:16px">{brief}</div>
 
-  <div style="background:#1e293b;border:1px solid #334155;border-radius:8px;padding:14px 18px;margin-bottom:14px">
-    <h3 style="margin:0 0 8px;color:#38bdf8;font-size:14px">A 栏 · 今日观点（按博主）</h3>
+  <div style="background:#ffffff;border:1px solid #e2e8f0;border-radius:8px;padding:14px 18px;margin-bottom:14px">
+    <h3 style="margin:0 0 8px;color:#0284c7;font-size:14px">A 栏 · 今日观点（按博主）</h3>
     {a_html}
-    {f'<div style="color:#94a3b8;font-size:11px;margin-top:6px">观点全文展示；每博主最多 {MAX_PER_KOL} 条，共省略 {omit} 条</div>' if omit else '<div style="color:#64748b;font-size:11px;margin-top:6px">观点全文展示，未截断</div>'}
+    {f'<div style="color:#64748b;font-size:11px;margin-top:6px">观点全文展示；每博主最多 {MAX_PER_KOL} 条，共省略 {omit} 条</div>' if omit else '<div style="color:#64748b;font-size:11px;margin-top:6px">观点全文展示，未截断</div>'}
   </div>
 
-  <div style="background:#1e293b;border:1px solid #334155;border-radius:8px;padding:14px 18px;margin-bottom:14px">
-    <h3 style="margin:0 0 8px;color:#fbbf24;font-size:14px">B 栏 · 共识 / 分歧 / 高置信</h3>
+  <div style="background:#ffffff;border:1px solid #e2e8f0;border-radius:8px;padding:14px 18px;margin-bottom:14px">
+    <h3 style="margin:0 0 8px;color:#b45309;font-size:14px">B 栏 · 共识 / 分歧 / 高置信</h3>
     <table style="width:100%;border-collapse:collapse">{''.join(b_rows)}</table>
   </div>
 
-  <div style="background:#1e293b;border:1px solid #334155;border-radius:8px;padding:14px 18px">
-    <h3 style="margin:0 0 8px;color:#f87171;font-size:14px">C 栏 · 采集与分类链路</h3>
+  <div style="background:#ffffff;border:1px solid #e2e8f0;border-radius:8px;padding:14px 18px">
+    <h3 style="margin:0 0 8px;color:#dc2626;font-size:14px">C 栏 · 采集与分类链路</h3>
     <table style="width:100%;border-collapse:collapse">{''.join(c_rows)}</table>
   </div>
   <div style="color:#64748b;font-size:11px;margin-top:12px">

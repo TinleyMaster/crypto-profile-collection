@@ -582,7 +582,7 @@ def render_html(today: date, snap: dict, base7: dict, layers: dict, assess: dict
     bj_date = (today + timedelta(days=1)).isoformat()  # UTC 日期 +8h 对应的北京时间日期
     s = []
     s.append('<div style="font-family:-apple-system,BlinkMacSystemFont,Segoe UI,sans-serif;max-width:860px;margin:auto;padding:16px;background:#f9fafb;color:#111827">')
-    s.append('<div style="background:#1e293b;color:#fff;padding:18px 22px;border-radius:10px 10px 0 0">'
+    s.append('<div style="background:#f8fafc;color:#111827;border-bottom:1px solid #e2e8f0;padding:18px 22px;border-radius:10px 10px 0 0">'
              '<div style="font-size:19px;font-weight:700">%s</div>'
              '<div style="font-size:12px;opacity:.9;margin-top:6px">统计日期：%s (UTC) / %s (北京时间 UTC+8)</div>'
              '<div style="font-size:12px;opacity:.95;margin-top:5px">'

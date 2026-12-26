@@ -97,11 +97,11 @@ def _ts(v) -> str:
 
 
 def _a_row(tag: str, text: str) -> str:
-    return f"<tr><td style='white-space:nowrap;color:#94a3b8;font-size:11px'>{_esc(tag)}</td><td>{text}</td></tr>"
+    return f"<tr><td style='white-space:nowrap;color:#64748b;font-size:11px'>{_esc(tag)}</td><td>{text}</td></tr>"
 
 
 def _c_row(tag: str, text: str) -> str:
-    return f"<tr><td style='white-space:nowrap;color:#fbbf24;font-size:11px'>{_esc(tag)}</td><td>{text}</td></tr>"
+    return f"<tr><td style='white-space:nowrap;color:#b45309;font-size:11px'>{_esc(tag)}</td><td>{text}</td></tr>"
 
 
 # ══════════════════════════════════════════════════════════════════
@@ -297,9 +297,9 @@ def render_html(today: str, A: list, C: list, metrics: dict) -> str:
     a_show = A[:MAX_A]
     c_show = C[:MAX_C]
     a_html = "".join(_a_row(t, v) for t, v in a_show) if a_show else \
-        "<tr><td colspan='2' style='color:#94a3b8'>昨日无可用兑现</td></tr>"
+        "<tr><td colspan='2' style='color:#64748b'>昨日无可用兑现</td></tr>"
     c_html = "".join(_c_row(t, v) for t, v in c_show) if c_show else \
-        "<tr><td colspan='2' style='color:#4ade80'>✅ 全链路正常，无异常</td></tr>"
+        "<tr><td colspan='2' style='color:#16a34a'>✅ 全链路正常，无异常</td></tr>"
 
     total_issues = int(metrics.get("task_issues", 0)) + int(metrics.get("health_issues", 0))
     t1_hit = metrics.get("t1_hit")
@@ -312,21 +312,21 @@ def render_html(today: str, A: list, C: list, metrics: dict) -> str:
     omit = f"C 栏省略 {len(C) - MAX_C} 行" if len(C) > MAX_C else ""
 
     return f"""<!DOCTYPE html><html><head><meta charset="utf-8"></head>
-<body style="background:#0f172a;color:#e2e8f0;font-family:-apple-system,'Segoe UI',sans-serif;
+<body style="background:#ffffff;color:#1f2937;font-family:-apple-system,'Segoe UI',sans-serif;
              font-size:13px;line-height:1.55;margin:0;padding:20px">
 <div style="max-width:940px;margin:0 auto">
-  <h2 style="margin:0 0 4px;color:#f8fafc">🩺 系统体检告警 · {_esc(today)}</h2>
-  <div style="color:#94a3b8;font-size:12px;margin-bottom:16px">{brief}</div>
+  <h2 style="margin:0 0 4px;color:#111827">🩺 系统体检告警 · {_esc(today)}</h2>
+  <div style="color:#64748b;font-size:12px;margin-bottom:16px">{brief}</div>
 
-  <div style="background:#1e293b;border:1px solid #334155;border-radius:8px;padding:14px 18px;margin-bottom:14px">
-    <h3 style="margin:0 0 8px;color:#38bdf8;font-size:14px">A 栏 · 昨日信号兑现（1 行）</h3>
+  <div style="background:#ffffff;border:1px solid #e2e8f0;border-radius:8px;padding:14px 18px;margin-bottom:14px">
+    <h3 style="margin:0 0 8px;color:#0284c7;font-size:14px">A 栏 · 昨日信号兑现（1 行）</h3>
     <table style="width:100%;border-collapse:collapse">{a_html}</table>
   </div>
 
-  <div style="background:#1e293b;border:1px solid #334155;border-radius:8px;padding:14px 18px">
-    <h3 style="margin:0 0 8px;color:#f87171;font-size:14px">C 栏 · 链路与数据质量异常</h3>
+  <div style="background:#ffffff;border:1px solid #e2e8f0;border-radius:8px;padding:14px 18px">
+    <h3 style="margin:0 0 8px;color:#dc2626;font-size:14px">C 栏 · 链路与数据质量异常</h3>
     <table style="width:100%;border-collapse:collapse">{c_html}</table>
-    {f'<div style="color:#94a3b8;font-size:11px;margin-top:6px">{_esc(omit)}</div>' if omit else ''}
+    {f'<div style="color:#64748b;font-size:11px;margin-top:6px">{_esc(omit)}</div>' if omit else ''}
   </div>
   <div style="color:#64748b;font-size:11px;margin-top:12px">
     纯代码只读体检（未调用 LLM / 未触发重算）· 板块数据与选题请查各独立汇总邮件

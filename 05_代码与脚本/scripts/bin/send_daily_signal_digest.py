@@ -62,6 +62,9 @@ DIGEST_TYPES = (
     "market_change_digest",
     "daily_signal_digest",
     "sector_flow_digest",
+    "unlock_digest",
+    "backtest_digest",
+    "onchain_alert_digest",
     "kol_digest",
     "catalyst_digest",
 )

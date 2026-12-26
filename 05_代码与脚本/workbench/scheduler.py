@@ -330,6 +330,15 @@ SCHEDULE: list[tuple[str, str, str, list[str], str, str]] = [
     # 板块资金净流入每日汇总：覆盖首页 #sector-flow-full-section（纯代码只读快照与底表）
     ("sector_flow_digest", "20 9 * * *", "send_sector_flow_digest.py", [],
      "板块资金净流入汇总邮件（09:20，三窗榜单/成分币贡献/稳定币分位/数据质量）", "core"),
+    # 解锁追踪每日汇总：覆盖首页 #unlock（未来 7 日大额解锁 / 抛压榜 / 历史解锁反应分档）
+    ("unlock_digest", "25 9 * * *", "send_unlock_digest.py", [],
+     "解锁追踪汇总邮件（09:25，大额解锁/抛压榜/历史反应分档/数据质量）", "core"),
+    # 交易假设证伪每日汇总：覆盖首页 #backtest（30d 精确匹配回测 / 评分分层 / 固定持有期 / 事件兑现）
+    ("backtest_digest", "30 9 * * *", "send_backtest_digest.py", [],
+     "交易假设证伪汇总邮件（09:30，评分分层/持有期衰减/事件兑现/极值复盘）", "core"),
+    # 链上异动每日汇总：覆盖 /onchain-alert（24h 交易所净流/大额单笔/未标注占比）
+    ("onchain_alert_digest", "35 9 * * *", "send_onchain_alert_digest.py", [],
+     "链上异动汇总邮件（09:35，交易所净流/大额单笔/流水总览/数据质量）", "core"),
     # KOL 观点每日汇总：覆盖 /kol 板块当日全部观点，21:30 发信保证全天观点落库完整
     ("kol_digest", "30 21 * * *", "send_kol_digest.py", [],
      "KOL 观点汇总邮件（21:30，按博主汇总当日观点/共识分歧/链路）", "core"),

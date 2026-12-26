@@ -61,6 +61,9 @@ KEY_JOBS = [
     ("market_change_digest", "盘面变化与触发汇总邮件（09:05）", 30),
     ("daily_signal_digest", "系统体检告警邮件（09:10）", 30),
     ("sector_flow_digest", "板块资金净流入汇总邮件（09:20）", 30),
+    ("unlock_digest", "解锁追踪汇总邮件（09:25）", 30),
+    ("backtest_digest", "交易假设证伪汇总邮件（09:30）", 30),
+    ("onchain_alert_digest", "链上异动汇总邮件（09:35）", 30),
     ("kol_digest", "KOL 观点汇总邮件（21:30）", 30),
     ("catalyst_digest", "催化剂汇总邮件（21:45）", 30),
 ]

@@ -369,11 +369,10 @@ def _render_ai_block(card: dict) -> str:
 
 
 def _render_calibration_line(card: dict) -> str:
-    """该类型历史回测统计（审计 2026-10-03 #2）：把 signal_type 级的历史命中率 /
-    平均收益 / 相对 BTC 超额显式挂到卡片上，让「conv 77」有历史统计背书可查。
-
-    数据来自卡片自带的 `calibration_status`（macro_market 生产时透传）。无样本 /
-    未校准的类型只说明「无背书」，不臆造 0。
+    """该类型历史回测统计（审计 2026-10-03 #2；2026-12-26 定位修订）：
+    把 signal_type 级的历史命中率 / 平均收益 / 相对 BTC 超额显式挂到卡片上，
+    作为**降权与证伪依据**而非「入场背书」。数据来自卡片自带的 `calibration_status`
+    （macro_market 生产时透传）。无样本 / 未校准的类型只说明「无背书」，不臆造 0。
     """
     cs = card.get("calibration_status") or {}
     if not cs or "sample_count" not in cs:
@@ -392,7 +391,7 @@ def _render_calibration_line(card: dict) -> str:
     if n == 0 or (hr is None and ap is None and aa is None):
         parts.append("无回测背书")
     return (f'<div style="font-size:11px;color:#475569;margin-top:2px">'
-            f'📊 该类型历史：{" · ".join(parts)}</div>')
+            f'📊 该类型历史回测（降权参考，非入场背书）：{" · ".join(parts)}</div>')
 
 
 def _render_risk_panel(card: dict) -> str:
@@ -630,7 +629,7 @@ def render_card(card: dict, kind: str) -> str:
     km = f'<span style="font-size:12px;color:#0f172a">{_e(card.get("key_metric"))}</span>' if card.get("key_metric") else ""
     logic = f'<div style="font-size:12px;color:#334155;margin-top:4px">{_e(card.get("trigger_logic"))}</div>' if card.get("trigger_logic") else ""
     action = f'<div style="font-size:11px;color:#166534;margin-top:4px">🎯 {_e(card.get("action_hint"))}</div>' if card.get("action_hint") else ""
-    invalid = f'<div style="font-size:11px;color:#991b1b;margin-top:2px">⚠️ 失效条件：{_e(card.get("invalidation"))}</div>' if card.get("invalidation") else ""
+    invalid = f'<div style="font-size:11px;color:#991b1b;margin-top:2px">⚠️ 证伪参考（非止损指令）：{_e(card.get("invalidation"))}</div>' if card.get("invalidation") else ""
     val_note = f'<div style="font-size:11px;color:#92400e;margin-top:2px">🔊 {_e(card.get("valuation_filter_note"))}</div>' if card.get("valuation_filter_note") else ""
     # M2-A1（2026-09-28）：档位被降档时给出原因，避免读者看到「78 分却是 MED」无从理解。
     demote = (f'<div style="font-size:11px;color:#b45309;margin-top:2px">⬇️ 降档说明：'
@@ -722,7 +721,10 @@ def render_html(items: list[tuple[dict, str]], snap_date: str, total_highlights:
         '🎚 档位口径：HIGH/MED/LOW 由系统强度 <b>conviction_score</b> 结合档位纪律'
         '（多源共振 ≥2、回测背书、时间衰减）判定；每条「常规 MED」卡片会标注当前分与 HIGH 门槛差。'
         '<br>🤖 AI 综合分为复核展示：AI 不背书时档位不高于 MED，但 <b>AI 综合低 ≠ 系统分低</b>'
-        '——档位不看 AI 综合。无回测背书的类型（missing_calibration）一律封顶 MED 并带降档说明。</div>'
+        '——档位不看 AI 综合。无回测背书的类型（missing_calibration）一律封顶 MED 并带降档说明。'
+        '<br>📌 定位：高亮信号仅为观察素材，不构成入场/止损建议；2026-12-26 全量回测'
+        '（831 卡 / 105 天）T+7 绝对 -2.39%、相对全市场中位超额 +0.98%（t=0.96，不显著），'
+        'AI 背书子集 T+7 -6.06%，请勿据此直接下单。</div>'
     )
     if not items:
         body = '<p style="color:#999">本轮无新增/升级高亮信号。</p>'

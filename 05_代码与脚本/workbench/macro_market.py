@@ -6405,24 +6405,25 @@ def score_opportunities(overview: dict) -> dict:
             )
             strength = breakdown["raw_strength"]
             cat_events = _fetch_catalyst_events(aid, cat_window, limit=3)
-            trigger = (f"决策信号 {cscore:.0f} 分，入场价 {entry_txt}"
-                       if entry_txt
-                       else f"决策信号 {cscore:.0f} 分（事件驱动）")
+            # 2026-12-26 实证：高亮信号整体无显著正向预测力（T+7 绝对 -2.39%、
+            # 超额 +0.98% t=0.96），catalyst 类 T+7 -3.79%；入场价/止损价制造
+            # 虚假可执行感，故降级为观察素材，仅保留决策分与证伪依据语义。
+            trigger = f"催化剂决策 {cscore:.0f} 分（观察素材，非入场建议）"
             # M3（2026-09-24 审计）：催化剂是主力信号类型却缺事件强度 → A1 覆盖不全。
             # 用催化剂分作连续主轴补 event_strength；不改 conviction（催化情绪已按权重
             # 计入六轴，再融合会重复计权）。
             _push_opportunity(
-                {"target": symbol, "direction": "long",
+                {"target": symbol, "direction": "long", "asset_id": aid,
                  "confidence": "high" if cscore >= 70 else "medium",
                  "conviction_score": strength,
                  "conviction_breakdown": breakdown,
                  "event_strength": _event_strength_score("score", cscore, t),
                  "signal_type": "catalyst",
                  "key_metric": f"催化剂 {cscore:.0f}分",
-                 "trigger_logic": trigger + (f" · {invalid}" if invalid else ""),
+                 "trigger_logic": trigger,
                  "catalyst_events": cat_events,
                  "catalyst_event_count": len(cat_events),
-                 "action_hint": "事件驱动，窗口内跟进",
+                 "action_hint": "事件驱动，列为观察",
                  "invalidation": invalid or "催化剂事件兑现/热度消退后信号失效",
                  "related_dims": ["catalyst_events", "P0-B 催化剂驱动"]},
                 opportunities, excluded, t,
@@ -7160,6 +7161,9 @@ def score_opportunities(overview: dict) -> dict:
         all_symbols.update(_symbols_from_opportunity(o))
     symbol_to_asset = _resolve_symbols_to_asset_ids(all_symbols)
     for o in opportunities + excluded:
+        # 上游（如 catalyst_signal.asset_id）已给出权威映射时不得被 symbol 重解析覆盖
+        if o.get("asset_id") is not None:
+            continue
         # 优先用 involved_symbols 中第一个能解析到的 asset_id
         asset_id = None
         involved = o.get("involved_symbols") or []
@@ -7304,7 +7308,14 @@ def _symbols_from_opportunity(opp: dict) -> set[str]:
 
 
 def _resolve_symbols_to_asset_ids(symbols: set[str]) -> dict[str, int]:
-    """批量 symbol → asset_id 映射。返回 {symbol_upper: asset_id}。"""
+    """批量 symbol → asset_id 映射。返回 {symbol_upper: asset_id}。
+
+    同名符号歧义处置（2026-12-26 审计）：core.asset 中 2253 个 symbol 存在多行
+    （如 ARB 同时对应 ARbit(meme, id=1200, rank=5679) 与 Arbitrum(id=2748, rank=58)）。
+    旧实现按最小 asset_id 取首个，抢注假币天然占坑，导致高亮卡技术价格错配
+    （ARB 卡片价格 0.000629 vs 真实 0.106496）。现改为按市值排名优先取主资产，
+    并保留上游已给出的权威 asset_id（如 catalyst_signal.asset_id）不被覆盖。
+    """
     if not symbols:
         return {}
     try:
@@ -7322,15 +7333,17 @@ def _resolve_symbols_to_asset_ids(symbols: set[str]) -> dict[str, int]:
                            asset_id
                     FROM core.asset
                     WHERE UPPER(canonical_symbol) IN ({placeholders})
+                      AND market_cap_rank IS NOT NULL
+                      AND market_cap_rank <= 1000
                       AND canonical_name NOT LIKE '%%Bridged%%'
                       AND canonical_name NOT LIKE '%%Wrapped%%'
                       AND canonical_name NOT LIKE '%%Peg %%'
-                    ORDER BY UPPER(canonical_symbol), asset_id
+                    ORDER BY UPPER(canonical_symbol), market_cap_rank ASC, asset_id
                 """, tuple(s.upper().strip() for s in symbols))
                 rows = cur.fetchall()
         mapping = {r["symbol"]: int(r["asset_id"]) for r in rows if r.get("symbol") and r.get("asset_id") is not None}
 
-        # 对未命中的 symbol 回退（不排除桥接币）
+        # 对未命中的 symbol 回退（放宽排名与桥接币限制，仍按市值排名优先）
         unresolved = symbols - set(mapping.keys())
         if unresolved:
             with get_connection(settings.database_url) as conn:
@@ -7342,7 +7355,7 @@ def _resolve_symbols_to_asset_ids(symbols: set[str]) -> dict[str, int]:
                                asset_id
                         FROM core.asset
                         WHERE UPPER(canonical_symbol) IN ({placeholders})
-                        ORDER BY UPPER(canonical_symbol), asset_id
+                        ORDER BY UPPER(canonical_symbol), market_cap_rank ASC NULLS LAST, asset_id
                     """, tuple(s.upper().strip() for s in unresolved))
                     rows = cur.fetchall()
             for r in rows:

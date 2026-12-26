@@ -276,11 +276,11 @@ def _collect_t1(conn, A: list, C: list, metrics: dict):
         c_tmp: list = []
         m_tmp: dict = {}
         mcd._T1_realized(conn, data, a_tmp, b_tmp, c_tmp, m_tmp)
-        rows = [x for x in a_tmp if str(x[0]) == "昨日信号 T+1"]
+        rows = [x for x in a_tmp if str(x[0]) == "观察信号 T+1 复核"]
         if rows:
             A.append(rows[0])
         else:
-            A.append(("昨日信号 T+1", "昨日无可兑现信号"))
+            A.append(("观察信号 T+1 复核", "昨日无可复核信号"))
         metrics.update({k: v for k, v in m_tmp.items() if k.startswith("t1_")})
         for tag, text in c_tmp:
             if str(tag) == "T+1 闭环":

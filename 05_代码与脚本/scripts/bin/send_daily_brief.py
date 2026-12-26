@@ -1701,7 +1701,7 @@ def render_brief_html(brief: dict) -> str:
             _hl_notes.append('<span style="color:#b45309">失配期 · 买卖方向已降级为观察</span>')
         if not _trade_ready:
             _hl_notes.append('<span style="color:#b45309">AI 定调今日无操作 · 本区仅供观察</span>')
-        _hl_notes.append('<span style="color:#94a3b8">研究信号 · 未含进场/止损/失效价，可执行方向以「交易方向」为准</span>')
+        _hl_notes.append('<span style="color:#94a3b8">研究信号 · 仅作观察素材，非入场/止损建议（2026-12-26 全量回测无显著正向预测力）</span>')
         _hl_sub_note = " · ".join(_hl_notes)
 
         html_parts.append(f"""

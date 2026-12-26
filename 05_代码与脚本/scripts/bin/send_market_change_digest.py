@@ -264,7 +264,7 @@ def _T1_realized(conn, data: dict, A: list, B: list, C: list, metrics: dict):
     metrics["t1_unmatched"] = len(unmatched)
 
     if not id_dir:
-        A.append(("昨日信号 T+1", f"无精确匹配资产的标的（非标的文案 {len(unmatched)} 条，不伪造兑现）"))
+        A.append(("观察信号 T+1 复核", f"无精确匹配资产的标的（非标的文案 {len(unmatched)} 条，不伪造兑现）"))
         C.append(("T+1 闭环", f"昨日候选 {len(cand)} 条中可精确匹配 asset_id = 0；"
                              "建议 signal 表直接落 asset_id 以支持逐条兑现"))
         return
@@ -304,17 +304,18 @@ def _T1_realized(conn, data: dict, A: list, B: list, C: list, metrics: dict):
                          f"<span style='color:{'#dc2626' if ok else '#16a34a'}'>{'✅' if ok else '✗'}</span>")
     if valid:
         hit_pct = 100.0 * hits / valid
-        A.append(("昨日信号 T+1",
+        A.append(("观察信号 T+1 复核",
                   f"可匹配 {valid} 条 · 方向命中 {hit_pct:.1f}% · 均值 {_span(sum(rets)/len(rets))}"
+                  " · 仅质量跟踪，非入场依据"
                   + ("<br>" + " · ".join(lines) if lines else "")))
         metrics["t1_valid"] = valid
         metrics["t1_hit"] = round(hit_pct, 1)
         if hit_pct < 40:
-            B.append(("昨日信号低命中",
+            B.append(("观察信号低命中",
                       f"T+1 方向命中 {hit_pct:.1f}%（n={valid}）",
-                      "拆解昨日新增信号的触发口径与去噪条件，做「信号筛选器」方法论复盘"))
+                      "历史回测已证实高亮信号无显著正向预测力；按类型降权并复核触发口径，不作为入场依据"))
     else:
-        A.append(("昨日信号 T+1", "匹配到资产但无当日 CMC 价格，暂不可兑现"))
+        A.append(("观察信号 T+1 复核", "匹配到资产但无当日 CMC 价格，暂不可兑现"))
 
 
 # ══════════════════════════════════════════════════════════════════
@@ -499,11 +500,9 @@ def build_sections(conn, data: dict) -> tuple[list, list, list, dict]:
                  reverse=True)
         metrics["new_highlights"] = len(now)
         for s in now[:MAX_DELTA_ITEMS]:
-            inv = s.get("invalidation")
             A.append(("高亮新增",
                       f"{_esc(s.get('target'))} · {_esc(s.get('direction'))} · {_esc(s.get('confidence'))} · "
-                      f"{_esc(s.get('key_metric'))} ｜ {_esc(s.get('action_hint'))}"
-                      + (f" ｜ 失效条件：{_esc(inv)}" if inv else "")))
+                      f"{_esc(s.get('key_metric'))} ｜ {_esc(s.get('action_hint'))}（观察素材）"))
     _safe("高亮新增", _a_new_highlights, C)
 
     # ── B 多空打架（按 ai_endorsed 去重后再比对）──

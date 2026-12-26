@@ -1,0 +1,142 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>催化剂评分校准 · 改动前后效果对比（2026-12-26）</title>
+<style>
+  :root{--fg:#111827;--sub:#4b5563;--muted:#6b7280;--line:#e2e8f0;--bg:#ffffff;--soft:#f8fafc;--up:#dc2626;--down:#16a34a;--accent:#1d4ed8}
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.65 -apple-system,BlinkMacSystemFont,"Segoe UI","Microsoft YaHei",sans-serif}
+  main{max-width:1080px;margin:0 auto;padding:32px 28px 64px}
+  h1{font-size:24px;margin:0 0 6px;letter-spacing:.2px}
+  h2{font-size:17px;margin:34px 0 12px;padding-left:10px;border-left:3px solid var(--accent)}
+  h3{font-size:14px;margin:18px 0 8px;color:var(--sub)}
+  .meta{color:var(--muted);font-size:12px;margin-bottom:22px}
+  .note{background:var(--soft);border:1px solid var(--line);border-radius:8px;padding:12px 16px;margin:14px 0;font-size:13px;color:var(--sub)}
+  .note strong{color:var(--fg)}
+  table{width:100%;border-collapse:collapse;margin:10px 0 4px;font-size:13px}
+  th,td{padding:8px 10px;border-bottom:1px solid var(--line);text-align:right}
+  th:first-child,td:first-child{text-align:left}
+  thead th{background:var(--soft);color:var(--sub);font-weight:600;border-top:1px solid var(--line)}
+  tbody tr:hover{background:#fafafa}
+  .up{color:var(--up);font-weight:600}
+  .down{color:var(--down);font-weight:600}
+  .muted{color:var(--muted)}
+  .tag{display:inline-block;padding:1px 7px;border-radius:4px;font-size:11px;border:1px solid var(--line);color:var(--sub);background:var(--soft)}
+  .chart{border:1px solid var(--line);border-radius:8px;padding:14px 18px;margin:14px 0}
+  .chart svg{display:block;width:100%;height:auto}
+  code{background:var(--soft);border:1px solid var(--line);padding:1px 5px;border-radius:4px;font-size:12px}
+  ul{padding-left:20px;margin:8px 0}
+  li{margin:6px 0}
+  .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:12px;margin:14px 0}
+  .card{border:1px solid var(--line);border-radius:8px;padding:12px 16px}
+  .card .k{font-size:12px;color:var(--muted)}
+  .card .v{font-size:20px;font-weight:700;margin:2px 0}
+  .card .d{font-size:12px;color:var(--sub)}
+</style>
+</head>
+<body>
+<main>
+<h1>催化剂评分校准 · 改动前后效果对比</h1>
+<div class="meta">生成日期 2026-12-26 · 数据来源：生产库 <code>biz.catalyst_signal</code> / <code>biz.catalyst_outcome</code> / <code>biz.asset_klines</code> · 纯代码计算，零 LLM</div>
+
+<div class="note">
+<strong>先校准一个关键事实：线上并非 12-25 才「首次」切到新口径。</strong><br>
+生产库显示：阈值 <code>A≥62 / B≥55</code> 自 2026-09 起线上已在运行（git 仓库旧文件写 A≥80 / B≥60，属代码滞后）；权重则从 9 月旧公式占 72.7% 逐步过渡，到 <strong>2026-12-23 起新公式稳定占 88.3%→95.5%→94.0%→92.6%</strong>。12-25 的提交 <code>2b1a035</code> 实质是把线上已生效口径回写进仓库并同步文案。
+因此下方对比的真正含义是：<strong>仓库原设计口径（旧权重 + 旧阈值）vs 当前线上实际口径（新权重 + 新阈值）</strong>。
+</div>
+
+<div class="grid">
+  <div class="card"><div class="k">全量公平重放样本</div><div class="v">66,465</div><div class="d">已结算 72h 超额收益，新旧口径同时作用</div></div>
+  <div class="card"><div class="k">A 级 72h 超额均值</div><div class="v"><span class="down">−1.02%</span> → <span class="up">+2.44%</span></div><div class="d">旧 n=26 / 新 n=3,316，倒挂→单调</div></div>
+  <div class="card"><div class="k">近 30 天 A 级空转</div><div class="v">0 条 → 40 条</div><div class="d">旧阈值 A≥80 空转，新阈值恢复产出</div></div>
+  <div class="card"><div class="k">近 30 天 A 级胜率</div><div class="v"><span class="up">82.5%</span></div><div class="d">中位 +12.39%，n=40（已结算部分）</div></div>
+</div>
+
+<h2>一、真实运行产出（线上实际入库）</h2>
+<table>
+<thead><tr><th>期间</th><th>天数</th><th>总信号</th><th>A 级</th><th>A/日</th><th>B 级</th><th>B/日</th><th>C 级</th><th>日均分</th><th>A 空转天数</th></tr></thead>
+<tbody>
+<tr><td>旧口径过渡期 12-09~12-22</td><td>14</td><td>23,830</td><td>55</td><td>3.93</td><td>108</td><td>7.71</td><td>16,088</td><td>42.88</td><td>3</td></tr>
+<tr><td>新口径稳定期 12-23~12-26</td><td>4</td><td>5,922</td><td>26</td><td>6.50</td><td>26</td><td>6.50</td><td>4,592</td><td>45.09</td><td>1 <span class="muted">(12-26 仅半天)</span></td></tr>
+</tbody>
+</table>
+<p class="meta">注：12-09~12-22 仍夹杂新公式路径，并非纯旧口径；纯旧口径 A≥80 的公平重放见第三节。新口径日均分从 42.88 升至 45.09，A 级日均产出 +65%。</p>
+
+<h2>二、公平重放：同批样本、同 72h 持有期（核心证据）</h2>
+<p>对同一批 <strong>66,465 条已结算信号</strong>（<code>outcome_state='resolved'</code> 且 <code>excess_72h</code> 非空），分别用旧/新公式重算分数与档位，并复刻 d6 方向闸门与价格完整性闸门。收益为相对 BTC 的 72h 超额（%）。</p>
+<table>
+<thead><tr><th>口径</th><th>档位</th><th>样本 n</th><th>均值</th><th>中位数</th><th>胜率</th><th>单调性</th></tr></thead>
+<tbody>
+<tr><td rowspan="3">旧口径<br><span class="tag">.25/.30/.15/.15/.15 · A≥80/B≥60</span></td><td>A</td><td>26</td><td class="down">−1.02%</td><td class="down">−2.19%</td><td>38.5%</td><td rowspan="3">倒挂：A 最差，B/C 几乎相同</td></tr>
+<tr><td>B</td><td>2,570</td><td class="up">+0.87%</td><td class="down">−0.37%</td><td>47.4%</td></tr>
+<tr><td>C</td><td>48,241</td><td class="up">+0.93%</td><td>0.00%</td><td>47.7%</td></tr>
+<tr><td rowspan="3">新口径<br><span class="tag">.20/.10/.25/.15/.30 · A≥62/B≥55</span></td><td>A</td><td>3,316</td><td class="up">+2.44%</td><td class="up">+0.38%</td><td>52.6%</td><td rowspan="3">单调：A &gt; B &gt; C，A 胜率最高</td></tr>
+<tr><td>B</td><td>4,219</td><td class="up">+1.68%</td><td>0.00%</td><td>43.5%</td></tr>
+<tr><td>C</td><td>39,548</td><td class="up">+0.93%</td><td>0.00%</td><td>47.1%</td></tr>
+</tbody>
+</table>
+
+<div class="chart">
+<svg viewBox="0 0 960 260" role="img" aria-label="新旧口径A/B/C 72h超额均值与胜率对比">
+  <style>.t{font:12px "Microsoft YaHei",sans-serif;fill:#4b5563}.b{font:12px "Microsoft YaHei",sans-serif;fill:#111827}.l{font:11px "Microsoft YaHei",sans-serif;fill:#6b7280}</style>
+  <text x="10" y="20" class="b" font-weight="600">72h 超额收益均值（%）· 红=正 / 绿=负</text>
+  <line x1="330" y1="34" x2="330" y2="162" stroke="#cbd5e1"/>
+  <!-- scale: 1% = 110px, baseline x=330 -->
+  <!-- old A -1.02 -->
+  <text x="10" y="58" class="t">旧 A (n=26)</text><rect x="218" y="44" width="112" height="18" fill="#16a34a" rx="2"/><text x="210" y="57" class="l" text-anchor="end">−1.02%</text>
+  <text x="10" y="84" class="t">旧 B (n=2570)</text><rect x="330" y="70" width="96" height="18" fill="#dc2626" rx="2"/><text x="434" y="83" class="l">+0.87%</text>
+  <text x="10" y="110" class="t">旧 C (n=48241)</text><rect x="330" y="96" width="102" height="18" fill="#dc2626" rx="2"/><text x="440" y="109" class="l">+0.93%</text>
+  <line x1="10" y1="128" x2="950" y2="128" stroke="#e2e8f0"/>
+  <text x="10" y="150" class="t">新 A (n=3316)</text><rect x="330" y="136" width="268" height="18" fill="#dc2626" rx="2"/><text x="606" y="149" class="b" font-weight="600">+2.44%</text>
+  <text x="10" y="176" class="t">新 B (n=4219)</text><rect x="330" y="162" width="185" height="18" fill="#dc2626" rx="2"/><text x="523" y="175" class="l">+1.68%</text>
+  <text x="10" y="202" class="t">新 C (n=39548)</text><rect x="330" y="188" width="102" height="18" fill="#dc2626" rx="2"/><text x="440" y="201" class="l">+0.93%</text>
+  <text x="10" y="238" class="l">胜率：旧 A 38.5% / B 47.4% / C 47.7%　→　新 A 52.6% / B 43.5% / C 47.1%</text>
+</svg>
+</div>
+
+<h3>分数段单调性（全量 66,465）</h3>
+<table>
+<thead><tr><th>旧口径分数段</th><th>n</th><th>72h 超额均值</th><th>胜率</th><th></th><th>新口径分数段</th><th>n</th><th>72h 超额均值</th><th>胜率</th></tr></thead>
+<tbody>
+<tr><td>40–49</td><td>32,176</td><td class="up">+0.81%</td><td>47.6%</td><td></td><td>40–54</td><td>30,290</td><td class="up">+0.61%</td><td>46.1%</td></tr>
+<tr><td>50–59</td><td>13,218</td><td class="up">+1.17%</td><td>47.5%</td><td></td><td>55–61</td><td>9,230</td><td class="up">+1.84%</td><td>46.1%</td></tr>
+<tr><td>60–69</td><td>4,668</td><td class="up">+1.20%</td><td>49.4%</td><td></td><td>62–100</td><td>7,563</td><td class="up">+2.20%</td><td>52.7%</td></tr>
+<tr><td>70–79</td><td>728</td><td class="up">+0.21%</td><td>41.9%</td><td></td><td class="muted">—</td><td></td><td></td><td></td></tr>
+<tr><td>80–100</td><td>47</td><td class="down">−0.62%</td><td>42.6%</td><td></td><td class="muted">—</td><td></td><td></td><td></td></tr>
+</tbody>
+</table>
+<p class="meta">旧口径在 60 分后收益掉头向下（70–79 +0.21%、≥80 −0.62%）；新口径三段严格递增（+0.61% → +1.84% → +2.20%）。根因是旧 <code>resonance(0.30)</code> 度量的是信号生成时刻的事后动量，高分恰恰是「已定价/追高」；新口径将其降至 0.10，把实测单调的 <code>technical(0.30)</code> 与 <code>persistence(0.25)</code> 提为主权重。</p>
+
+<h2>三、近 30 天已结算子样本（9,340 条）</h2>
+<table>
+<thead><tr><th>口径</th><th>档位</th><th>n</th><th>均值</th><th>中位数</th><th>胜率</th></tr></thead>
+<tbody>
+<tr><td rowspan="3">旧口径</td><td>A</td><td>0</td><td class="muted">空转</td><td class="muted">—</td><td class="muted">—</td></tr>
+<tr><td>B</td><td>133</td><td class="up">+2.02%</td><td class="up">+0.41%</td><td>51.9%</td></tr>
+<tr><td>C</td><td>5,869</td><td class="up">+2.92%</td><td class="up">+0.18%</td><td>50.9%</td></tr>
+<tr><td rowspan="3">新口径</td><td>A</td><td>40</td><td class="up">+20.05%</td><td class="up">+12.39%</td><td class="up">82.5%</td></tr>
+<tr><td>B</td><td>231</td><td class="up">+13.31%</td><td class="up">+2.15%</td><td>58.0%</td></tr>
+<tr><td>C</td><td>4,387</td><td class="up">+3.89%</td><td class="up">+0.44%</td><td>52.1%</td></tr>
+</tbody>
+</table>
+<p class="meta">旧口径近 30 天 A 级 0 条、B 级收益低于 C 级（倒挂）；新口径 A/B/C 均值、中位、胜率三项全单调。B 级均值 +13.31% 明显高于中位 +2.15%，系个别极端值拉动，后续评估应以中位数和胜率为主。</p>
+
+<h2>四、新口径上线后短期实盘与局限</h2>
+<p><code>biz.catalyst_outcome</code> 因要求 14 天完整窗口结算，目前 <code>base_time</code> 最大仅到 2026-12-12，<strong>尚未覆盖 12-23 之后的新口径信号</strong>。用 1h K 线自算 12-23 以来已到期 24h 相对 BTC 超额：A/B 级 <code>n=0</code>（窗口内尚无 A/B 级信号到期），C 级 n=1,208、均值 +0.30%、胜率 49.0%。</p>
+<div class="note"><strong>结论边界：</strong>新口径的 72h 真实结算收益要等到 2027-01-06 之后才有首批完整样本。现阶段的「现实效果」由 <em>真实产出分布</em> + <em>同一样本公平重放</em> 共同支撑，不能把重放收益宣称为已实现的实盘收益。</div>
+
+<h2>五、后期优化抓手（按优先级）</h2>
+<ol>
+<li><strong>方向/价格闸门是最大漏斗，优先校准。</strong>近 30 天新公式 ≥62 分共 388 条，其中 <strong>272 条（70.1%）</strong>被「只降级不改分」的 d6 方向闸门或价格完整性闸门压到 C 级，仅 116 条进入 A/B。若目标是提高 A 级纯度而非数量，可给被闸门拦截的信号单独建池并回测其收益，而不是简单调阈值。</li>
+<li><strong>均值优化不要靠继续降 A 阈值。</strong>全量新口径 ≥62 段均值 +2.20%、胜率 52.7%，已处单调顶端；A 级从 62 上调会损失样本量，下调会拉低胜率。建议固定 A≥62 / B≥55，转而去调 <code>technical</code> 与 <code>persistence</code> 的内部状态映射。</li>
+<li><strong>补齐 G4/G5 缺失与极端值稳健性。</strong>近 30 天有 5,340 / 45,179 条（11.8%）信号 <code>fundamental_pass</code> 与 <code>technical_state</code> 同时为 NULL，走 50 中性占位分，稀释了 G4/G5 的区分度；另外评估一律看中位数 + 胜率，避免 <code>excess_72h</code> 极端值造成「B 均值高于 A」的假象。</li>
+</ol>
+
+<h2>六、随时复跑</h2>
+<p><code>python 05_代码与脚本/workbench/catalyst_calibration_compare.py --json out.json</code><br>
+脚本只读生产库，所有公式与聚合下推 PostgreSQL，输出切换时点、真实产出、同批样本重放（全量 / 近 30 天）与 24h 实盘四部分。权重或阈值再调整时，同步修改脚本顶部 <code>OLD_W/OLD_T/NEW_W/NEW_T</code> 即可继续做前后对照。</p>
+</main>
+</body>
+</html>

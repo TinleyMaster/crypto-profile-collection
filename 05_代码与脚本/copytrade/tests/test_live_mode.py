@@ -150,14 +150,24 @@ def _sig(action, pos_side):
 
 
 def test_live_params_reduce_only():
-    """平/减仓必须 reduceOnly，否则币安可能反向开仓。"""
+    """双向持仓 LONG 平仓：positionSide=LONG，不传 reduceOnly（币安 -1106）。"""
     from decision import Decision
     from executor import build_order_params
     d = Decision(True, _sig("CLOSE_LONG", "LONG"), qty=1, leverage=1)
     p = build_order_params(d, "cid1")
-    assert p.get("reduceOnly") is True
+    assert "reduceOnly" not in p, "双向持仓传 reduceOnly 会被 -1106 拒"
     assert p.get("positionSide") == "LONG"
     assert p.get("newClientOrderId") == "cid1"
+
+
+def test_live_params_oneway_close_needs_reduce_only():
+    """单向持仓 BOTH 平仓：必须 reduceOnly（无 positionSide 兜底）。"""
+    from decision import Decision
+    from executor import build_order_params
+    d = Decision(True, _sig("CLOSE_LONG", "BOTH"), qty=1, leverage=1)
+    p = build_order_params(d, "cid4")
+    assert p.get("reduceOnly") is True
+    assert "positionSide" not in p
 
 
 def test_live_params_both_no_position_side():
@@ -171,12 +181,12 @@ def test_live_params_both_no_position_side():
 
 
 def test_live_params_short_reduce():
-    """平空仓：reduceOnly + positionSide=SHORT。"""
+    """双向持仓 SHORT 减仓：positionSide=SHORT，不传 reduceOnly。"""
     from decision import Decision
     from executor import build_order_params
     d = Decision(True, _sig("REDUCE_SHORT", "SHORT"), qty=0.5, leverage=1)
     p = build_order_params(d, "cid3")
-    assert p.get("reduceOnly") is True
+    assert "reduceOnly" not in p
     assert p.get("positionSide") == "SHORT"
 
 

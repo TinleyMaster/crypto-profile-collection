@@ -157,14 +157,19 @@ def build_order_params(dec: Decision, client_order_id: str) -> dict[str, Any]:
     """纯函数：构造币安 U 本位下单参数（离线可测，不含网络/凭证）。
 
     修三个真实下单才会爆的坑：
-      - 平/减仓必须 reduceOnly=True，否则可能反向开仓
+      - 双向持仓 LONG/SHORT 下不能传 reduceOnly（币安 -1106），positionSide 已限定平仓
+      - 单向持仓 BOTH 下平/减仓必须 reduceOnly=True，否则可能反向开仓
       - 单向持仓 BOTH 不传 positionSide（传了会 400）
       - 杠杆由 live 执行层显式设置（跟随降级后的值）
     """
     params: dict[str, Any] = {"newClientOrderId": client_order_id}
     pos_side = (dec.signal.position_side or "BOTH").upper()
     is_closing = dec.signal.action.startswith(("CLOSE", "REDUCE"))
-    if is_closing:
+    # 【2026-12-27 P0】双向持仓（positionSide=LONG/SHORT）下币安禁止传 reduceOnly：
+    # 2026-12-24 17:55 实盘 ETH 平仓 8 单全被拒 -1106
+    # "Parameter 'reduceonly' sent when not required."，仓位一整晚没平掉。
+    # 双向模式用 positionSide 自带的仓位方向即可限定平仓；reduceOnly 仅单向模式需要。
+    if is_closing and pos_side not in ("LONG", "SHORT"):
         params["reduceOnly"] = True
     if pos_side in ("LONG", "SHORT"):
         params["positionSide"] = pos_side
@@ -379,9 +384,12 @@ class LiveExecutor(BaseExecutor):
                 return ExecResult(False, cid, "rejected_symbol_not_listed", reason=why)
 
             params = build_order_params(dec, cid)
+            is_close_order = dec.signal.action.startswith(("CLOSE", "REDUCE"))
+            # 【2026-12-27】平/减仓不设杠杆：退场优先，不能因 set_leverage 失败被拒；
+            # 且止损路径 leverage=1.0 曾可能把已有仓位杠杆降到 1x。
             # 【2026-12-08 P0】fail-closed：名义已按杠杆放大，杠杆必须设成功才能下单。
             # 否则订单以 1x 保证金占用下出 N 倍名义 → 保证金瞬间变 N 倍 → 爆仓。
-            if not self._set_leverage(symbol, int(dec.leverage or 1)):
+            if not is_close_order and not self._set_leverage(symbol, int(dec.leverage or 1)):
                 self.log(f"[LIVE/{self.account}] ✗ 拒单 {symbol} {dec.signal.action}: "
                          f"杠杆设置失败（{dec.leverage}x），不放行放大名义订单")
                 self.store.insert_exec_order({

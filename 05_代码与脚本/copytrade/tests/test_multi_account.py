@@ -106,7 +106,7 @@ def test_live_uses_system_client_not_ccxt():
 
 
 def test_live_executor_place_order_params(monkeypatch):
-    """live 下单：开多传 positionSide=LONG，平多传 reduceOnly + 反向 side。"""
+    """live 下单：双向持仓 LONG 开/平只传 positionSide + 反向 side，不传 reduceOnly。"""
     from executor import LiveExecutor
 
     calls = []
@@ -114,6 +114,9 @@ def test_live_executor_place_order_params(monkeypatch):
     class MockClient:
         def set_leverage(self, symbol, lev):
             calls.append(("lev", symbol, lev))
+
+        def get_position_mode(self):
+            return "dual"
 
         def place_order(self, **kw):
             calls.append(("order", kw))
@@ -136,7 +139,8 @@ def test_live_executor_place_order_params(monkeypatch):
     calls.clear()
     ex.execute(Decision(True, _sig("CLOSE_LONG"), qty=0.1, leverage=1))
     order = [c for c in calls if c[0] == "order"][0][1]
-    assert order["reduce_only"] is True, "平仓必须 reduceOnly"
+    assert order["reduce_only"] is False, "双向持仓不能传 reduceOnly（-1106）"
+    assert order["position_side"] == "LONG", "positionSide 限定平仓方向"
     assert order["side"] == "SELL", "平多必须反向 SELL"
 
 

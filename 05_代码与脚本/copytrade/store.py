@@ -145,6 +145,50 @@ class Store:
             c.execute("ALTER TABLE exec_order ADD COLUMN leverage REAL")
         c.execute("CREATE INDEX IF NOT EXISTS idx_exec_order_account ON exec_order(account)")
         c.execute("CREATE INDEX IF NOT EXISTS idx_signal_account ON follow_signal(account)")
+        Store._migrate_raw_order_keys(c)
+
+    @staticmethod
+    def _migrate_raw_order_keys(c: sqlite3.Connection) -> None:
+        """raw_order 去重键 v1→v2 迁移（2026-12-27）。
+
+        v1 键缺价格/更新时间，同毫秒同量多笔成交会塌缩（ETH 12-24 平仓 5 行压成
+        4 条，镜像残余 1000 个多单）。一次性把存量键按 v2 规则改写；当时被吞掉的
+        成交由下次 catchup 补回并重建镜像。
+        """
+        try:
+            row = c.execute(
+                "SELECT value FROM meta WHERE key='raw_order_key_v2'"
+            ).fetchone()
+        except sqlite3.OperationalError:
+            return
+        if row and str(row["value"]) == "1":
+            return
+        from source import _dedup_key
+        rows = c.execute("SELECT dedup_key,payload FROM raw_order").fetchall()
+        for r in rows:
+            try:
+                payload = json.loads(r["payload"])
+            except (TypeError, ValueError):
+                continue
+            nk = _dedup_key(payload, "order")
+            old_key = r["dedup_key"]
+            if nk == old_key:
+                continue
+            exists = c.execute(
+                "SELECT 1 FROM raw_order WHERE dedup_key=?", (nk,)
+            ).fetchone()
+            if exists:
+                c.execute("DELETE FROM raw_order WHERE dedup_key=?", (old_key,))
+            else:
+                c.execute(
+                    "UPDATE raw_order SET dedup_key=? WHERE dedup_key=?",
+                    (nk, old_key),
+                )
+        c.execute(
+            "INSERT INTO meta(key,value,updated_at) VALUES('raw_order_key_v2','1',?) "
+            "ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at",
+            (_now_iso(),),
+        )
 
     def _connect(self) -> sqlite3.Connection:
         c = sqlite3.connect(str(self.path), timeout=30)

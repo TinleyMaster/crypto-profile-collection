@@ -10,6 +10,7 @@
 """
 from __future__ import annotations
 
+import json
 import sys
 from pathlib import Path
 
@@ -63,17 +64,50 @@ def test_order_row_with_position_id_does_not_collide_with_position_key():
     """P2 核心：bapi 若给 order 行加了 positionId，也不得吞进 pos: 命名空间。"""
     row = _row(1700000000000)
     row["positionId"] = "123456789"  # 假设私有接口哪天加了这个字段
-    assert _dedup_key(row, "order") == "1700000000000|BTCUSDT|BUY|LONG|0.01"
+    assert _dedup_key(row, "order") == (
+        "1700000000000|BTCUSDT|BUY|LONG|0.01|60000.0|1700000000000|0"
+    )
     assert _dedup_key(row, "order") != _dedup_key(row, "position")
     assert _dedup_key(row, "position") == "pos:123456789"
 
 
-def test_order_key_format_unchanged_for_history_compat():
-    """历史 raw_order 1013 条用的就是这个格式，改前缀=全库重复入库。"""
+def test_same_ms_same_qty_different_price_distinct_keys():
+    """2026-12-27 回归：同毫秒同量不同价的两笔成交必须分开去重（ETH 平仓 5→4 事故）。"""
+    a = {"orderTime": 1798134821617, "orderUpdateTime": 1798134821619,
+         "symbol": "ETHUSDT", "side": "SELL", "positionSide": "LONG",
+         "executedQty": 1000.0, "avgPrice": 1569.5169, "totalPnl": 64901.6}
+    b = dict(a, orderUpdateTime=1798134821621, avgPrice=1568.74969,
+             totalPnl=64134.4)
+    assert _dedup_key(a, "order") != _dedup_key(b, "order")
+    assert _dedup_key(a, "order") != _dedup_key(b, "order") or a == b
+    # 同一笔重放（字段全同）仍须同键
+    assert _dedup_key(a, "order") == _dedup_key(dict(a), "order")
+
+
+def test_order_key_contains_price_and_update_time_fields():
     row = _row(1700000000000, "ETHUSDT", "SELL")
-    expected = "1700000000000|ETHUSDT|SELL|LONG|0.01"
-    assert _dedup_key(row, "order") == expected
-    assert _dedup_key(row) == expected  # 旧单参调用兼容
+    assert _dedup_key(row, "order") == (
+        "1700000000000|ETHUSDT|SELL|LONG|0.01|60000.0|1700000000000|0"
+    )
+    assert _dedup_key(row) == _dedup_key(row, "order")  # 旧单参调用兼容
+
+
+def test_raw_order_keys_migrated_to_v2(tmp_path):
+    """旧库 v1 键在 Store 初始化时一次性迁移到 v2，且不丢行。"""
+    st = Store(base_dir=tmp_path)
+    row = _row(1700000000000, "ETHUSDT", "SELL")
+    v1 = "1700000000000|ETHUSDT|SELL|LONG|0.01"
+    with st._db() as c:
+        c.execute("DELETE FROM meta WHERE key='raw_order_key_v2'")
+        c.execute(
+            "INSERT INTO raw_order(dedup_key,payload,order_time,symbol,fetched_at) "
+            "VALUES(?,?,?,?,datetime('now'))",
+            (v1, json.dumps(row), row["orderTime"], row["symbol"]),
+        )
+    st2 = Store(base_dir=tmp_path)
+    keys = [r["dedup_key"] for r in st2.iter_new_raw_orders()]
+    assert keys == [_dedup_key(row, "order")]
+    assert st2.count_raw_orders() == 1
 
 
 def test_position_row_without_id_uses_fallback_not_order_key():

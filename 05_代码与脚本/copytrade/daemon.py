@@ -214,9 +214,14 @@ class CopyTradeDaemon:
         进程重启 / 崩溃恢复后必须调用——PositionStateMachine 是纯内存的，
         不重建则 net_qty=0，后续所有减仓信号会被误判或拒绝。
         """
+        # 【2026-12-27 P0】重建前必须清空内存状态：catchup 在启动时 init 已重建过
+        # 一次，再次从全量 raw_order 回放会把所有仓位翻倍（实测 1000→2000）。
+        self.sm = PositionStateMachine(self.log)
         rows = sorted(
             self.store.iter_new_raw_orders(),
-            key=lambda x: (x.get("order_time") or 0, x.get("dedup_key") or ""),
+            key=lambda x: (x.get("order_time") or 0,
+                           (x.get("payload") or {}).get("orderUpdateTime") or 0,
+                           x.get("dedup_key") or ""),
         )
         from source import _normalize_row
         for r in rows:
@@ -343,7 +348,9 @@ class CopyTradeDaemon:
             # 这里统一按 (orderTime, dedup_key) 升序，顺序与全量重建完全一致。
             ordered_rows = sorted(
                 order.rows,
-                key=lambda r: (int(r.get("orderTime") or 0), _dedup_key(r, "order")),
+                key=lambda r: (int(r.get("orderTime") or 0),
+                               int(r.get("orderUpdateTime") or 0),
+                               _dedup_key(r, "order")),
             )
             for r in ordered_rows:
                 key = _dedup_key(r, "order")
@@ -892,7 +899,10 @@ class CopyTradeDaemon:
                 action = f"CLOSE_{ev.side}"
                 close_sig = FollowSignal(
                     symbol=ev.symbol, position_side=ev.side, action=action,
-                    qty=ev.qty, direction=(1 if ev.side == "LONG" else -1),
+                    qty=ev.qty,
+                    # 成交方向：平多=SELL(-1)、平空=BUY(+1)。此前写成同向，
+                    # live 止损会 BUY LONG 反而加仓（2026-12-27 修复）。
+                    direction=(-1 if ev.side == "LONG" else 1),
                     price=ev.current_price, order_time=int(time.time() * 1000),
                     confidence=Confidence.HIGH, status=SignalStatus.READY,
                     reason=ev.reason, rule="stop_loss",

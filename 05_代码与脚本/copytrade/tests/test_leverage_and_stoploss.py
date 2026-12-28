@@ -168,7 +168,8 @@ class TestLeverageAmplify:
     def test_build_order_params_reduc_only(self):
         dec = Decision(True, _sig(action="CLOSE_LONG"), qty=1.0)
         p = build_order_params(dec, "cid")
-        assert p["reduceOnly"] is True and p["positionSide"] == "LONG"
+        assert p["positionSide"] == "LONG"
+        assert "reduceOnly" not in p, "双向持仓平仓不传 reduceOnly（币安 -1106）"
 
 
 # ───────────────────────── B 价格止损 ─────────────────────────

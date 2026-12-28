@@ -502,8 +502,11 @@ def _dedup_key(row: dict[str, Any], source: str | None = None) -> str:
     - position 行：positionId（全局唯一稳定）。position-history 没有
       orderTime/executedQty，只有 positionId/opened/closed。旧实现统一按 order
       字段拼键，导致 100 行压成 32 条（同 symbol+side 塌缩）。
-    - order 行：orderTime|symbol|side|positionSide|executedQty —— **格式绝不改**，
-      历史 raw_order 1013 条用的就是这个键，改前缀会导致全库重复入库。
+    - order 行：orderTime|symbol|side|positionSide|executedQty|avgPrice|
+      orderUpdateTime|totalPnl。
+      2026-12-27 修复：旧键缺少价格/更新时间/盈亏，同一毫秒内同量不同价的
+      多笔成交会撞键（实测 ETHUSDT 12-24 平仓 5 行压成 4 条，镜像残余 1000 个）；
+      Store.__init__ 会把存量 raw_order 一次性迁移到新键格式。
 
     P2（2026-12-02）：bapi 是私有可变接口，若哪天 order-history 也带上
     positionId，原「有 pid 就当 position」的鸭子判断会让 order 行撞进 pos: 命名空间，
@@ -521,23 +524,18 @@ def _dedup_key(row: dict[str, Any], source: str | None = None) -> str:
                  ("opened", "closed", "symbol", "side", "closedVolume", "avgCost")]
         return "pos!:" + "|".join(parts)
     if source == "order":
-        parts = [
-            str(row.get("orderTime", "")),
-            str(row.get("symbol", "")),
-            str(row.get("side", "")),
-            str(row.get("positionSide", "")),
-            str(row.get("executedQty", "")),
-        ]
-        return "|".join(parts)
+        return _order_dedup_key(row)
     # 兼容旧单参调用（测试桩）：保留历史行为，不引入新语义。
     pid = row.get("positionId")
     if pid:
         return f"pos:{pid}"
-    parts = [
-        str(row.get("orderTime", "")),
-        str(row.get("symbol", "")),
-        str(row.get("side", "")),
-        str(row.get("positionSide", "")),
-        str(row.get("executedQty", "")),
-    ]
-    return "|".join(parts)
+    return _order_dedup_key(row)
+
+
+def _order_dedup_key(row: dict[str, Any]) -> str:
+    """order 行去重键（v2）：同毫秒同数量但不同价的多笔成交必须可区分。"""
+    return "|".join(
+        "" if row.get(k) is None else str(row.get(k))
+        for k in ("orderTime", "symbol", "side", "positionSide", "executedQty",
+                  "avgPrice", "orderUpdateTime", "totalPnl")
+    )

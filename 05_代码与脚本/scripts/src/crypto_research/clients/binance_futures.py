@@ -335,7 +335,8 @@ class BinanceFuturesClient:
         params: dict[str, Any] = {"symbol": symbol, "side": side, "type": order_type}
 
         # 双向持仓模式必须显式指定 positionSide（单向模式不可传）
-        if self.get_position_mode() == "dual":
+        dual_mode = self.get_position_mode() == "dual"
+        if dual_mode:
             if not position_side:
                 raise BinanceFuturesError(
                     "双向持仓模式下必须显式指定 position_side（LONG/SHORT）"
@@ -360,7 +361,10 @@ class BinanceFuturesClient:
             params["callbackRate"] = f"{callback_rate:.1f}"
             params["workingType"] = "CONTRACT_PRICE"  # 用合约价格触发（非标记价格）
 
-        if reduce_only:
+        # 【2026-12-27 P0】双向持仓模式币安不接受 reduceOnly（-1106
+        # "Parameter 'reduceonly' sent when not required."）；positionSide 已限定
+        # 平仓方向，此处防御性丢弃，避免任何调用方再触发同类拒单。
+        if reduce_only and not dual_mode:
             params["reduceOnly"] = "true"
         if new_client_order_id:
             params["newClientOrderId"] = new_client_order_id

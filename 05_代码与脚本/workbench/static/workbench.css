@@ -7452,3 +7452,41 @@
                 display: none;
             }
         }
+
+        /* P2-15 真机视口实测（2026-12-28，Playwright + Edge 390×844）：
+           页面横向溢出 10px 的唯一责任元素是 .oa-main > .oa-kol（flex-shrink:0 不换行）；
+           顶部品牌与导航同行使导航条仅剩 244px 可滑宽度。 */
+        @media (max-width: 600px) {
+            .oa-main {
+                flex-wrap: wrap;
+            }
+
+            .oa-kol {
+                max-width: 100%;
+                overflow: hidden;
+                text-overflow: ellipsis;
+                white-space: nowrap;
+            }
+
+            .top-nav {
+                height: auto;
+                flex-direction: column;
+                align-items: stretch;
+                padding: 0;
+            }
+
+            .top-nav .brand {
+                padding: 10px 16px 4px;
+            }
+
+            .top-nav .nav-tabs {
+                width: 100%;
+                padding: 0 8px;
+            }
+
+            .top-nav .nav-tab {
+                height: 44px;
+                padding: 0 10px;
+                font-size: 12px;
+            }
+        }

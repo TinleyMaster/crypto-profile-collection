@@ -147,5 +147,10 @@ check("const fetchedSec = Number(data.fetched_at || 0);" in js
       and "数据截至 " in js and "刷新于 " in js,
       "大盘新鲜度使用服务端 fetched_at，刷新时刻与数据时刻分离")
 
+css = (HERE / "static" / "workbench.css").read_text(encoding="utf-8")
+check("@media (max-width: 600px)" in css and "flex-wrap: wrap;" in css
+      and ".oa-kol {" in css and ".top-nav {" in css,
+      "P2-15 窄视口主资产行换行与导航两行布局")
+
 print(f"\n结果: {PASS} passed / {FAIL} failed")
 sys.exit(1 if FAIL else 0)

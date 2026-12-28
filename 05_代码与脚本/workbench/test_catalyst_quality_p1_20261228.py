@@ -20,6 +20,7 @@ sys.path.insert(0, str(HERE.parent / "scripts" / "src"))
 
 from catalyst.direction_guard import (  # noqa: E402
     dedup_events, event_cluster_key, guard_event_direction, guard_signal,
+    is_meaningful_event_title,
 )
 from catalyst.linker import map_pairs_to_asset_ids  # noqa: E402
 
@@ -129,6 +130,49 @@ expired = [x for x in sigs if x.get("expired_guard")]
 check(len(expired) == 0, "默认 open 信号无过期残留", str([(x.get("signal_id"), x.get("expires_at")) for x in expired][:5]))
 bad_price = [x for x in sigs if x.get("entry_price") is not None and 0.9 <= float(x["entry_price"]) <= 1.1]
 check(len(bad_price) == 0, "默认 open 信号无稳定币锚定交易参数", str([(x.get("signal_id"), x.get("entry_price")) for x in bad_price][:5]))
+
+print("=== 6. 线上实测新缺陷回归（刀 E：2026-12-28 部署后） ===")
+fsec = [
+    "火星财经消息，12 月 28 日，韩国金融安全院（FSEC）28 日宣布进行组织调整，扩大网络安全应急体系，将网络安全事件调查团队由 1 个增至 2 个，并新设...",
+    "PANews 12月28日消息，韩国金融安全院（FSEC）28日宣布进行组织调整，扩大网络安全应急体系，将网络安全事件调查团队由1个增至2个，并新设威胁主动应对...",
+    "BlockBeats 消息，12 月 28 日，韩国金融安全院（FSEC）28 日宣布进行组织调整，扩大网络安全应急体系，将网络安全事件调查团队由 1 个增至 ...",
+]
+check(len({event_cluster_key(t) for t in fsec}) == 1,
+      "FSEC 三家媒体不同截断标题聚为同簇")
+_fsec_dedup, _fsec_removed = dedup_events([{"catalyst_id": i + 1, "title": t} for i, t in enumerate(fsec)])
+check(_fsec_removed == 2 and len(_fsec_dedup) == 1, "FSEC 3 条转载收敛为 1 条", str(_fsec_removed))
+
+guard_cases = [
+    ("FSEC 扩大网络安全应急体系", fsec[0], "security", None),
+    ("Kai 重开未受影响金库提款(EN)",
+     "Kai Finance has reopened withdrawals from vaults not affected by the attack. Acc...", "security", None),
+    ("Kai 重开未受影响金库提款(CN)",
+     "Foresight News 消息，Sui 上杠杆收益协议 Kai Finance 发推表示，其已重新开放未受攻击影响的 Kai 金库提款，其中包括 WAL、L...", "security", None),
+    ("微软 AI 攻击研究报告(CN)",
+     "PANews 12月28日消息，微软安全博客近日发布报告称，研究人员发现数百台配置不当并暴露在公网的智能体攻击框架（AOF）服务器...", "security", None),
+    ("微软 AI 攻击研究报告(EN)",
+     "Microsoft reported that hackers used AI agents to attack 25 financial targets in...", "security", None),
+]
+for name, title, rule, ai in guard_cases:
+    g = guard_event_direction(title, rule_event_type=rule, ai_sentiment=ai)
+    check(g[0] != "bearish", f"{name} 不误标 bearish", str(g))
+
+deb = guard_event_direction(
+    "DeBank 在 X 平台发文确认，其付费消息功能此前出现一处软件漏洞，导致部分账户自动发送消息并扣款",
+    rule_event_type="security", ai_sentiment="bullish",
+)
+check(deb[0] == "bearish", "真实漏洞事件仍纠偏 bearish", str(deb))
+lido_hard = guard_event_direction(
+    "Lido 在调查发现基础设施遭到入侵后，节点运营商已采取预防措施",
+    rule_event_type="security", ai_sentiment="bullish",
+)
+check(lido_hard[0] == "bearish", "真实入侵事件仍纠偏 bearish", str(lido_hard))
+
+for t in ("null", "TL;DR", "作者：律动", "快讯", "ab"):
+    check(not is_meaningful_event_title(t), f"占位标题被过滤: {t}")
+check(is_meaningful_event_title(fsec[0]), "正常新闻标题保留")
+check(all(str(e.get("title") or "").strip().lower() not in ("tl;dr", "作者：律动")
+          for e in evs), "真实事件流无占位标题残留")
 
 print(f"\n结果: {PASS} passed / {FAIL} failed")
 sys.exit(1 if FAIL else 0)

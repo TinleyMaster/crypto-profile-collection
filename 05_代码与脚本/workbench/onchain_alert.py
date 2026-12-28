@@ -1655,7 +1655,7 @@ def onchain_alert_meta():
                 # P1-9：去重大小写别名（ACE/Ace、ByBit/Bybit），剔除已关停交易所
                 _DEFUNCT_EXCHANGES = {
                     "ftx", "ftx.us", "bittrex", "cryptopia", "liquid",
-                    "huobi", "poloniex",
+                    "huobi", "poloniex", "blockfolio",
                 }
                 _ex_map: dict[str, str] = {}
                 for _name in raw_exchanges:

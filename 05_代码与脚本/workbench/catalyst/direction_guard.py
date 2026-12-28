@@ -18,15 +18,35 @@ from datetime import datetime, timezone
 
 from .models import _normalize_text
 
-# 同一新闻跨媒体转载聚类键：剥离媒体前缀/日期/标点后取核心句前 64 字
+# 同一新闻跨媒体转载聚类键：剥离媒体前缀/日期/标点后取核心句前 44 字
+# （DB 标题常被截断到 ~90 字符并带 '...'，各家媒体截断位置不同，64 字过长会导致同源聚不上）
 _PUNCT_RE = re.compile(r"[^\w\u4e00-\u9fff]+", re.UNICODE)
+_CLUSTER_KEY_LEN = 44
 
 
 def event_cluster_key(title: str | None) -> str:
     """事件流去重键：归一化标题后去掉标点空白，取核心句签名。"""
     norm = _normalize_text(title or "")
     clean = _PUNCT_RE.sub("", norm).lower()
-    return clean[:64]
+    return clean[:_CLUSTER_KEY_LEN]
+
+
+# 占位/无实质内容标题（DB 存量形态：'null' / 'TL;DR' / '作者：律动' 等）
+_PLACEHOLDER_TITLE_RE = re.compile(
+    r"^(?:tl;?dr|作者[:：]?\S{0,12}|编译[:：]?\S{0,12}|快讯|资讯|转载|来源[:：]?\S{0,12})$",
+    re.IGNORECASE,
+)
+
+
+def is_meaningful_event_title(title: str | None) -> bool:
+    """标题是否具备实质事件信息，过滤 DB 中的占位/纯署名脏行。"""
+    raw = (title or "").strip()
+    if not raw or raw.lower() == "null":
+        return False
+    clean = _PUNCT_RE.sub("", _normalize_text(raw)).lower()
+    if len(clean) < 8:
+        return False
+    return not _PLACEHOLDER_TITLE_RE.match(clean)
 
 BEARISH_EVENT_TYPES = frozenset({"security", "delisting", "hack", "exploit", "attack"})
 
@@ -39,6 +59,27 @@ _BEARISH_TITLE_RE = re.compile(
     r"hacked|exploit(?:ed)?|stolen|breach|rug\s*pull|delist(?:ed|ing)?|"
     r"transfer(?:red)?\s+(?:to|into)\s+(?:binance|exchange)"
     r")",
+    re.IGNORECASE,
+)
+
+# security 类别中的「非利空」语义：机构能力建设/恢复重开/安全研究报告。
+# 线上实测（2026-12-28）：rule_event_type=security 一刀切 bearish 会把
+# 韩国 FSEC 扩大应急体系、Kai Finance 重开未受影响金库提款、微软 AI 攻击研究报告误标利空。
+_SAFE_SECURITY_RE = re.compile(
+    r"(?:"
+    r"组织调整|扩大网络安全|应急体系|应急响应|加强(?:网络)?安全|完善.{0,6}安全|"
+    r"重新开放|重开|恢复(?:提款|开放|服务|运营)|解除|修复|"
+    r"报告称|发布报告|研究报告|白皮书|安全提醒|防范|防护|"
+    r"reopen(?:ed|ing)?|resum(?:ed|ing)|restor(?:ed|ing)|recover(?:ed|ing)|"
+    r"report(?:ed|s)?\s+that|research\s+report|security\s+report"
+    r")",
+    re.IGNORECASE,
+)
+
+# 强损失语义：即便标题含恢复/报告措辞，出现真实入侵/被盗仍按利空
+_HARD_LOSS_RE = re.compile(
+    r"被盗|资金损失|损失\s*\d|遭(?:到)?(?:入侵|攻击)|"
+    r"hacked|exploited|stolen|drained",
     re.IGNORECASE,
 )
 
@@ -62,9 +103,16 @@ def guard_event_direction(
     ai_ev = (ai_event_type or "").strip().lower()
     text = title or ""
 
-    # ① 规则层 security/delisting 优先：无论 AI 写什么，一律 bearish
+    # ① 规则层 security/delisting 优先：但 security 中「机构建设/恢复重开/安全研究报告」
+    #    属非利空语义，仅当无强损失词时才豁免一刀切
     if rule in BEARISH_EVENT_TYPES and cur != "bearish":
-        return "bearish", f"rule_event_type={rule} 优先于 AI 判定"
+        security_exempt = (
+            rule == "security"
+            and _SAFE_SECURITY_RE.search(text)
+            and not _HARD_LOSS_RE.search(text)
+        )
+        if not security_exempt:
+            return "bearish", f"rule_event_type={rule} 优先于 AI 判定"
 
     # ② 标题明确利空语义（安全事件 / 转入交易所）覆盖 bullish
     if cur == "bullish" and _BEARISH_TITLE_RE.search(text):

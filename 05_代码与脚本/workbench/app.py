@@ -1213,7 +1213,9 @@ def api_catalysts():
 
         from crypto_research.config import get_settings
         from crypto_research.db.conn import get_connection
-        from catalyst.direction_guard import dedup_events, guard_event_direction
+        from catalyst.direction_guard import (
+            dedup_events, guard_event_direction, is_meaningful_event_title,
+        )
         import psycopg.rows
 
         settings = get_settings(require_database=True)
@@ -1259,12 +1261,14 @@ def api_catalysts():
                     FROM biz.asset_catalyst ac
                     WHERE ac.published_at >= NOW() - INTERVAL '1 day' * %s
                       AND ac.title IS NOT NULL
-                      AND ac.title <> ''
-                      AND LOWER(ac.title) <> 'null'
+                      AND char_length(btrim(ac.title)) >= 8
+                      AND lower(btrim(ac.title)) NOT IN ('null', 'tl;dr', 'tldr')
+                      AND ac.title !~* '^(作者|编译|来源|快讯|转载)[:：]?'
                     ORDER BY ac.published_at DESC
                     LIMIT %s
                 """, (window_days, candidate_limit))
-                events = [dict(r) for r in cur.fetchall()]
+                events = [dict(r) for r in cur.fetchall()
+                          if is_meaningful_event_title(r["title"])]
 
                 # 批量查每个事件的关联资产
                 if events:
@@ -1331,8 +1335,9 @@ def api_catalysts():
                     FROM biz.asset_catalyst ac
                     WHERE ac.published_at >= NOW() - INTERVAL '1 day' * %s
                       AND ac.title IS NOT NULL
-                      AND ac.title <> ''
-                      AND LOWER(ac.title) <> 'null'
+                      AND char_length(btrim(ac.title)) >= 8
+                      AND lower(btrim(ac.title)) NOT IN ('null', 'tl;dr', 'tldr')
+                      AND ac.title !~* '^(作者|编译|来源|快讯|转载)[:：]?'
                 """, (window_days,))
                 total = cur.fetchone()["cnt"]
 

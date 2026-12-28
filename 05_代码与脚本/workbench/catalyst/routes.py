@@ -11,11 +11,15 @@ from __future__ import annotations
 
 import os
 import sys
+import time
+import threading
 from pathlib import Path
 import csv
 import io
 from datetime import datetime, timezone
 from flask import Blueprint, Response, jsonify, request
+
+from .direction_guard import guard_signal
 
 # 路径兼容（Docker / 本地）
 if os.path.exists("/app/scripts/src"):
@@ -157,6 +161,12 @@ def _build_signal_query(args):
 
     where = ["1=1"]
     params = []
+
+    # 可动作池过期闸门（审计 2026-12-28 P1-4）：expires_at 已过的信号
+    # 不得留在默认 open 可动作列表；include_expired=1 可显式豁免（用于事后复盘）
+    include_expired = _parse_bool(args.get("include_expired")) is True
+    if not include_expired:
+        where.append("(s.expires_at IS NULL OR s.expires_at > NOW())")
 
     for key, col, val in (
         ("tier", "s.tier", tier),
@@ -455,6 +465,7 @@ SIGNAL_SELECT_COLS = """
     ac.ai_summary,
     ac.ai_sentiment,
     ac.ai_event_type AS event_type,
+    ac.rule_event_type,
     s.kind,
     s.base_strength,
     s.resonance_score,
@@ -803,6 +814,9 @@ def list_signals():
                 """
             rows = conn.execute(sql, params + [limit, offset]).fetchall()
             signals = _attach_outcome_context(conn, [_row_to_signal(dict(r)) for r in rows])
+            # 返回层方向/价格/过期守卫：规则层 security 优先于 AI；
+            # 稳定币锚定价不作为交易参数（审计 2026-12-28 P1-4/P1-5）
+            signals = [guard_signal(sig) for sig in signals]
 
         return jsonify({
             "ok": True,
@@ -874,16 +888,34 @@ def get_signal_detail(signal_id):
 # 统计概览
 # ============================================================
 
+# P1-3：首页与决策台同屏 24h 新增曾出现 1432 / 1429 分钟级漂移。
+# 两个统计端点共享 60s 快照，保证同屏口径一致并给出快照时刻。
+_NEW_24H_LOCK = threading.Lock()
+_NEW_24H_SNAPSHOT = {"ts": 0.0, "value": None, "at": None}
+
+
+def _new_24h_count(conn):
+    now = time.monotonic()
+    with _NEW_24H_LOCK:
+        if now - _NEW_24H_SNAPSHOT["ts"] < 60 and _NEW_24H_SNAPSHOT["value"] is not None:
+            return _NEW_24H_SNAPSHOT["value"], _NEW_24H_SNAPSHOT["at"]
+    val = conn.execute("""
+        SELECT COUNT(*) AS cnt FROM biz.catalyst_signal
+        WHERE created_at >= NOW() - INTERVAL '24 hours'
+    """).fetchone()["cnt"]
+    at = datetime.now(timezone.utc).isoformat()
+    with _NEW_24H_LOCK:
+        _NEW_24H_SNAPSHOT.update({"ts": time.monotonic(), "value": val, "at": at})
+    return val, at
+
+
 @catalyst_bp.route("/stats")
 def get_stats():
     """催化剂信号统计概览（用于首屏卡片）。"""
     try:
         with db.get_conn() as conn:
-            # 24h 新增信号
-            new_24h = conn.execute("""
-                SELECT COUNT(*) AS cnt FROM biz.catalyst_signal
-                WHERE created_at >= NOW() - INTERVAL '24 hours'
-            """).fetchone()["cnt"]
+            # 24h 新增信号（与决策台共享 60s 快照）
+            new_24h, new_24h_at = _new_24h_count(conn)
 
             # open 信号按 tier 分布
             tier_dist = conn.execute("""
@@ -946,6 +978,7 @@ def get_stats():
             "ok": True,
             "stats": {
                 "new_24h": new_24h,
+                "new_24h_snapshot_at": new_24h_at,
                 "new_24h_tier_A": today_a,
                 "total_open": total_open,
                 "avg_score": avg_score,
@@ -984,10 +1017,7 @@ def get_overview():
             """).fetchall()
             status_counts = {str(r["status"]): r["cnt"] for r in status_rows}
 
-            new_24h = conn.execute("""
-                SELECT COUNT(*) AS cnt FROM biz.catalyst_signal
-                WHERE created_at >= NOW() - INTERVAL '24 hours'
-            """).fetchone()["cnt"]
+            new_24h, new_24h_at = _new_24h_count(conn)
 
             avg_row = conn.execute("""
                 SELECT AVG(composite_score) AS v FROM biz.catalyst_signal
@@ -1036,6 +1066,7 @@ def get_overview():
                 "actionable_events": ev["actionable_events"],
                 "watch_events": ev["watch_events"],
                 "new_24h": new_24h,
+                "new_24h_snapshot_at": new_24h_at,
                 "avg_score": avg_score,
                 "source_count_7d": source_count,
                 "g5_coverage_pct": g5_coverage_pct,

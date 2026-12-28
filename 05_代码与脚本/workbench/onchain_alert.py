@@ -487,27 +487,38 @@ def _unlabeled_stats(cur, hours, chain, *, asset_id=None):
 
 
 def _label_freshness(cur):
-    """标签库最新写入时间与年龄（页面「标签新鲜度」提示）。
+    """标签库命中新鲜度 + 爬取管道活跃度（P0-4 可信口径）。
 
-    取两张标签表的 MAX(时间列)：onchain_address_label.updated_at / onchain_exchange_wallet.added_at。
-    看护阈值按「是否漏掉一整轮本地富化」设定：
-      - 正常：本地热跑每 30min 一次 ⇒ 年龄通常 < 1h
-      - 偏旧 aging：> 2h（本地任务被跳过或拖延）
-      - 停更 stale：> 26h（漏掉每日全量一轮 ⇒ 已在生产发生过一次 11 天断供）
+    旧口径只看 onchain_address_label.updated_at / onchain_exchange_wallet.added_at 的
+    MAX，把「爬取管道在跑但近期零命中标签」误报成「标签库停更」。实测 2026-12-26：
+    标签命中停在 12-24 01:39 UTC（55.7h），但 biz.onchain_label_fetch_attempt
+    的 last_attempt_at 当日仍在推进（近 3 天 78 次尝试）。
+    现同时返回命中时间与爬取时间，二者分开呈现，页首以「已打标金额占比」为主口径。
     """
-    cur.execute("SELECT MAX(updated_at) AS ts FROM biz.onchain_address_label")
-    a = cur.fetchone()["ts"]
+    cur.execute("SELECT MAX(updated_at) AS ts, COUNT(*) AS n FROM biz.onchain_address_label")
+    ra = cur.fetchone()
+    a, n_labels = ra["ts"], int(ra["n"] or 0)
     cur.execute("SELECT MAX(added_at) AS ts FROM biz.onchain_exchange_wallet")
     b = cur.fetchone()["ts"]
+    cur.execute("SELECT MAX(last_attempt_at) AS ts FROM biz.onchain_label_fetch_attempt")
+    att = cur.fetchone()["ts"]
+    now = datetime.now(timezone.utc)
+
+    attempt_age_hours = round((now - att).total_seconds() / 3600.0, 2) if att else None
 
     latest = max([t for t in (a, b) if t is not None], default=None)
     if latest is None:
         return {
             "updated_at": None, "age_hours": None, "level": "unknown",
             "aging_hours": LABEL_AGING_HOURS, "stale_hours": LABEL_STALE_HOURS,
+            "labeled_addresses": n_labels,
+            "last_attempt_at": att.isoformat() if att else None,
+            "attempt_age_hours": attempt_age_hours,
+            "crawler_active": bool(attempt_age_hours is not None
+                                   and attempt_age_hours < LABEL_STALE_HOURS),
         }
 
-    age_hours = (datetime.now(timezone.utc) - latest).total_seconds() / 3600.0
+    age_hours = (now - latest).total_seconds() / 3600.0
     if age_hours >= LABEL_STALE_HOURS:
         level = "stale"
     elif age_hours >= LABEL_AGING_HOURS:
@@ -520,6 +531,11 @@ def _label_freshness(cur):
         "level": level,
         "aging_hours": LABEL_AGING_HOURS,
         "stale_hours": LABEL_STALE_HOURS,
+        "labeled_addresses": n_labels,
+        "last_attempt_at": att.isoformat() if att else None,
+        "attempt_age_hours": attempt_age_hours,
+        "crawler_active": bool(attempt_age_hours is not None
+                               and attempt_age_hours < LABEL_STALE_HOURS),
     }
 
 
@@ -767,12 +783,14 @@ def _fetch_ranking_bundle(cur, hours, chain, exchange, *, exclude_stable: bool):
           (SELECT to_jsonb(y) FROM (
               SELECT COUNT(*) AS cnt, COALESCE(SUM(value_usd), 0) AS usd FROM unl_one
            ) y) AS unl,
-          (SELECT COALESCE(jsonb_agg(to_jsonb(z)), '[]'::jsonb) FROM stable_agg z) AS stable_rows
+          (SELECT COALESCE(jsonb_agg(to_jsonb(z)), '[]'::jsonb) FROM stable_agg z) AS stable_rows,
+          (SELECT COALESCE(SUM(w.inflow_usd + w.outflow_usd), 0) FROM agg w) AS labeled_usd
     """, params)
     r = cur.fetchone()
     rows = r["agg_rows"] or []
     unl = r["unl"] or {}
     stable_rows = r["stable_rows"] or []
+    labeled_usd = float(r["labeled_usd"] or 0)
     stable_summary = None
     if stable_rows:
         net_total = 0.0
@@ -788,7 +806,36 @@ def _fetch_ranking_bundle(cur, hours, chain, exchange, *, exclude_stable: bool):
             })
         stable_summary = {"net_inflow_usd": net_total, "per": per}
     return rows, {"count": int(unl.get("cnt") or 0),
-                  "value_usd": float(unl.get("usd") or 0)}, stable_summary
+                  "value_usd": float(unl.get("usd") or 0)}, stable_summary, labeled_usd
+
+
+def _coverage_stats(labeled_usd: float, unlabeled: dict, ranked: list[dict]) -> dict:
+    """P0-4 可信覆盖率口径：已打标金额占比 + 不可信判定。
+
+    不可信判据（任一成立）：
+      - 已打标金额占比 < 50%；
+      - 未打标漏报金额 > 榜单全部净流绝对值之和（漏报大于榜单本身）。
+    """
+    unl_usd = float((unlabeled or {}).get("value_usd") or 0)
+    unl_cnt = int((unlabeled or {}).get("count") or 0)
+    total_usd = float(labeled_usd or 0) + unl_usd
+    coverage_pct = round(100.0 * float(labeled_usd or 0) / total_usd, 2) if total_usd > 0 else None
+    ranking_abs_usd = sum(abs(float(r.get("netflow_usd") or 0)) for r in (ranked or []))
+    reasons = []
+    if coverage_pct is not None and coverage_pct < 50.0:
+        reasons.append(f"已打标金额占比仅 {coverage_pct:.1f}%")
+    if unl_usd > ranking_abs_usd:
+        reasons.append(f"未打标漏报 {unl_usd / 1e6:.2f}M > 榜单净流合计 {ranking_abs_usd / 1e6:.2f}M")
+    return {
+        "labeled_usd": float(labeled_usd or 0),
+        "unlabeled_usd": unl_usd,
+        "unlabeled_count": unl_cnt,
+        "total_usd": total_usd,
+        "coverage_pct": coverage_pct,
+        "ranking_abs_usd": ranking_abs_usd,
+        "untrustworthy": bool(reasons),
+        "reasons": reasons,
+    }
 
 
 def _fetch_catalyst_direction(cur, asset_id: int, days: int = 7,
@@ -930,7 +977,7 @@ def _fetch_address_roles(cur, addrs: list[str]) -> dict[tuple[str, str], dict]:
 
 @onchain_alert_bp.route("/onchain-alert")
 def onchain_alert_page():
-    return render_template("onchain_alert.html")
+    return render_template("onchain_alert.html", active="onchain")
 
 
 @onchain_alert_bp.route("/api/onchain-alert/ranking")
@@ -952,7 +999,7 @@ def onchain_alert_ranking():
             with conn.cursor(row_factory=psycopg.rows.dict_row) as cur:
                 cur.execute("SET TIME ZONE 'UTC'")
                 # 单次全窗扫描产出三份数据（原 3 次 CTE 三连扫把 Web 池占满）
-                rows, unlabeled, stable_summary = _fetch_ranking_bundle(
+                rows, unlabeled, stable_summary, labeled_usd = _fetch_ranking_bundle(
                     cur, hours, chain, exchange, exclude_stable=exclude_stable)
 
                 # 按视图派生指标并排序
@@ -984,10 +1031,15 @@ def onchain_alert_ranking():
                 candidate_cnt = len(ranked)
                 mkt = {}
                 if fast_path:
+                    # 先按金额排序截断再补行情（性能路径）；无市值代币沉底由下方统一重排
                     ranked.sort(key=lambda x: x["value_usd"], reverse=True)
-                    ranked = ranked[:limit]
+                    ranked = ranked[:max(limit * 3, 60)]
                     mkt = _fetch_latest_market(cur, [x["asset_id"] for x in ranked])
                     _attach_market(ranked, mkt)
+                    # P1-9：TMX 等无市值资产不得凭绝对金额排到榜首，沉底展示
+                    ranked.sort(key=lambda x: (not x["no_market_data"], x["value_usd"]),
+                                reverse=True)
+                    ranked = ranked[:limit]
                 else:
                     mkt = _fetch_latest_market(cur, [x["asset_id"] for x in ranked])
                     _attach_market(ranked, mkt)
@@ -1004,13 +1056,15 @@ def onchain_alert_ranking():
                     rkey = {"mcap": "mcap_ratio", "vol": "vol_ratio"}.get(sort)
                     if rkey is None:
                         ranked.sort(
-                            key=lambda x: (not (sink_low_liq and x["low_liq"]),
+                            key=lambda x: (not x["no_market_data"],
+                                           not (sink_low_liq and x["low_liq"]),
                                            x["value_usd"]),
                             reverse=True)
                     else:
                         # 缺分母（无市值/无成交额）的排最后；低流动沉底时排在更后
                         ranked.sort(
-                            key=lambda x: (not (sink_low_liq and x["low_liq"]),
+                            key=lambda x: (not x["no_market_data"],
+                                           not (sink_low_liq and x["low_liq"]),
                                            x[rkey] is not None, x[rkey] or 0.0,
                                            x["value_usd"]),
                             reverse=True)
@@ -1053,6 +1107,7 @@ def onchain_alert_ranking():
                         "exclude_no_mkt": exclude_no_mkt},
             "total_count": len(ranked),
             "unlabeled": unlabeled,
+            "coverage": _coverage_stats(labeled_usd, unlabeled, ranked),
             "stable_summary": stable_summary,
             "ranking": ranked,
         })
@@ -1596,7 +1651,19 @@ def onchain_alert_meta():
                     WHERE exchange_name IS NOT NULL
                     ORDER BY 1
                 """)
-                exchanges = [r["family"] for r in cur.fetchall() if r["family"]]
+                raw_exchanges = [r["family"] for r in cur.fetchall() if r["family"]]
+                # P1-9：去重大小写别名（ACE/Ace、ByBit/Bybit），剔除已关停交易所
+                _DEFUNCT_EXCHANGES = {
+                    "ftx", "ftx.us", "bittrex", "cryptopia", "liquid",
+                    "huobi", "poloniex",
+                }
+                _ex_map: dict[str, str] = {}
+                for _name in raw_exchanges:
+                    _k = str(_name).strip().casefold()
+                    if not _k or _k in _DEFUNCT_EXCHANGES:
+                        continue
+                    _ex_map.setdefault(_k, str(_name).strip())
+                exchanges = sorted(_ex_map.values(), key=str.casefold)
                 freshness = _label_freshness(cur)
         return jsonify({
             "ok": True, "chains": chains, "exchanges": exchanges,

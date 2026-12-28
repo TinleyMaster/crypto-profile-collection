@@ -9,11 +9,13 @@ import os
 import re
 import sys
 import gzip
+import hmac
 import json
 import time
 import fcntl
 import subprocess
 import threading
+from functools import wraps
 from pathlib import Path
 from flask import Flask, render_template, jsonify, request, send_from_directory
 
@@ -38,6 +40,59 @@ if str(SCRIPTS_SRC) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_SRC))
 
 app = Flask(__name__)
+
+# ── 运维端点鉴权（CCKLINE-P1-2 / P0 安全）──────────────────────────────
+# 公网任何人不得枚举/启动/停止运维任务或执行 SQL 文件。
+# 配置 OPS_API_TOKEN 后，前端须在 X-Ops-Token 头携带该 token（存 sessionStorage）。
+# 未配置 token 时 fail-closed：仅容器/本机回环地址放行，公网一律 403。
+OPS_API_TOKEN = os.environ.get("OPS_API_TOKEN", "").strip()
+OPS_ALLOW_LOOPBACK = os.environ.get("OPS_ALLOW_LOOPBACK", "1") != "0"
+_OPS_LOOPBACK_ADDRS = {"127.0.0.1", "::1"}
+# 危险 CLI 开关：即便任务未被 hidden，也不允许通过面板 custom_args 提权
+_OPS_DANGEROUS_ARG_FLAGS = {
+    "--apply", "--live", "--real", "--trade", "--execute", "--yes", "-y",
+}
+_OPS_SAFE_FLAG_RE = re.compile(r"^--?[a-zA-Z0-9][a-zA-Z0-9_-]*$")
+_OPS_SAFE_VALUE_RE = re.compile(r"^[a-zA-Z0-9_./:-]+$")
+
+
+def _ops_authorized() -> bool:
+    presented = (
+        request.headers.get("X-Ops-Token")
+        or request.headers.get("Authorization", "").removeprefix("Bearer ").strip()
+    )
+    if OPS_API_TOKEN:
+        return bool(presented) and hmac.compare_digest(presented, OPS_API_TOKEN)
+    return OPS_ALLOW_LOOPBACK and (request.remote_addr or "") in _OPS_LOOPBACK_ADDRS
+
+
+def ops_auth_required(fn):
+    @wraps(fn)
+    def _wrapped(*args, **kwargs):
+        if not _ops_authorized():
+            return jsonify({
+                "ok": False,
+                "error": "运维接口未授权：请在运维区输入 OPS_API_TOKEN",
+                "code": "OPS_AUTH_REQUIRED",
+            }), 403
+        return fn(*args, **kwargs)
+    return _wrapped
+
+
+def _validate_custom_args(args) -> tuple[bool, str]:
+    """面板传入的自定义参数只允许安全 flag / 简单值，严禁危险下单开关。"""
+    if args is None:
+        return True, ""
+    if not isinstance(args, list) or len(args) > 20:
+        return False, "参数格式不合法（须为最多 20 项的数组）"
+    for raw in args:
+        s = str(raw)
+        if len(s) > 120 or not (_OPS_SAFE_FLAG_RE.match(s) or _OPS_SAFE_VALUE_RE.match(s)):
+            return False, f"参数含非法字符: {s[:40]}"
+        if s.lower() in _OPS_DANGEROUS_ARG_FLAGS:
+            return False, f"禁止通过面板传入危险开关: {s}"
+    return True, ""
+
 
 from task_manager import TaskManager, _get_db, AsyncTaskState  # noqa: E402
 import psycopg.rows  # noqa: E402
@@ -915,7 +970,8 @@ def healthz():
 
 @app.route("/")
 def index():
-    return render_template("index.html", task_defs=TASK_DEFS)
+    # 运维任务定义不再随首页 HTML 下发，须鉴权后通过 /api/task_defs 获取
+    return render_template("index.html")
 
 
 @app.route("/kol")
@@ -923,7 +979,7 @@ def kol_monitor():
     """KOL 信号监控面板。"""
     if not _kol_loaded:
         return "KOL 模块未加载（启动时导入失败），请检查日志。", 503
-    return render_template("kol.html")
+    return render_template("kol.html", active="kol")
 
 
 # ── 催化剂逐步追溯（子页面） ──
@@ -968,7 +1024,7 @@ except Exception as _e:  # pragma: no cover - 导入失败时页面降级（不�
 @app.route("/catalyst")
 def catalyst_dashboard_page():
     """催化剂决策台：面向投研决策的可动作信号 / 观察池 / 事件流。"""
-    return render_template("catalyst.html")
+    return render_template("catalyst.html", active="catalyst")
 
 
 @app.route("/catalyst/trace")
@@ -1152,9 +1208,12 @@ def api_catalysts():
     try:
         limit = min(int(request.args.get("limit", 8)), 50)
         window_days = min(int(request.args.get("window_days", 14)), 90)
+        # 去重前多取候选，避免跨媒体转载聚簇后不足 limit 条
+        candidate_limit = min(limit * 6, 200)
 
         from crypto_research.config import get_settings
         from crypto_research.db.conn import get_connection
+        from catalyst.direction_guard import dedup_events, guard_event_direction
         import psycopg.rows
 
         settings = get_settings(require_database=True)
@@ -1168,6 +1227,8 @@ def api_catalysts():
                         ac.title_cn,
                         ac.published_at,
                         COALESCE(ac.ai_event_type, ac.event_category, 'other') AS category,
+                        ac.rule_event_type,
+                        ac.ai_sentiment,
                         ac.source_code AS source,
                         ac.source_url,
                         COALESCE(ac.ai_summary, '') AS summary,
@@ -1199,9 +1260,10 @@ def api_catalysts():
                     WHERE ac.published_at >= NOW() - INTERVAL '1 day' * %s
                       AND ac.title IS NOT NULL
                       AND ac.title <> ''
+                      AND LOWER(ac.title) <> 'null'
                     ORDER BY ac.published_at DESC
                     LIMIT %s
-                """, (window_days, limit))
+                """, (window_days, candidate_limit))
                 events = [dict(r) for r in cur.fetchall()]
 
                 # 批量查每个事件的关联资产
@@ -1236,9 +1298,32 @@ def api_catalysts():
 
                     for e in events:
                         e["related_assets"] = assets_by_cat.get(e["catalyst_id"], [])
+                        # 方向守卫：security/delisting 规则层优先于 AI 情绪；
+                        # 转入交易所/安全事件标题覆盖 AI 的 bullish 误判
+                        direction, reason = guard_event_direction(
+                            title=e.get("title"),
+                            rule_event_type=e.get("rule_event_type"),
+                            ai_event_type=e.get("category"),
+                            ai_sentiment=e.get("ai_sentiment"),
+                            direction=e.get("direction"),
+                        )
+                        if reason:
+                            e["direction_raw"] = e.get("direction")
+                            e["direction"] = direction
+                            e["direction_guard_reason"] = reason
+                            rule = (e.get("rule_event_type") or "").lower()
+                            if rule in ("security", "delisting"):
+                                e["category"] = rule
                         # 格式化日期
                         if e.get("published_at"):
                             e["published_at"] = str(e["published_at"])
+
+                    # 事件流跨媒体去重：同一新闻多家转载按归一化标题聚类，
+                    # 合并簇内全部关联标的，保留最新一条为展示主卡
+                    events, dedup_removed = dedup_events(events)
+                    events = events[:limit]
+                else:
+                    dedup_removed = 0
 
                 # 总数
                 cur.execute("""
@@ -1247,6 +1332,7 @@ def api_catalysts():
                     WHERE ac.published_at >= NOW() - INTERVAL '1 day' * %s
                       AND ac.title IS NOT NULL
                       AND ac.title <> ''
+                      AND LOWER(ac.title) <> 'null'
                 """, (window_days,))
                 total = cur.fetchone()["cnt"]
 
@@ -1256,6 +1342,7 @@ def api_catalysts():
                 "events": events,
                 "total": total,
                 "window_days": window_days,
+                "dedup_removed": dedup_removed,
             }
         })
     except Exception as e:
@@ -1648,6 +1735,7 @@ def api_exchange_wallets_stats():
 
 
 @app.route("/api/tasks", methods=["GET"])
+@ops_auth_required
 def api_list_tasks():
     limit = int(request.args.get("limit", 20))
     tasks = task_mgr.list_tasks(limit=limit)
@@ -1655,6 +1743,7 @@ def api_list_tasks():
 
 
 @app.route("/api/tasks/start", methods=["POST"])
+@ops_auth_required
 def api_start_task():
     data = request.get_json() or {}
     task_key = data.get("task_key", "")
@@ -1664,9 +1753,16 @@ def api_start_task():
         return jsonify({"ok": False, "error": f"未知任务: {task_key}"}), 400
 
     tdef = TASK_DEFS[task_key]
-    # 投研分析类任务（requires_asset_id）允许通过面板调用，不受 hidden 限制
-    if tdef.get("hidden") and not tdef.get("requires_asset_id"):
+    # P0 安全：hidden 任务一律禁止通过面板启动（不再因 requires_asset_id 豁免）
+    if tdef.get("hidden"):
         return jsonify({"ok": False, "error": "该任务已隐藏"}), 400
+    ok_args, err_args = _validate_custom_args(custom_args)
+    if not ok_args:
+        return jsonify({"ok": False, "error": err_args}), 400
+    # 防御：默认参数本身也不得含危险开关
+    ok_default, err_default = _validate_custom_args(tdef.get("default_args", []))
+    if not ok_default:
+        return jsonify({"ok": False, "error": f"任务默认参数被拦截: {err_default}"}), 400
     args = custom_args if custom_args else tdef["default_args"]
     # 如果任务需要 asset_id 参数，从请求中获取
     if tdef.get("requires_asset_id"):
@@ -1686,6 +1782,7 @@ def api_start_task():
 
 
 @app.route("/api/tasks/<task_id>/stop", methods=["POST"])
+@ops_auth_required
 def api_stop_task(task_id):
     ok = task_mgr.stop_task(task_id)
     return jsonify({"ok": ok})
@@ -2546,6 +2643,7 @@ def api_ai_noise_clean(asset_id: int):
 
 
 @app.route("/api/task_defs")
+@ops_auth_required
 def api_task_defs():
     defs = {}
     for k, v in TASK_DEFS.items():
@@ -2561,6 +2659,7 @@ def api_task_defs():
 
 
 @app.route("/api/task_progress")
+@ops_auth_required
 def api_task_progress():
     try:
         data = _get_db_stats().get_task_progress()
@@ -3370,6 +3469,7 @@ def api_watchlist_remove(watch_id: int):
 # ── CM 链上指标：SQL 执行 ──
 
 @app.route("/api/cm/exec_sql", methods=["POST"])
+@ops_auth_required
 def api_cm_exec_sql():
     """执行 CM 相关 SQL 文件（建表/视图）。body: {sql_file: 'biz/cm_asset_onchain_daily.sql'}"""
     try:

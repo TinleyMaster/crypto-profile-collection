@@ -184,6 +184,20 @@
       font-weight: 600;
     }
 
+    /* P0-4 覆盖不足警告横幅：漏报金额大于榜单时必须一眼可见 */
+    .untrust-banner {
+      margin: 8px 20px 0;
+      padding: 10px 14px;
+      border: 1px solid var(--danger);
+      border-left: 4px solid var(--danger);
+      border-radius: 6px;
+      background: rgba(220, 53, 69, .14);
+      color: var(--danger);
+      font-size: 12px;
+      font-weight: 600;
+      line-height: 1.5;
+    }
+
     .layout {
       display: grid;
       grid-template-columns: minmax(420px, 580px) 1fr;
@@ -1096,6 +1110,7 @@
 </head>
 
 <body>
+  {% include '_global_nav.html' %}
   <header>
     <h1>链上异动告警 <span class="sub">On-Chain Alert</span></h1>
     <div class="tabs" id="f-view">
@@ -1141,6 +1156,7 @@
   </header>
 
   <div class="updated" id="updated"></div>
+  <div class="untrust-banner" id="untrust-banner" style="display:none"></div>
   <div class="updated notes" id="notes">口径：流入 = 转入交易所（充值），流出 = 从交易所转出（提币）；同一交易所家族内部互转已剔除。流水噪音按类型打标并淡化显示（可一键隐藏）：做市商 / 跨桥 / MEV / 中继（地址标签库高/中置信度）、内部调拨（交易所跨家族互转）。排序：占市值 = 资金流 ÷ 市值，占额 = 资金流 ÷ 24h 成交额；低成交额标的的占额指标容易失真（已打 low-liq 标签，可勾选「低流动沉底」或用市值/成交额下限过滤）；按占市值排序容易出现极小市值标的极端值。市值或 24h 成交额缺失的标的打 no-mkt 标签（与 low-liq 区分），可勾选「排除行情缺失」剔除；详情页价格线优先 CMC 快照、日线兜底，仅作图上对照，不参与榜单标准化指标计算。详情页滚动资金流（4h/12h/24h）为相对当前时刻的滑动窗口（与图表对齐桶口径略有差异），可切换脉冲口径（固定金额 / 相对市值 0.5%，缺市值回退固定金额），并可勾选「剔除噪音」查看非噪音净流（做市商/MEV/中继/跨桥/内部调拨）。资金流仅是异动提示，不代表后续涨跌方向。</div>
 
   <div class="layout">
@@ -1209,6 +1225,7 @@
     let hideNoise = false;        // 流水明细是否隐藏做市商/跨桥/MEV 噪音行（跨刷新保留）
     let labelFreshness = null;    // 页面级：标签库新鲜度（来自 /meta）
     let lastUnlabeled = null;     // 窗口级：未打标漏报量（来自 /ranking）
+    let lastCoverage = null;      // 窗口级：已打标金额占比与不可信判据（P0-4）
 
     function fmtUsd (v) {
       if (v == null) return "—";
@@ -1337,18 +1354,31 @@
     // 标签新鲜度三档文案（阈值由后端给出，前端不写死）
     const FRESH_TEXT = { fresh: "新鲜", aging: "偏旧", stale: "停更", unknown: "无记录" };
 
-    // 状态行：更新时刻 + 数据源 + 标签库新鲜度 + 本窗口未打标漏报量
+    // 状态行（P0-4 可信口径）：已打标金额占比 + 标签命中时长 + 爬取活跃度 + 未打标漏报
     function renderStatus () {
       const lf = labelFreshness;
       const level = (lf && lf.level) || "unknown";
       const ageTxt = lf ? fmtAge(lf.age_hours) : "无记录";
-      const tip = "链上地址标签由本机定时富化写入"
-        + "（服务器 IP 被区块浏览器拦截，无法在云端爬取）。"
-        + "「偏旧」指超过 2 小时、「停更」指超过 26 小时——此时榜单可能因地址未打标而漏报。";
+      const crawlerTxt = lf
+        ? (lf.crawler_active ? "爬取活跃" : "爬取停更")
+        : "无记录";
+      const tip = "已打标金额占比 = 命中交易所/标签库的地址转账金额 ÷（已打标 + 未打标）"
+        + "，是本榜的可信度主口径；标签命中停更仅代表近期爬取未命中新标签，不等于管道停摆。"
+        + "链上地址标签由本机定时富化写入（服务器 IP 被区块浏览器拦截，无法在云端爬取）。";
       let html = "更新于 " + esc(new Date().toLocaleTimeString())
-        + '<span class="sep">·</span>数据源 5 分钟粒度'
-        + '<span class="sep">·</span>'
-        + `<span class="lbl ${level}" title="${esc(tip)}">标签库 ${FRESH_TEXT[level] || "无记录"} · ${esc(ageTxt)}</span>`;
+        + '<span class="sep">·</span>数据源 5 分钟粒度';
+
+      const cov = lastCoverage;
+      const covPct = cov && cov.coverage_pct != null ? cov.coverage_pct.toFixed(1) + "%" : "—";
+      const covTip = cov
+        ? `已打标 ${fmtUsd(cov.labeled_usd)} / 合计 ${fmtUsd(cov.total_usd)}；`
+          + `榜单净流绝对值合计 ${fmtUsd(cov.ranking_abs_usd)}`
+        : "等待榜单返回覆盖率";
+      html += '<span class="sep">·</span>'
+        + `<span class="lbl ${cov && cov.untrustworthy ? "stale" : "fresh"}" title="${esc(covTip)}">`
+        + `已打标金额占比 ${esc(covPct)}</span>`;
+      html += '<span class="sep">·</span>'
+        + `<span class="lbl ${level}" title="${esc(tip)}">标签命中 ${FRESH_TEXT[level] || "无记录"} · ${esc(ageTxt)}（${esc(crawlerTxt)}）</span>`;
 
       const u = lastUnlabeled;
       if (u && u.count > 0) {
@@ -1359,6 +1389,16 @@
           + `未打标漏报 ${u.count} 笔 · ${fmtUsd(u.value_usd)}</span>`;
       }
       $("#updated").innerHTML = html;
+
+      const banner = $("#untrust-banner");
+      if (cov && cov.untrustworthy) {
+        banner.style.display = "block";
+        banner.textContent = "⚠️ 榜单覆盖不足、不可信：" + (cov.reasons || []).join("；")
+          + "。榜单仅代表已打标部分，不能用于判断全市场净流方向。";
+      } else {
+        banner.style.display = "none";
+        banner.textContent = "";
+      }
     }
     function coinBg (sym) {
       // 同名稳定配色：按 symbol 哈希取色相
@@ -1413,6 +1453,8 @@
         const j = await r.json();
         if (!j.ok) { box.innerHTML = '<div class="err">接口错误：' + esc(j.error) + '</div>'; return null; }
         lastUnlabeled = j.unlabeled || null;
+        lastCoverage = j.coverage || null;
+        renderStatus();
 
         const sortTxt = { amount: "按金额", mcap: "按占市值", vol: "按占成交额" }[j.sort] || "按金额";
         $("#rank-view-label").textContent = "· " + j.view_label + " · " + windowText(j.hours) + " · " + sortTxt;

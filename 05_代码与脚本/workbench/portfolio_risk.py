@@ -800,7 +800,7 @@ def market_snapshot(panel: dict, window: int, min_obs: int) -> dict:
 
 @portfolio_risk_bp.route("/portfolio-risk")
 def portfolio_risk_page():
-    return render_template("portfolio_risk.html")
+    return render_template("portfolio_risk.html", active="portfolio")
 
 
 @portfolio_risk_bp.route("/api/portfolio-risk/universe")

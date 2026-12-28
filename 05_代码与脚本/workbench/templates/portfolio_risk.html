@@ -110,6 +110,7 @@
 </style>
 </head>
 <body>
+{% include '_global_nav.html' %}
 <div class="topbar">
   <div class="brand">组合风控体检 <span class="sub">滚动相关矩阵 · ENB · 预测波动 · 风险贡献</span></div>
   <a href="/">← 返回投研工作台</a>
@@ -224,7 +225,7 @@ async function loadUniverse() {
     $('univ-list').innerHTML = state.universe.map(it =>
       `<option value="${esc(it.symbol)}">${esc(it.name)} · ${esc(it.sector)}</option>`).join('');
     $('meta-info').textContent =
-      `数据截至 ${d.meta.as_of} · 可用资产 ${d.meta.n_assets} · 日线 biz.asset_klines(1d) · 单次最多 ${d.meta.max_positions} 个持仓`;
+      `数据截至 ${d.meta.as_of} · 可用资产 ${d.meta.n_assets} · 日线 K 线（1d） · 单次最多 ${d.meta.max_positions} 个持仓`;
   } catch (e) {
     $('meta-info').textContent = '资产列表加载失败：' + e.message;
   }

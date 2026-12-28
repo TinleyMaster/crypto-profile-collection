@@ -33,6 +33,16 @@ _empty_source_hints: set[str] = set()
 # canonical 白名单（CAT-LINKER-DIRTY）：主流/高碰撞符号强制解析为真实主网币。
 # 命中白名单即返回（要求有 CMC 排名），跳过 source_map / 脏词兜底，
 # 避免 XRP→Bridged XRP、SOL→Trophy Tomato、BTC→Bitcoin Base 等仿盘抢占。
+# 非代币通用缩写 / 法案名硬黑名单（审计 2026-12-28 P1-4）：
+# Binance Square 的 pairs 常把宏观/行业缩写当裸 ticker 解析，命中 core.asset 中
+# 同名脏资产。实测：BRCA（《区块链监管确定性法案》）→ Brazil Carbon Asset(13805)；
+# DEX（去中心化交易所通用词）→ Deere xStock(27493) / Dex(34111)，86 条错连。
+# 这些符号在任何语境下都不是交易标的，直接硬拦（不进消歧、不查库）。
+_NON_TOKEN_ABBREVIATIONS = frozenset({
+    "BRCA", "DEX", "CEX", "ETF", "GDP", "CPI", "FOMC", "SEC", "CFTC",
+    "NFT", "DAO", "LME", "COMEX", "NYSE", "NASDAQ", "ICO", "IEO", "APR", "APY",
+})
+
 _CANONICAL_TOP_SYMBOLS = frozenset({
     "BTC", "ETH", "SOL", "XRP", "BNB", "DOGE", "PEPE", "SHIB", "ADA",
     "DOT", "AVAX", "LINK", "LTC", "UNI", "AAVE", "MATIC", "POL", "TRX",
@@ -388,6 +398,11 @@ def map_pairs_to_asset_ids(
     for pair in pairs:
         base = extract_base_symbol(pair)
         if not base:
+            continue
+
+        # 非代币缩写硬拦（P1-4）：BRCA/DEX 等永远不是可交易标的
+        if base in _NON_TOKEN_ABBREVIATIONS:
+            logger.info("非代币缩写：跳过 %s（pairs=%s）", base, pair)
             continue
 
         # 白名单优先（CAT-LINKER-DIRTY）：主流符号强制取真实主网币。

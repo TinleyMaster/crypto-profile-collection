@@ -1,7 +1,107 @@
+        // ── 全局 API 超时 / 单次重试 / 失败态（CCKLINE-P2-10）──
+        // 首访 53s 多版块仍「加载中」且无失败反馈；此处对同源 /api/ GET 统一加
+        // 25s 超时 + 1 次重试 + 顶部可关闭失败横幅，避免静默挂起（POST 不重试，防重复副作用）
+        (function installApiFetchGuard () {
+            const _nativeFetch = window.fetch.bind(window);
+            const TIMEOUT_MS = 25000;
+            let _banner = null;
+            let _bannerTimer = null;
+
+            function showApiFailure (url, reason) {
+                if (!document.body) return;
+                if (!_banner || !document.body.contains(_banner)) {
+                    _banner = document.createElement('div');
+                    _banner.id = 'api-failure-banner';
+                    _banner.style.cssText = 'position:fixed;top:8px;right:12px;z-index:10000;max-width:420px;' +
+                        'padding:10px 14px;border-radius:8px;background:#7f1d1d;color:#fee2e2;' +
+                        'border:1px solid #ef4444;font:13px/1.5 system-ui,sans-serif;box-shadow:0 8px 24px rgba(0,0,0,.4)';
+                    document.body.appendChild(_banner);
+                }
+                const shortUrl = String(url || '').split('?')[0];
+                _banner.innerHTML = '⚠️ 数据加载失败：' + (reason || '网络异常') +
+                    '<br><span style="opacity:.8;font-size:12px">' + escapeHtml(shortUrl) + '</span>' +
+                    ' · <a href="javascript:location.reload()" style="color:#fff;text-decoration:underline">重试</a>' +
+                    ' <a href="javascript:void(0)" onclick="this.closest(\'#api-failure-banner\').remove()" ' +
+                    'style="color:#fff;text-decoration:underline;margin-left:8px">关闭</a>';
+                clearTimeout(_bannerTimer);
+                _bannerTimer = setTimeout(function () { if (_banner && _banner.parentNode) _banner.remove(); }, 12000);
+            }
+
+            window.fetch = function (input, init) {
+                const url = typeof input === 'string' ? input : (input && input.url) || '';
+                if (url.indexOf('/api/') === -1) return _nativeFetch(input, init);
+                const method = ((init && init.method) || (input && input.method) || 'GET').toUpperCase();
+                const allowRetry = method === 'GET';
+
+                function attempt (n) {
+                    const ctrl = new AbortController();
+                    const timer = setTimeout(function () { ctrl.abort(); }, TIMEOUT_MS);
+                    const opts = Object.assign({}, init || {}, { signal: ctrl.signal });
+                    return _nativeFetch(input, opts).then(function (res) {
+                        clearTimeout(timer);
+                        if (!res.ok && allowRetry && n < 1 && res.status >= 500) return attempt(n + 1);
+                        if (!res.ok) showApiFailure(url, 'HTTP ' + res.status);
+                        return res;
+                    }, function (err) {
+                        clearTimeout(timer);
+                        if (allowRetry && n < 1) return attempt(n + 1);
+                        showApiFailure(url, err && err.name === 'AbortError' ? '请求超时（25s）' : '网络异常');
+                        throw err;
+                    });
+                }
+                return attempt(0);
+            };
+        })();
+
         let selectedTaskId = null;
-        let logPanelCollapsed = false;
+        let logPanelCollapsed = true;  // P2-11：空日志抽屉默认收起，不占移动视口
         let lastLogCount = 0;
         let taskFilter = 'all';
+
+        // ── 运维鉴权（CCKLINE-P1-2）：token 只存本次浏览器会话 ──
+        let _opsToken = (function () {
+            try { return sessionStorage.getItem('ops_token') || ''; } catch (e) { return ''; }
+        })();
+        function opsHeaders (extra) {
+            return Object.assign({ 'X-Ops-Token': _opsToken }, extra || {});
+        }
+        function opsGateShow (msg) {
+            const gate = document.getElementById('ops-auth-gate');
+            const body = document.getElementById('ops-private-body');
+            const el = document.getElementById('ops-auth-msg');
+            if (gate) gate.style.display = '';
+            if (body) body.style.display = 'none';
+            if (el && msg != null) el.textContent = msg;
+        }
+        function opsGateUnlock () {
+            const gate = document.getElementById('ops-auth-gate');
+            const body = document.getElementById('ops-private-body');
+            if (gate) gate.style.display = 'none';
+            if (body) body.style.display = '';
+        }
+        async function unlockOps () {
+            const input = document.getElementById('ops-token-input');
+            const msg = document.getElementById('ops-auth-msg');
+            const token = (input && input.value || '').trim();
+            if (!token) { if (msg) msg.textContent = '请输入 token'; return; }
+            try {
+                const res = await fetch('/api/task_defs', { headers: { 'X-Ops-Token': token } });
+                const data = await res.json();
+                if (!res.ok || !data.ok) {
+                    if (msg) msg.textContent = data.error || '鉴权失败';
+                    return;
+                }
+                _opsToken = token;
+                try { sessionStorage.setItem('ops_token', token); } catch (e) {}
+                if (input) input.value = '';
+                opsGateUnlock();
+                loadTaskDefs();
+                loadTasks();
+                loadTaskProgress();
+            } catch (e) {
+                if (msg) msg.textContent = '鉴权请求失败: ' + e.message;
+            }
+        }
 
         // ── P2-2 下钻展开/收起 ──
         function toggleDrill (id) {
@@ -232,9 +332,17 @@
 
         // ── 任务定义 ──
         async function loadTaskDefs () {
-            const res = await fetch('/api/task_defs');
+            if (!_opsToken) { opsGateShow(); return; }
+            const res = await fetch('/api/task_defs', { headers: opsHeaders() });
             const data = await res.json();
+            if (res.status === 403 || data.code === 'OPS_AUTH_REQUIRED') {
+                _opsToken = '';
+                try { sessionStorage.removeItem('ops_token'); } catch (e) {}
+                opsGateShow('授权已失效，请重新输入 OPS_API_TOKEN');
+                return;
+            }
             if (!data.ok) return;
+            opsGateUnlock();
             const grid = document.getElementById('task-def-grid');
             grid.innerHTML = Object.entries(data.defs).map(([key, t]) => `
         <div class="task-card">
@@ -248,9 +356,16 @@
 
         // ── 任务列表 ──
         async function loadTasks () {
+            if (!_opsToken) return;
             try {
-                const res = await fetch('/api/tasks?limit=50');
+                const res = await fetch('/api/tasks?limit=50', { headers: opsHeaders() });
                 const data = await res.json();
+                if (res.status === 403 || data.code === 'OPS_AUTH_REQUIRED') {
+                    _opsToken = '';
+                    try { sessionStorage.removeItem('ops_token'); } catch (e) {}
+                    opsGateShow('授权已失效，请重新输入 OPS_API_TOKEN');
+                    return;
+                }
                 if (!data.ok) return;
                 const filtered = filterTasks(data.tasks);
                 renderTaskList(filtered);
@@ -349,9 +464,23 @@
         }
 
         const _htmlEscapeMap = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
+        // 对象/数组安全转可读文本（审计 2026-12-28 P2-13）：
+        // 避免信号卡出现 [object Object]×6，同时不直出内部 JSON 键名
+        function toDisplayText (v) {
+            if (v == null) return '';
+            if (Array.isArray(v)) return v.map(toDisplayText).filter(Boolean).join('、');
+            if (typeof v === 'object') {
+                for (var k of ['text', 'label', 'name', 'title', 'summary', 'comment', 'desc', 'value']) {
+                    if (v[k] != null && typeof v[k] !== 'object') return String(v[k]);
+                }
+                return Object.values(v).map(toDisplayText).filter(Boolean).join(' · ');
+            }
+            return String(v);
+        }
+
         function escapeHtml (s) {
             if (s == null) return '';
-            return String(s).replace(/[&<>"']/g, c => _htmlEscapeMap[c]);
+            return toDisplayText(s).replace(/[&<>"']/g, c => _htmlEscapeMap[c]);
         }
 
         function formatFileSize (bytes) {
@@ -2466,7 +2595,7 @@
             try {
                 const res = await fetch('/api/tasks/start', {
                     method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
+                    headers: opsHeaders({ 'Content-Type': 'application/json' }),
                     body: JSON.stringify({ task_key: taskKey })
                 });
                 const data = await res.json();
@@ -2485,7 +2614,7 @@
         async function stopTask (taskId) {
             if (!confirm('确定停止此任务?')) return;
             try {
-                await fetch(`/api/tasks/${taskId}/stop`, { method: 'POST' });
+                await fetch(`/api/tasks/${taskId}/stop`, { method: 'POST', headers: opsHeaders() });
                 loadTasks();
             } catch (e) {
                 alert('停止失败: ' + e.message);
@@ -2577,7 +2706,7 @@
         // ── 任务进度 ──
         async function loadTaskProgress () {
             try {
-                const res = await fetch('/api/task_progress');
+                const res = await fetch('/api/task_progress', { headers: opsHeaders() });
                 const data = await res.json();
                 if (!data.ok) throw new Error(data.error);
                 const items = data.data;
@@ -2630,7 +2759,7 @@
         function renderWatchlist (items) {
             const box = document.getElementById('watchlist-content');
             if (!items || items.length === 0) {
-                box.innerHTML = '<div class="no-data">暂无追踪的代币，在「代币解锁测算」卡片点击「加入解锁追踪」即可添加。</div>';
+                box.innerHTML = '<div class="no-data">暂无追踪的代币。请先 <a href="#assets" style="color:#60a5fa">前往资产库</a> 选择币种并拉取「代币解锁测算」，在测算详情中点击「🔔 加入解锁追踪」按钮添加。</div>';
                 return;
             }
             // 排序：临近(approaching)最前，其次按解锁日期升序

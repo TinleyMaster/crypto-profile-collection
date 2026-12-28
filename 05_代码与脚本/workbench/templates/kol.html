@@ -511,21 +511,7 @@
 </head>
 
 <body>
-    <nav class="top-nav">
-        <div class="brand">
-            <span class="logo">◈</span>
-            <span>投研工作台</span>
-        </div>
-        <div class="nav-tabs">
-            <a class="nav-tab" href="/#assets">资产库</a>
-            <a class="nav-tab" href="/#market">行情</a>
-            <a class="nav-tab" href="/#unlock">解锁</a>
-            <a class="nav-tab" href="/#heat">热力</a>
-            <a class="nav-tab" href="/#backtest">回测</a>
-            <a class="nav-tab" href="/#tasks">任务</a>
-            <a class="nav-tab active" href="/kol">KOL</a>
-        </div>
-    </nav>
+    {% include '_global_nav.html' %}
     <div class="container">
         <header>
             <div>
@@ -585,6 +571,10 @@
                 <select id="filterProfile">
                     <option value="">全部博主</option>
                 </select>
+                <label style="display:inline-flex;align-items:center;gap:6px;font-size:13px;cursor:pointer">
+                    <input type="checkbox" id="collapseSameAccount" checked onchange="loadSignals()">
+                    折叠同账号刷屏（每账号默认 3 条）
+                </label>
                 <button class="secondary" onclick="loadSignals()">刷新</button>
             </div>
             <table>
@@ -604,7 +594,7 @@
                 </thead>
                 <tbody id="signalsTable">
                     <tr>
-                        <td colspan="9" class="loading">加载中...</td>
+                        <td colspan="10" class="loading">加载中...</td>
                     </tr>
                 </tbody>
             </table>
@@ -783,7 +773,34 @@
                     return;
                 }
 
-                tbody.innerHTML = data.map(s => {
+                // 同账号刷屏默认折叠（审计 2026-12-28 P2-14）：41/50 条来自同一账号时
+                // 默认仅显示前 3 条，其余以「展开」行按需加载，避免噪音淹没其他博主
+                const collapse = document.getElementById('collapseSameAccount')?.checked !== false;
+                let rows = data;
+                let foldedNotes = [];
+                if (collapse) {
+                    window.__kolExpandedAccounts = window.__kolExpandedAccounts || {};
+                    const counts = {};
+                    data.forEach(s => {
+                        const k = s.profile_nickname || '—';
+                        counts[k] = (counts[k] || 0) + 1;
+                    });
+                    const shown = {};
+                    rows = [];
+                    data.forEach(s => {
+                        const k = s.profile_nickname || '—';
+                        shown[k] = (shown[k] || 0) + 1;
+                        if (counts[k] > 3 && !window.__kolExpandedAccounts[k] && shown[k] > 3) {
+                            return;
+                        }
+                        if (counts[k] > 3 && shown[k] === 3 && !window.__kolExpandedAccounts[k]) {
+                            foldedNotes.push({ account: k, hidden: counts[k] - 3 });
+                        }
+                        rows.push(s);
+                    });
+                }
+
+                const renderRow = s => {
                     const time = new Date(s.posted_at || s.created_at).toLocaleString('zh-CN');
                     const typeTag = `<span class="tag tag-${s.post_type}">${typeLabel(s.post_type)}</span>`;
                     const dirTag = s.direction ? `<span class="tag tag-${s.direction}">${dirLabel(s.direction)}</span>` : '—';
@@ -807,7 +824,16 @@
                             <td><button class="btn" onclick="showSignalDetail(${s.signal_id})">详情</button></td>
                         </tr>
                     `;
-                }).join('');
+                };
+
+                let html = rows.map(renderRow).join('');
+                foldedNotes.forEach(n => {
+                    html += `<tr><td colspan="10" style="text-align:center;background:rgba(148,163,184,.08);color:#9ca3af;font-size:12px">
+                        「${escapeHtml(n.account)}」同账号另有 ${n.hidden} 条刷屏信号已折叠 ·
+                        <a href="javascript:void(0)" onclick="window.__kolExpandedAccounts['${escapeHtml(n.account).replace(/'/g, "\\'")}']=true;loadSignals()">展开该账号</a>
+                    </td></tr>`;
+                });
+                tbody.innerHTML = html;
             } catch (e) {
                 document.getElementById('signalsTable').innerHTML =
                     '<tr><td colspan="10" class="empty">加载失败</td></tr>';

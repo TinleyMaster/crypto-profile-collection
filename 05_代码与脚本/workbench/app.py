@@ -1208,9 +1208,12 @@ def api_catalysts():
     try:
         limit = min(int(request.args.get("limit", 8)), 50)
         window_days = min(int(request.args.get("window_days", 14)), 90)
+        # 去重前多取候选，避免跨媒体转载聚簇后不足 limit 条
+        candidate_limit = min(limit * 6, 200)
 
         from crypto_research.config import get_settings
         from crypto_research.db.conn import get_connection
+        from catalyst.direction_guard import dedup_events, guard_event_direction
         import psycopg.rows
 
         settings = get_settings(require_database=True)
@@ -1224,6 +1227,8 @@ def api_catalysts():
                         ac.title_cn,
                         ac.published_at,
                         COALESCE(ac.ai_event_type, ac.event_category, 'other') AS category,
+                        ac.rule_event_type,
+                        ac.ai_sentiment,
                         ac.source_code AS source,
                         ac.source_url,
                         COALESCE(ac.ai_summary, '') AS summary,
@@ -1255,9 +1260,10 @@ def api_catalysts():
                     WHERE ac.published_at >= NOW() - INTERVAL '1 day' * %s
                       AND ac.title IS NOT NULL
                       AND ac.title <> ''
+                      AND LOWER(ac.title) <> 'null'
                     ORDER BY ac.published_at DESC
                     LIMIT %s
-                """, (window_days, limit))
+                """, (window_days, candidate_limit))
                 events = [dict(r) for r in cur.fetchall()]
 
                 # 批量查每个事件的关联资产
@@ -1292,9 +1298,32 @@ def api_catalysts():
 
                     for e in events:
                         e["related_assets"] = assets_by_cat.get(e["catalyst_id"], [])
+                        # 方向守卫：security/delisting 规则层优先于 AI 情绪；
+                        # 转入交易所/安全事件标题覆盖 AI 的 bullish 误判
+                        direction, reason = guard_event_direction(
+                            title=e.get("title"),
+                            rule_event_type=e.get("rule_event_type"),
+                            ai_event_type=e.get("category"),
+                            ai_sentiment=e.get("ai_sentiment"),
+                            direction=e.get("direction"),
+                        )
+                        if reason:
+                            e["direction_raw"] = e.get("direction")
+                            e["direction"] = direction
+                            e["direction_guard_reason"] = reason
+                            rule = (e.get("rule_event_type") or "").lower()
+                            if rule in ("security", "delisting"):
+                                e["category"] = rule
                         # 格式化日期
                         if e.get("published_at"):
                             e["published_at"] = str(e["published_at"])
+
+                    # 事件流跨媒体去重：同一新闻多家转载按归一化标题聚类，
+                    # 合并簇内全部关联标的，保留最新一条为展示主卡
+                    events, dedup_removed = dedup_events(events)
+                    events = events[:limit]
+                else:
+                    dedup_removed = 0
 
                 # 总数
                 cur.execute("""
@@ -1303,6 +1332,7 @@ def api_catalysts():
                     WHERE ac.published_at >= NOW() - INTERVAL '1 day' * %s
                       AND ac.title IS NOT NULL
                       AND ac.title <> ''
+                      AND LOWER(ac.title) <> 'null'
                 """, (window_days,))
                 total = cur.fetchone()["cnt"]
 
@@ -1312,6 +1342,7 @@ def api_catalysts():
                 "events": events,
                 "total": total,
                 "window_days": window_days,
+                "dedup_removed": dedup_removed,
             }
         })
     except Exception as e:

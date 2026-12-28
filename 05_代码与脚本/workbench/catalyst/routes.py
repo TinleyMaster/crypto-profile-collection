@@ -19,6 +19,8 @@ import io
 from datetime import datetime, timezone
 from flask import Blueprint, Response, jsonify, request
 
+from .direction_guard import guard_signal
+
 # 路径兼容（Docker / 本地）
 if os.path.exists("/app/scripts/src"):
     SCRIPTS_SRC = Path("/app/scripts/src")
@@ -159,6 +161,12 @@ def _build_signal_query(args):
 
     where = ["1=1"]
     params = []
+
+    # 可动作池过期闸门（审计 2026-12-28 P1-4）：expires_at 已过的信号
+    # 不得留在默认 open 可动作列表；include_expired=1 可显式豁免（用于事后复盘）
+    include_expired = _parse_bool(args.get("include_expired")) is True
+    if not include_expired:
+        where.append("(s.expires_at IS NULL OR s.expires_at > NOW())")
 
     for key, col, val in (
         ("tier", "s.tier", tier),
@@ -457,6 +465,7 @@ SIGNAL_SELECT_COLS = """
     ac.ai_summary,
     ac.ai_sentiment,
     ac.ai_event_type AS event_type,
+    ac.rule_event_type,
     s.kind,
     s.base_strength,
     s.resonance_score,
@@ -805,6 +814,9 @@ def list_signals():
                 """
             rows = conn.execute(sql, params + [limit, offset]).fetchall()
             signals = _attach_outcome_context(conn, [_row_to_signal(dict(r)) for r in rows])
+            # 返回层方向/价格/过期守卫：规则层 security 优先于 AI；
+            # 稳定币锚定价不作为交易参数（审计 2026-12-28 P1-4/P1-5）
+            signals = [guard_signal(sig) for sig in signals]
 
         return jsonify({
             "ok": True,

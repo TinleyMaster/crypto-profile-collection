@@ -1031,10 +1031,15 @@ def onchain_alert_ranking():
                 candidate_cnt = len(ranked)
                 mkt = {}
                 if fast_path:
+                    # 先按金额排序截断再补行情（性能路径）；无市值代币沉底由下方统一重排
                     ranked.sort(key=lambda x: x["value_usd"], reverse=True)
-                    ranked = ranked[:limit]
+                    ranked = ranked[:max(limit * 3, 60)]
                     mkt = _fetch_latest_market(cur, [x["asset_id"] for x in ranked])
                     _attach_market(ranked, mkt)
+                    # P1-9：TMX 等无市值资产不得凭绝对金额排到榜首，沉底展示
+                    ranked.sort(key=lambda x: (not x["no_market_data"], x["value_usd"]),
+                                reverse=True)
+                    ranked = ranked[:limit]
                 else:
                     mkt = _fetch_latest_market(cur, [x["asset_id"] for x in ranked])
                     _attach_market(ranked, mkt)
@@ -1051,13 +1056,15 @@ def onchain_alert_ranking():
                     rkey = {"mcap": "mcap_ratio", "vol": "vol_ratio"}.get(sort)
                     if rkey is None:
                         ranked.sort(
-                            key=lambda x: (not (sink_low_liq and x["low_liq"]),
+                            key=lambda x: (not x["no_market_data"],
+                                           not (sink_low_liq and x["low_liq"]),
                                            x["value_usd"]),
                             reverse=True)
                     else:
                         # 缺分母（无市值/无成交额）的排最后；低流动沉底时排在更后
                         ranked.sort(
-                            key=lambda x: (not (sink_low_liq and x["low_liq"]),
+                            key=lambda x: (not x["no_market_data"],
+                                           not (sink_low_liq and x["low_liq"]),
                                            x[rkey] is not None, x[rkey] or 0.0,
                                            x["value_usd"]),
                             reverse=True)
@@ -1644,7 +1651,19 @@ def onchain_alert_meta():
                     WHERE exchange_name IS NOT NULL
                     ORDER BY 1
                 """)
-                exchanges = [r["family"] for r in cur.fetchall() if r["family"]]
+                raw_exchanges = [r["family"] for r in cur.fetchall() if r["family"]]
+                # P1-9：去重大小写别名（ACE/Ace、ByBit/Bybit），剔除已关停交易所
+                _DEFUNCT_EXCHANGES = {
+                    "ftx", "ftx.us", "bittrex", "cryptopia", "liquid",
+                    "huobi", "poloniex",
+                }
+                _ex_map: dict[str, str] = {}
+                for _name in raw_exchanges:
+                    _k = str(_name).strip().casefold()
+                    if not _k or _k in _DEFUNCT_EXCHANGES:
+                        continue
+                    _ex_map.setdefault(_k, str(_name).strip())
+                exchanges = sorted(_ex_map.values(), key=str.casefold)
                 freshness = _label_freshness(cur)
         return jsonify({
             "ok": True, "chains": chains, "exchanges": exchanges,

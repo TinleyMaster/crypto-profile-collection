@@ -6335,7 +6335,9 @@ def score_opportunities(overview: dict) -> dict:
     emo_score = emotion.get("score")
     if emo_score is not None and emo_score < t.get("emotion_fear_max", 50):
         btc_left_sources.append(("emotion", "long"))
-        left_metrics.append(f"恐贪 {emo_score:.0f}（恐惧区）")
+        # 口径区分：此处是合成情绪子分（0~100），不是 CMC/alternative.me 恐贪指数；
+        # 同屏曾出现「恐贪 15」与「恐贪 40」打架（CCKLINE-P1-3）。
+        left_metrics.append(f"合成情绪分 {emo_score:.0f}（恐惧区，非恐贪指数）")
     if onchain:
         ex = onchain.get("exchange_netflow") or {}
         if isinstance(ex, dict) and ex.get("status") == "ok":

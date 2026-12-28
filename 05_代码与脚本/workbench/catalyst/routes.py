@@ -11,6 +11,8 @@ from __future__ import annotations
 
 import os
 import sys
+import time
+import threading
 from pathlib import Path
 import csv
 import io
@@ -874,16 +876,34 @@ def get_signal_detail(signal_id):
 # 统计概览
 # ============================================================
 
+# P1-3：首页与决策台同屏 24h 新增曾出现 1432 / 1429 分钟级漂移。
+# 两个统计端点共享 60s 快照，保证同屏口径一致并给出快照时刻。
+_NEW_24H_LOCK = threading.Lock()
+_NEW_24H_SNAPSHOT = {"ts": 0.0, "value": None, "at": None}
+
+
+def _new_24h_count(conn):
+    now = time.monotonic()
+    with _NEW_24H_LOCK:
+        if now - _NEW_24H_SNAPSHOT["ts"] < 60 and _NEW_24H_SNAPSHOT["value"] is not None:
+            return _NEW_24H_SNAPSHOT["value"], _NEW_24H_SNAPSHOT["at"]
+    val = conn.execute("""
+        SELECT COUNT(*) AS cnt FROM biz.catalyst_signal
+        WHERE created_at >= NOW() - INTERVAL '24 hours'
+    """).fetchone()["cnt"]
+    at = datetime.now(timezone.utc).isoformat()
+    with _NEW_24H_LOCK:
+        _NEW_24H_SNAPSHOT.update({"ts": time.monotonic(), "value": val, "at": at})
+    return val, at
+
+
 @catalyst_bp.route("/stats")
 def get_stats():
     """催化剂信号统计概览（用于首屏卡片）。"""
     try:
         with db.get_conn() as conn:
-            # 24h 新增信号
-            new_24h = conn.execute("""
-                SELECT COUNT(*) AS cnt FROM biz.catalyst_signal
-                WHERE created_at >= NOW() - INTERVAL '24 hours'
-            """).fetchone()["cnt"]
+            # 24h 新增信号（与决策台共享 60s 快照）
+            new_24h, new_24h_at = _new_24h_count(conn)
 
             # open 信号按 tier 分布
             tier_dist = conn.execute("""
@@ -946,6 +966,7 @@ def get_stats():
             "ok": True,
             "stats": {
                 "new_24h": new_24h,
+                "new_24h_snapshot_at": new_24h_at,
                 "new_24h_tier_A": today_a,
                 "total_open": total_open,
                 "avg_score": avg_score,
@@ -984,10 +1005,7 @@ def get_overview():
             """).fetchall()
             status_counts = {str(r["status"]): r["cnt"] for r in status_rows}
 
-            new_24h = conn.execute("""
-                SELECT COUNT(*) AS cnt FROM biz.catalyst_signal
-                WHERE created_at >= NOW() - INTERVAL '24 hours'
-            """).fetchone()["cnt"]
+            new_24h, new_24h_at = _new_24h_count(conn)
 
             avg_row = conn.execute("""
                 SELECT AVG(composite_score) AS v FROM biz.catalyst_signal
@@ -1036,6 +1054,7 @@ def get_overview():
                 "actionable_events": ev["actionable_events"],
                 "watch_events": ev["watch_events"],
                 "new_24h": new_24h,
+                "new_24h_snapshot_at": new_24h_at,
                 "avg_score": avg_score,
                 "source_count_7d": source_count,
                 "g5_coverage_pct": g5_coverage_pct,

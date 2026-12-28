@@ -1,5 +1,5 @@
         let selectedTaskId = null;
-        let logPanelCollapsed = false;
+        let logPanelCollapsed = true;  // P2-11：空日志抽屉默认收起，不占移动视口
         let lastLogCount = 0;
         let taskFilter = 'all';
 
@@ -2690,7 +2690,7 @@
         function renderWatchlist (items) {
             const box = document.getElementById('watchlist-content');
             if (!items || items.length === 0) {
-                box.innerHTML = '<div class="no-data">暂无追踪的代币，在「代币解锁测算」卡片点击「加入解锁追踪」即可添加。</div>';
+                box.innerHTML = '<div class="no-data">暂无追踪的代币。请先 <a href="#assets" style="color:#60a5fa">前往资产库</a> 选择币种并拉取「代币解锁测算」，在测算详情中点击「🔔 加入解锁追踪」按钮添加。</div>';
                 return;
             }
             // 排序：临近(approaching)最前，其次按解锁日期升序

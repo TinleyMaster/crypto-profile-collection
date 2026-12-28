@@ -356,7 +356,7 @@ def list_signals(
         "FROM biz.kol_signal s "
         "JOIN biz.kol_post p ON s.post_id = p.post_id "
         "JOIN biz.kol_profile pr ON s.profile_id = pr.profile_id "
-        "WHERE 1=1"
+        "WHERE 1=1 AND NOT (s.asset_id IS NULL AND s.direction IS NOT NULL)"
     )
     params: list = []
     if profile_id:

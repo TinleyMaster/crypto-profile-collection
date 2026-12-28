@@ -1216,6 +1216,8 @@ def api_catalysts():
         from catalyst.direction_guard import (
             dedup_events, guard_event_direction, is_meaningful_event_title,
         )
+        # 展示层与写入口共用同一份非代币缩写黑名单，防止历史错连行（BRCA/DEX 等）漏出
+        from catalyst.linker import _NON_TOKEN_ABBREVIATIONS as NON_TOKEN_SYMBOLS
         import psycopg.rows
 
         settings = get_settings(require_database=True)
@@ -1284,13 +1286,14 @@ def api_catalysts():
                         FROM biz.catalyst_impact ci
                         JOIN core.asset a ON a.asset_id = ci.asset_id
                         WHERE ci.catalyst_id = ANY(%s)
+                          AND UPPER(COALESCE(a.canonical_symbol, '')) <> ALL(%s)
                         ORDER BY ci.catalyst_id,
                                  CASE ci.impact_strength
                                      WHEN 'strong' THEN 3
                                      WHEN 'medium' THEN 2
                                      ELSE 1
                                  END DESC
-                    """, (cat_ids,))
+                    """, (cat_ids, list(NON_TOKEN_SYMBOLS)))
                     assets_by_cat = {}
                     for row in cur.fetchall():
                         cid = row["catalyst_id"]
@@ -1314,7 +1317,10 @@ def api_catalysts():
                             "SELECT asset_id, canonical_symbol FROM core.asset WHERE asset_id = ANY(%s)",
                             (primary_ids,),
                         )
-                        primary_symbols = {r["asset_id"]: r["canonical_symbol"] for r in cur.fetchall()}
+                        primary_symbols = {
+                            r["asset_id"]: r["canonical_symbol"] for r in cur.fetchall()
+                            if str(r["canonical_symbol"] or "").upper() not in NON_TOKEN_SYMBOLS
+                        }
                     for e in events:
                         if not assets_by_cat.get(e["catalyst_id"]) and e.get("primary_asset_id") in primary_symbols:
                             assets_by_cat[e["catalyst_id"]] = [{

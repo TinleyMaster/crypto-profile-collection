@@ -152,5 +152,36 @@ check("@media (max-width: 600px)" in css and "flex-wrap: wrap;" in css
       and ".oa-kol {" in css and ".top-nav {" in css,
       "P2-15 窄视口主资产行换行与导航两行布局")
 
+# ── 刀 J：KOL 无标的幽灵方向信号 ──────────────────────────────
+from kol.runner import sanitize_ghost_signal_direction  # noqa: E402
+
+_ghost = {"post_id": 321307, "asset_id": None, "direction": "long", "post_type": "analysis"}
+check(sanitize_ghost_signal_direction(_ghost) is True and _ghost["direction"] is None,
+      "无标的 + 有方向的幽灵信号被清方向（保留行避免重复分类）")
+_valid = {"post_id": 1, "asset_id": 1127, "direction": "long"}
+check(sanitize_ghost_signal_direction(_valid) is False and _valid["direction"] == "long",
+      "正常有标的信号方向不受影响")
+_no_dir = {"post_id": 2, "asset_id": None, "direction": None}
+check(sanitize_ghost_signal_direction(_no_dir) is False, "无方向噪声行不被改动")
+
+_kol_db = (HERE / "kol" / "db.py").read_text(encoding="utf-8")
+_kol_routes = (HERE / "kol" / "routes.py").read_text(encoding="utf-8")
+check("NOT (s.asset_id IS NULL AND s.direction IS NOT NULL)" in _kol_db,
+      "KOL 列表层过滤存量幽灵方向信号")
+check("NOT (asset_id IS NULL AND direction IS NOT NULL)" in _kol_routes,
+      "KOL 统计计数与列表口径一致")
+check("AND s.asset_id IS NOT NULL " in _kol_db and "AND s.direction IN ('long', 'short')" in _kol_db,
+      "邮件告警/实盘链路已有资产与方向双守卫（无误发风险）")
+
+_app_src = (HERE / "app.py").read_text(encoding="utf-8")
+check("_NON_TOKEN_ABBREVIATIONS as NON_TOKEN_SYMBOLS" in _app_src
+      and "<> ALL(%s)" in _app_src,
+      "催化剂展示层复用写入口非代币黑名单，历史 BRCA/DEX 错连不外泄")
+
+_cat_after = APP.app.test_client().get("/api/catalysts?limit=50").get_json()["data"]
+_bad = [a["symbol"] for e in _cat_after["events"] for a in e.get("related_assets", [])
+        if a.get("symbol") in ("BRCA", "DEX", "CEX", "ETF", "GDP", "CPI", "FOMC")]
+check(not _bad, "线上同 DB 事件流无非代币缩写错连标的", str(_bad[:5]))
+
 print(f"\n结果: {PASS} passed / {FAIL} failed")
 sys.exit(1 if FAIL else 0)

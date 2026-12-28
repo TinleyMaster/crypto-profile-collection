@@ -102,10 +102,13 @@ def get_stats():
             "SELECT COUNT(*) as cnt FROM biz.kol_post"
         ).fetchone()["cnt"]
         total_signals = conn.execute(
-            "SELECT COUNT(*) as cnt FROM biz.kol_signal"
+            "SELECT COUNT(*) as cnt FROM biz.kol_signal "
+            "WHERE NOT (asset_id IS NULL AND direction IS NOT NULL)"
         ).fetchone()["cnt"]
         prediction_signals = conn.execute(
-            "SELECT COUNT(*) as cnt FROM biz.kol_signal WHERE post_type = 'prediction'"
+            "SELECT COUNT(*) as cnt FROM biz.kol_signal "
+            "WHERE post_type = 'prediction' "
+            "  AND NOT (asset_id IS NULL AND direction IS NOT NULL)"
         ).fetchone()["cnt"]
         alerts_sent = conn.execute(
             "SELECT COUNT(*) as cnt FROM biz.kol_signal WHERE is_alerted = TRUE"

@@ -267,6 +267,18 @@ def _crawl_one_profile(scraper, profile: dict, stats: dict,
             stats["errors"].append(f"催化剂写入失败 {nickname}: {e}")
 
 
+def sanitize_ghost_signal_direction(signal_data: dict) -> bool:
+    """无标的（asset_id 为空）却带方向 = 幽灵交易信号，清空 direction。
+
+    保留信号行本身：list_posts_pending_ai 以「post_id 不在 kol_signal」判定待分类，
+    若跳过插入，该帖会每轮重新进入 AI 分类队列、持续消耗 token。
+    """
+    if signal_data.get("asset_id") is None and signal_data.get("direction"):
+        signal_data["direction"] = None
+        return True
+    return False
+
+
 def _process_pending_ai(stats: dict, batch_size: int = 20) -> None:
     """处理待 AI 分类的帖子（批量处理，省 token）。"""
     pending = db.list_posts_pending_ai(limit=batch_size)
@@ -315,6 +327,10 @@ def _process_pending_ai(stats: dict, batch_size: int = 20) -> None:
                 "asset_id": asset_id,
                 **{k: v for k, v in result.items() if not k.startswith("_")},
             }
+
+            if sanitize_ghost_signal_direction(signal_data):
+                stats["ghost_direction_cleared"] = stats.get("ghost_direction_cleared", 0) + 1
+                print(f"[KOL][runner]   无标的信号已清方向: post_id={post_id}")
 
             signal = db.insert_signal(signal_data)
             db.mark_post_ai_ok(post_id)

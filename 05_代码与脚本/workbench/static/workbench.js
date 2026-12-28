@@ -3,6 +3,51 @@
         let lastLogCount = 0;
         let taskFilter = 'all';
 
+        // ── 运维鉴权（CCKLINE-P1-2）：token 只存本次浏览器会话 ──
+        let _opsToken = (function () {
+            try { return sessionStorage.getItem('ops_token') || ''; } catch (e) { return ''; }
+        })();
+        function opsHeaders (extra) {
+            return Object.assign({ 'X-Ops-Token': _opsToken }, extra || {});
+        }
+        function opsGateShow (msg) {
+            const gate = document.getElementById('ops-auth-gate');
+            const body = document.getElementById('ops-private-body');
+            const el = document.getElementById('ops-auth-msg');
+            if (gate) gate.style.display = '';
+            if (body) body.style.display = 'none';
+            if (el && msg != null) el.textContent = msg;
+        }
+        function opsGateUnlock () {
+            const gate = document.getElementById('ops-auth-gate');
+            const body = document.getElementById('ops-private-body');
+            if (gate) gate.style.display = 'none';
+            if (body) body.style.display = '';
+        }
+        async function unlockOps () {
+            const input = document.getElementById('ops-token-input');
+            const msg = document.getElementById('ops-auth-msg');
+            const token = (input && input.value || '').trim();
+            if (!token) { if (msg) msg.textContent = '请输入 token'; return; }
+            try {
+                const res = await fetch('/api/task_defs', { headers: { 'X-Ops-Token': token } });
+                const data = await res.json();
+                if (!res.ok || !data.ok) {
+                    if (msg) msg.textContent = data.error || '鉴权失败';
+                    return;
+                }
+                _opsToken = token;
+                try { sessionStorage.setItem('ops_token', token); } catch (e) {}
+                if (input) input.value = '';
+                opsGateUnlock();
+                loadTaskDefs();
+                loadTasks();
+                loadTaskProgress();
+            } catch (e) {
+                if (msg) msg.textContent = '鉴权请求失败: ' + e.message;
+            }
+        }
+
         // ── P2-2 下钻展开/收起 ──
         function toggleDrill (id) {
             const panel = document.getElementById(id);
@@ -232,9 +277,17 @@
 
         // ── 任务定义 ──
         async function loadTaskDefs () {
-            const res = await fetch('/api/task_defs');
+            if (!_opsToken) { opsGateShow(); return; }
+            const res = await fetch('/api/task_defs', { headers: opsHeaders() });
             const data = await res.json();
+            if (res.status === 403 || data.code === 'OPS_AUTH_REQUIRED') {
+                _opsToken = '';
+                try { sessionStorage.removeItem('ops_token'); } catch (e) {}
+                opsGateShow('授权已失效，请重新输入 OPS_API_TOKEN');
+                return;
+            }
             if (!data.ok) return;
+            opsGateUnlock();
             const grid = document.getElementById('task-def-grid');
             grid.innerHTML = Object.entries(data.defs).map(([key, t]) => `
         <div class="task-card">
@@ -248,9 +301,16 @@
 
         // ── 任务列表 ──
         async function loadTasks () {
+            if (!_opsToken) return;
             try {
-                const res = await fetch('/api/tasks?limit=50');
+                const res = await fetch('/api/tasks?limit=50', { headers: opsHeaders() });
                 const data = await res.json();
+                if (res.status === 403 || data.code === 'OPS_AUTH_REQUIRED') {
+                    _opsToken = '';
+                    try { sessionStorage.removeItem('ops_token'); } catch (e) {}
+                    opsGateShow('授权已失效，请重新输入 OPS_API_TOKEN');
+                    return;
+                }
                 if (!data.ok) return;
                 const filtered = filterTasks(data.tasks);
                 renderTaskList(filtered);
@@ -2466,7 +2526,7 @@
             try {
                 const res = await fetch('/api/tasks/start', {
                     method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
+                    headers: opsHeaders({ 'Content-Type': 'application/json' }),
                     body: JSON.stringify({ task_key: taskKey })
                 });
                 const data = await res.json();
@@ -2485,7 +2545,7 @@
         async function stopTask (taskId) {
             if (!confirm('确定停止此任务?')) return;
             try {
-                await fetch(`/api/tasks/${taskId}/stop`, { method: 'POST' });
+                await fetch(`/api/tasks/${taskId}/stop`, { method: 'POST', headers: opsHeaders() });
                 loadTasks();
             } catch (e) {
                 alert('停止失败: ' + e.message);
@@ -2577,7 +2637,7 @@
         // ── 任务进度 ──
         async function loadTaskProgress () {
             try {
-                const res = await fetch('/api/task_progress');
+                const res = await fetch('/api/task_progress', { headers: opsHeaders() });
                 const data = await res.json();
                 if (!data.ok) throw new Error(data.error);
                 const items = data.data;

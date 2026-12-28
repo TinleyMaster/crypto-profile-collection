@@ -12784,8 +12784,10 @@ def get_cm_mvrv_dashboard() -> dict:
                 mvrv_col = 'p.mvrv'
                 need_d_in_cte = False
             else:
-                # Fallback: 从 cm_asset_onchain_daily 计算（需要 CTE 内 JOIN d）
-                mvrv_col = "d.cap_mrkt_cur_usd / NULLIF(d.sply_cur, 0)"
+                # Fallback: 真 MVRV 在 cm_asset_onchain_daily.cap_mvrv_cur。
+                # 历史 bug：曾用 cap_mrkt_cur_usd / sply_cur（= 价格 USD/币）充当 MVRV，
+                # 导致 BTC 显示 49214.60 而非 0.995（CCKLINE-P1-1）。
+                mvrv_col = "d.cap_mvrv_cur"
                 need_d_in_cte = True
             
             if 'mvrv_pct_full' in available_cols:
@@ -12827,9 +12829,13 @@ def get_cm_mvrv_dashboard() -> dict:
     for r in rows:
         if metric_date is None and r.get("metric_date"):
             metric_date = r["metric_date"].isoformat() if hasattr(r["metric_date"], "isoformat") else str(r["metric_date"])
+        mvrv_val = float(r["cap_mvrv_cur"]) if r["cap_mvrv_cur"] is not None else None
+        # 语义护栏：MVRV = 市值/已实现市值，正常 0~100；价格等异常量纲一律不输出
+        if mvrv_val is not None and not (0 < mvrv_val < 100):
+            mvrv_val = None
         cm_mvrv.append({
             "symbol": r["cm_symbol"],
-            "value": float(r["cap_mvrv_cur"]) if r["cap_mvrv_cur"] is not None else None,
+            "value": mvrv_val,
             "pct_full": float(r["mvrv_pct_full"]) if r["mvrv_pct_full"] is not None else None,
             "extreme": r["extreme"] or "NONE",
         })

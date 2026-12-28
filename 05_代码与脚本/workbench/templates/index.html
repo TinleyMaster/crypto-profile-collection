@@ -549,9 +549,23 @@
             <!-- #tasks 调度 & 任务 -->
             <section id="tasks" class="module-card" aria-label="调度与任务">
                 <div class="module-header">
-                    <h2>⚙️ 调度 &amp; 任务</h2>
-                    <p class="module-desc">运维入口（不进每日汇总）：任务进度监控、启动新任务、查看历史任务列表</p>
+                    <h2>⚙️ 调度 &amp; 任务（运维）</h2>
+                    <p class="module-desc">仅授权运维可见：任务进度、启动与历史任务</p>
                 </div>
+
+                <!-- 运维鉴权门控：未授权不渲染任务定义/按钮/内部说明 -->
+                <div id="ops-auth-gate" style="padding:18px 16px;border:1px solid #374151;border-radius:8px;background:#111827;margin-bottom:16px">
+                    <div style="font-size:14px;color:#e6e9ef;margin-bottom:8px">🔒 运维区需要授权</div>
+                    <div style="font-size:12px;color:#9ca3af;margin-bottom:10px">请输入服务端 OPS_API_TOKEN 后解锁任务列表与操作入口（仅保存在本次浏览器会话）。</div>
+                    <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+                        <input id="ops-token-input" type="password" placeholder="OPS_API_TOKEN"
+                            style="background:#0b1220;border:1px solid #374151;border-radius:6px;color:#e6e9ef;padding:7px 10px;min-width:220px">
+                        <button type="button" onclick="unlockOps()"
+                            style="background:#2563eb;border:0;border-radius:6px;color:#fff;padding:8px 14px;cursor:pointer">解锁运维区</button>
+                    </div>
+                    <div id="ops-auth-msg" style="font-size:12px;color:#f87171;margin-top:8px"></div>
+                </div>
+                <div id="ops-private-body" style="display:none">
 
                 <!-- 任务进度 -->
                 <h3 style="margin:0 0 8px 0;font-size:15px;color:#e6e9ef">📈 任务进度</h3>
@@ -578,6 +592,7 @@
                     <span class="refresh-note">每 3 秒自动刷新</span>
                 </div>
                 <div class="task-list" id="task-list"></div>
+                </div><!-- /#ops-private-body -->
             </section>
         </div>
 

@@ -70,7 +70,7 @@ def get_cross_validation_data(asset_id: int | None) -> dict:
             # 1. 未来 7 天解锁
             row = conn.execute(
                 "SELECT unlock_date, unlock_amount, unlock_pct_of_supply "
-                "FROM biz.asset_unlock_event "
+                "FROM biz.v_unlock_event_canonical "
                 "WHERE asset_id = %s "
                 "  AND unlock_date >= CURRENT_DATE "
                 "  AND unlock_date <= CURRENT_DATE + INTERVAL '7 days' "

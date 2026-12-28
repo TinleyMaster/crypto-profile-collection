@@ -327,8 +327,10 @@ def _performance_summary(conn):
             f"24h 超 ±{EXCESS_24H_BOUND:.0f}% 的异常样本；仅 L1/klines 样本含 72h 结算。"
         ),
         "note_coverage": (
-            "⚠️ 后验数据仅覆盖已结算历史事件；当前 open 信号尚无对应结算样本，"
-            "卡片显示的是「同类型历史基准」，不是该条信号的实测结果。"
+            "⚠️ 后验覆盖至 "
+            + (g["latest_base"].isoformat()[:10] if g["latest_base"] else "未知")
+            + f"，未结算缺口 {max(0, (sig['min_open_catalyst_id'] or 0) - (g['latest_catalyst_id'] or 0)):,} 个事件；"
+            "当前 open 信号尚无对应结算样本，卡片显示的是「同类型历史基准」，不是该条信号的实测结果。"
         ),
     }
 

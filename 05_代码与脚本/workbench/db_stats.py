@@ -3427,7 +3427,7 @@ def _build_structured_metrics_inner(snapshot: dict, asset_id: int) -> dict:
                 cur.execute("""
                     SELECT unlock_date, unlock_amount, unlock_ratio_total,
                            unlock_ratio_mcap, unlock_value_usd
-                    FROM biz.asset_unlock_event
+                    FROM biz.v_unlock_event_canonical
                     WHERE asset_id = %s AND unlock_date >= CURRENT_DATE
                     ORDER BY unlock_date ASC LIMIT 1
                 """, (asset_id,))
@@ -8944,7 +8944,7 @@ def generate_research_thesis(asset_id: int, log=None) -> dict:
                 cur.execute(
                     """SELECT unlock_date, unlock_amount, unlock_ratio_total,
                               unlock_ratio_mcap, unlock_value_usd
-                       FROM biz.asset_unlock_event
+                       FROM biz.v_unlock_event_canonical
                        WHERE asset_id = %s AND unlock_date >= CURRENT_DATE
                        ORDER BY unlock_date ASC LIMIT 1""",
                     (asset_id,),
@@ -10160,7 +10160,7 @@ def _get_next_unlock_recomputed(asset_id: int) -> dict | None:
             with conn.cursor(row_factory=psycopg.rows.dict_row) as cur:
                 cur.execute("""
                     SELECT unlock_date, unlock_amount, unlock_ratio_total, unlock_value_usd
-                    FROM biz.asset_unlock_event
+                    FROM biz.v_unlock_event_canonical
                     WHERE asset_id = %s AND unlock_date >= CURRENT_DATE
                     ORDER BY unlock_date ASC LIMIT 1
                 """, (asset_id,))
@@ -12730,7 +12730,7 @@ def get_diff_attribution(asset_id: int, diff_date: str | None = None,
                         unlock_value_usd,
                         unlock_pct_supply,
                         description
-                    FROM biz.asset_unlock_event
+                    FROM biz.v_unlock_event_canonical
                     WHERE asset_id = %s
                       AND unlock_date BETWEEN %s::DATE - INTERVAL '3 days'
                                           AND %s::DATE + INTERVAL '7 days'

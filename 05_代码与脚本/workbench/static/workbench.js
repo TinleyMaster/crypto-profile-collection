@@ -5603,6 +5603,7 @@
 
             const highItems = riskList.filter(function (o) { return signalLevelOf(o) === 'high'; });
             const medItems = riskList.filter(function (o) { return signalLevelOf(o) === 'medium'; });
+            const lowItems = riskList.filter(function (o) { return signalLevelOf(o) === 'low'; });
             const total = riskList.length;
 
             countEl.textContent = total > 0 ? total + ' 条风险' : '0 条';
@@ -5623,11 +5624,11 @@
             var renderList = [];
             var collapsedCount = 0;
             if (total > COLLAPSE_THRESHOLD && !showAll) {
-                var maxMed = Math.max(0, COLLAPSE_THRESHOLD - highItems.length);
-                renderList = highItems.concat(medItems.slice(0, maxMed));
-                collapsedCount = medItems.length - maxMed + riskList.filter(function (o) { return !highItems.includes(o) && !medItems.includes(o); }).length;
+                // 按 high → medium → low 排序后截断，保证 high 全展示且 low 不被静默丢弃
+                renderList = highItems.concat(medItems, lowItems).slice(0, COLLAPSE_THRESHOLD);
+                collapsedCount = total - renderList.length;
             } else {
-                renderList = highItems.concat(medItems);
+                renderList = highItems.concat(medItems, lowItems);
             }
 
             let html = '<div class="signal-list">';
@@ -6884,7 +6885,25 @@
                 if (cov.latest_base_time) {
                     sub += ' · 历史后验覆盖至 ' + String(cov.latest_base_time).slice(0, 10);
                 }
+                var gapEvents = Number(cov.gap_events || 0);
+                if (gapEvents > 0) {
+                    sub += ' · 未结算缺口 ' + gapEvents.toLocaleString() + ' 个事件';
+                }
                 document.getElementById('cat-portal-sub').textContent = sub;
+
+                // P1-8：后验覆盖边界与缺口前置到统计卡，避免历史命中率被误读为最新战绩
+                var covBanner = document.getElementById('cat-coverage-banner');
+                if (covBanner) {
+                    if (gapEvents > 0) {
+                        covBanner.style.display = '';
+                        covBanner.textContent = '⚠️ 后验覆盖至 '
+                            + (cov.latest_base_time ? String(cov.latest_base_time).slice(0, 10) : '未知')
+                            + '，未结算缺口 ' + gapEvents.toLocaleString()
+                            + ' 个事件；上方 72h 历史命中率仅基于已结算样本，不代表最新信号表现。';
+                    } else {
+                        covBanner.style.display = 'none';
+                    }
+                }
 
                 document.getElementById('cat-stat-active').textContent = _catTxt(o.actionable_open, '—');
                 document.getElementById('cat-stat-active-ev').textContent = _catTxt(o.actionable_events, '—');

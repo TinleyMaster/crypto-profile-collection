@@ -4689,7 +4689,7 @@ def _upcoming_unlocks(
                 cur.execute("""
                     SELECT u.asset_id, a.canonical_symbol,
                            u.unlock_value_usd, u.unlock_date, u.unlock_ratio_mcap
-                    FROM biz.asset_unlock_event u
+                    FROM biz.v_unlock_event_canonical u
                     JOIN core.asset a ON a.asset_id = u.asset_id
                     WHERE u.unlock_date BETWEEN NOW() AND NOW() + make_interval(days => %s)
                       AND u.unlock_value_usd IS NOT NULL
@@ -8582,7 +8582,7 @@ def fetch_upcoming_unlocks(days: int = 14) -> dict:
                            e.beneficiary_type, e.source_code,
                            a.canonical_symbol AS symbol, a.canonical_name AS name,
                            a.market_cap_rank, a.circulating_supply, a.total_supply
-                    FROM biz.asset_unlock_event e
+                    FROM biz.v_unlock_event_canonical e
                     JOIN core.asset a ON a.asset_id = e.asset_id
                     WHERE e.unlock_date >= CURRENT_DATE
                       AND e.unlock_date <= CURRENT_DATE + (%s || ' days')::INTERVAL
@@ -10308,7 +10308,7 @@ def fetch_event_calendar() -> dict:
                            u.unlock_amount, u.unlock_ratio_mcap,
                            u.unlock_type,
                            'unlock' AS event_type
-                    FROM biz.asset_unlock_event u
+                    FROM biz.v_unlock_event_canonical u
                     JOIN core.asset a ON a.asset_id = u.asset_id
                     WHERE u.unlock_date > CURRENT_TIMESTAMP
                       AND u.unlock_date < CURRENT_TIMESTAMP + INTERVAL '33 days'

@@ -216,10 +216,85 @@ def is_expired(expires_at, now: datetime | None = None) -> bool:
     return expires_at < now
 
 
+_TRADE_PARAM_KEYS = (
+    "entry_price", "stop_loss", "take_profit", "entry_trigger",
+    "entry_trigger_price", "rr_ratio",
+)
+
+# 展示层 / API 层共同拦截的占位标题（含字面 "null"）
+_JUNK_TITLE_RE = re.compile(
+    r"^(?:null|none|undefined|n/?a|tl;?dr|\[object object\]|"
+    r"作者[:：]?\S{0,12}|编译[:：]?\S{0,12}|快讯|资讯|转载|来源[:：]?\S{0,12})$",
+    re.IGNORECASE,
+)
+
+
+def is_displayable_title(title: str | None) -> bool:
+    """标题是否可在 API / 展示层外泄（字面 null、占位、纯署名一律拦截）。"""
+    raw = (title or "").strip()
+    if not raw:
+        return False
+    return not _JUNK_TITLE_RE.match(raw)
+
+
+def _as_float(v):
+    if v is None:
+        return None
+    try:
+        f = float(v)
+    except (TypeError, ValueError):
+        return None
+    return None if f != f or f <= 0 else f
+
+
+def _clear_trade_params(sig: dict, reason: str) -> None:
+    """清空全部交易参数并保留 *_raw 供审计追溯。"""
+    for k in _TRADE_PARAM_KEYS:
+        if sig.get(k) is not None:
+            sig[k + "_raw"] = sig[k]
+            sig[k] = None
+    sig["price_guard_reason"] = sig.get("price_guard_reason") or reason
+
+
+def _downgrade_tier(sig: dict, reason: str) -> None:
+    if sig.get("tier") in ("A", "B"):
+        sig["tier_raw"] = sig.get("tier")
+        sig["tier"] = "C"
+    sig["actionable"] = False
+    sig["tier_guard_reason"] = sig.get("tier_guard_reason") or reason
+
+
+def has_direction_price_conflict(direction: str | None, entry, stop, take_profit) -> bool:
+    """方向 ↔ 入场/止损/目标一致性校验。
+
+    bullish: stop < entry < take_profit；bearish: take_profit < entry < stop。
+    仅比较实际存在的参数（缺参不算矛盾），任一既有参数违反方向即判冲突。
+    """
+    d = (direction or "").strip().lower()
+    e = _as_float(entry)
+    if d not in ("bullish", "bearish") or e is None:
+        return False
+    sl = _as_float(stop)
+    tp = _as_float(take_profit)
+    if d == "bullish":
+        return (sl is not None and sl >= e) or (tp is not None and tp <= e)
+    return (tp is not None and tp >= e) or (sl is not None and sl <= e)
+
+
 def guard_signal(sig: dict) -> dict:
-    """在返回层对单条催化剂信号应用方向 + 价格 + 过期守卫（原地修改并返回）。"""
+    """返回层统一守卫：类别闸门 + 方向校正 + 价格一致性 + 稳定币参数 + 标题清洗（原地修改）。"""
+    from .asset_class import CRYPTO_NATIVE, classify_asset, is_actionable_asset
+
+    # 0) 标题字面 "null" / 占位不得外泄
+    for k in ("catalyst_title", "catalyst_title_cn", "title"):
+        if k in sig and sig[k] is not None and not is_displayable_title(str(sig[k])):
+            sig[k + "_raw"] = sig[k]
+            sig[k] = None
+            sig["title_guard_reason"] = "占位/字面 null 标题已拦截"
+
+    title = sig.get("catalyst_title") or sig.get("catalyst_title_cn") or sig.get("title")
     guard = guard_event_direction(
-        title=sig.get("catalyst_title") or sig.get("catalyst_title_cn") or sig.get("title"),
+        title=title,
         rule_event_type=sig.get("rule_event_type"),
         ai_event_type=sig.get("event_type") or sig.get("ai_event_type"),
         ai_sentiment=sig.get("ai_sentiment"),
@@ -231,28 +306,151 @@ def guard_signal(sig: dict) -> dict:
         sig["direction_guard_reason"] = guard[1]
         sig["direction_overridden"] = True
 
-    ep = sig.get("entry_price")
-    if ep is not None and not is_tradable_price(ep):
-        sig["entry_price_raw"] = ep
-        sig["entry_price"] = None
-        sig["rr_ratio"] = None
-        sig["price_guard_reason"] = "稳定币/非法锚定价不作为交易参数"
+    # 1) 资产类别闸门（结构化类别全排，非 crypto_native 一律降级并清空交易参数）
+    asset_class = sig.get("asset_class") or classify_asset(
+        sig.get("asset_type"), sig.get("asset_name"), sig.get("symbol"), sig.get("categories")
+    )
+    # asset_type 硬标记为 stablecoin 时以库表为准，避免上游 asset_class 漂移
+    if (sig.get("asset_type") or "").strip().lower() == "stablecoin":
+        asset_class = "stablecoin"
+    sig["asset_class"] = asset_class
+    if not is_actionable_asset(asset_class):
+        _downgrade_tier(sig, f"资产类别={asset_class}，非原生加密标的不得进可动作池")
+        _clear_trade_params(sig, f"资产类别={asset_class}，不生成交易参数")
+        sig["asset_class_guard"] = True
+        if asset_class == "stablecoin":
+            sig["stablecoin_guard"] = True
+        if is_equity_news_proxy_asset(sig.get("asset_name"), title):
+            sig["proxy_stock_guard"] = True
+            sig["tier_guard_reason"] = (
+                (sig.get("tier_guard_reason") or "") + "；同名代理资产与公司新闻不匹配"
+            ).strip("；")
 
-    # 传统公司新闻误连同名代币化股票/股票主题代理资产：不得作为 A/B 可动作交易参数
-    title = sig.get("catalyst_title") or sig.get("catalyst_title_cn") or sig.get("title")
-    if is_equity_news_proxy_asset(sig.get("asset_name"), title):
-        sig["tier_raw"] = sig.get("tier")
-        if sig.get("tier") in ("A", "B"):
-            sig["tier"] = "C"
-        sig["proxy_stock_guard"] = True
-        sig["tier_guard_reason"] = "公司新闻与同名代币化/主题代理资产不匹配，交易参数不可用"
-        for k in ("entry_price", "stop_loss", "take_profit", "rr_ratio"):
-            if sig.get(k) is not None:
-                sig[k + "_raw"] = sig[k]
-                sig[k] = None
-        sig["price_guard_reason"] = sig.get("price_guard_reason") or "同名代理资产不作为交易参数"
+    # 2) 稳定币/锚定价区间：任意交易参数落入锚定价范围即清空全部 5 项
+    params = [_as_float(sig.get(k)) for k in _TRADE_PARAM_KEYS]
+    if asset_class == CRYPTO_NATIVE and any(
+        v is not None and _STABLE_PRICE_LO <= v <= _STABLE_PRICE_HI for v in params
+    ):
+        _clear_trade_params(sig, "稳定币/非法锚定价不作为交易参数")
+        sig["stablecoin_guard"] = True
+
+    # 3) 方向 ↔ 入场/止损/目标一致性：矛盾即降级 C 并标注原因
+    if has_direction_price_conflict(
+        sig.get("ai_sentiment"),
+        sig.get("entry_price"),
+        sig.get("stop_loss"),
+        sig.get("take_profit"),
+    ):
+        _downgrade_tier(sig, "方向与入场/止损/目标价矛盾，降级待人工复核")
+        _clear_trade_params(sig, "方向与交易参数矛盾，参数不可用")
+        sig["direction_price_conflict"] = True
+        sig["direction_price_conflict_reason"] = (
+            f"{sig.get('ai_sentiment')} 方向下 stop/take_profit 与 entry_price 不满足一致性"
+        )
 
     if is_expired(sig.get("expires_at")):
         sig["expired_guard"] = True
         sig["actionable"] = False
     return sig
+
+
+# 同一事件跨媒体/跨标题的方向冲突收敛：共享 ≥2 个长度 ≥4 的稀有专名（如 Launchnodes + Lido）
+_ENTITY_TOKEN_RE = re.compile(r"[A-Za-z][A-Za-z0-9]{3,}")
+_GENERIC_ENTITY_WORDS = frozenset({
+    "according", "reported", "reports", "report", "news", "market", "crypto",
+    "bitcoin", "ethereum", "platform", "protocol", "network", "security",
+    "incident", "validator", "validators", "withdraw", "withdrawal", "prevent",
+    "measures", "expected", "following", "during", "through", "against",
+    "because", "while", "where", "which", "would", "could", "should",
+    "other", "these", "those", "some", "than", "then", "them", "that",
+    "this", "from", "with", "have", "been", "were", "will", "after",
+    "their", "about", "more", "most", "into", "over", "says", "said",
+    "panews", "blockbeats", "cointelegraph", "the", "and", "for", "not",
+    "being", "withdrawn", "taken", "made", "have", "has", "also", "only",
+})
+
+
+def _event_signature(title: str | None) -> str:
+    return event_cluster_key(title)
+
+
+def _shared_entities(t1: str | None, t2: str | None) -> set[str]:
+    a = {w.lower() for w in _ENTITY_TOKEN_RE.findall(t1 or "") if w.lower() not in _GENERIC_ENTITY_WORDS}
+    b = {w.lower() for w in _ENTITY_TOKEN_RE.findall(t2 or "") if w.lower() not in _GENERIC_ENTITY_WORDS}
+    return a & b
+
+
+def converge_direction_conflicts(cards: list[dict]) -> tuple[list[dict], int]:
+    """同事件方向冲突收敛为单卡，并披露分歧（返回 (收敛后卡片, 合并掉张数)）。
+
+    聚类规则（通用，不点名）：
+    1. 标题归一化签名一致 → 同事件；
+    2. 共享 ≥2 个稀有英文专名实体 → 同事件（跨媒体改写）。
+    仅当簇内出现不同方向（bullish/bearish/neutral）时才收敛；
+    方向一致的多卡保持原样（由调用方按 catalyst_id 分组）。
+    """
+    if len(cards) <= 1:
+        return cards, 0
+
+    def _dir(c):
+        return (c.get("ai_sentiment") or c.get("direction") or "unknown").strip().lower()
+
+    # 先按标题签名分组，再按共享专名合并（并查集，避免链式误聚）
+    parent = list(range(len(cards)))
+
+    def find(i):
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+
+    def union(i, j):
+        ri, rj = find(i), find(j)
+        if ri != rj:
+            parent[rj] = ri
+
+    sig_map: dict[str, int] = {}
+    for i, c in enumerate(cards):
+        s = _event_signature(c.get("catalyst_title") or c.get("catalyst_title_cn") or c.get("title"))
+        if s and s in sig_map:
+            union(sig_map[s], i)
+        elif s:
+            sig_map[s] = i
+
+    for i in range(len(cards)):
+        ti = cards[i].get("catalyst_title") or cards[i].get("catalyst_title_cn") or cards[i].get("title")
+        for j in range(i + 1, len(cards)):
+            if find(i) == find(j):
+                continue
+            tj = cards[j].get("catalyst_title") or cards[j].get("catalyst_title_cn") or cards[j].get("title")
+            if len(_shared_entities(ti, tj)) >= 2:
+                union(i, j)
+
+    groups: dict[int, list[dict]] = {}
+    for i, c in enumerate(cards):
+        groups.setdefault(find(i), []).append(c)
+
+    out: list[dict] = []
+    merged = 0
+    for members in groups.values():
+        dirs = {_dir(c) for c in members}
+        if len(members) > 1 and len(dirs) > 1:
+            # 保留最高分主卡，附分歧披露
+            lead = dict(max(
+                members,
+                key=lambda c: (c.get("composite_score") or 0, c.get("signal_count") or 1),
+            ))
+            lead["direction_conflict_disclosed"] = True
+            lead["direction_variants"] = {
+                d: sum(1 for c in members if _dir(c) == d) for d in sorted(dirs)
+            }
+            lead["direction_conflict_note"] = (
+                "同一事件存在方向分歧（" + " / ".join(f"{d}×{lead['direction_variants'][d]}" for d in sorted(dirs))
+                + "），已收敛为单卡，方向以校正后主卡为准"
+            )
+            lead["merged_card_count"] = len(members)
+            out.append(lead)
+            merged += len(members) - 1
+        else:
+            out.extend(members)
+    return out, merged

@@ -3722,6 +3722,15 @@
             padding: 20px 20px 60px;
         }
 
+        /* CCKLINE-P1R-B1：运维私有两侧栏默认隐藏，仅 token 解锁后按原响应式规则显示 */
+        .main-layout:not(.ops-unlocked) {
+            grid-template-columns: 1fr;
+        }
+        .main-layout:not(.ops-unlocked) .wallet-sidebar,
+        .main-layout:not(.ops-unlocked) .scheduler-sidebar {
+            display: none !important;
+        }
+
         .main-content {
             min-width: 0;
         }

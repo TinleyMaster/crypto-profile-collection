@@ -40,6 +40,8 @@
                     return _nativeFetch(input, opts).then(function (res) {
                         clearTimeout(timer);
                         if (!res.ok && allowRetry && n < 1 && res.status >= 500) return attempt(n + 1);
+                        // CCKLINE-P1R-B1：403 = 运维区未授权，属预期门禁，静默交由各模块自身处理
+                        if (res.status === 403) return res;
                         if (!res.ok) showApiFailure(url, 'HTTP ' + res.status);
                         return res;
                     }, function (err) {
@@ -65,12 +67,16 @@
         function opsHeaders (extra) {
             return Object.assign({ 'X-Ops-Token': _opsToken }, extra || {});
         }
+        let _opsPrivateStarted = false;
         function opsGateShow (msg) {
             const gate = document.getElementById('ops-auth-gate');
             const body = document.getElementById('ops-private-body');
             const el = document.getElementById('ops-auth-msg');
             if (gate) gate.style.display = '';
             if (body) body.style.display = 'none';
+            // CCKLINE-P1R-B1：未授权时同步隐藏两侧运维私有栏（保留原响应式 display 规则）
+            const layout = document.getElementById('main-layout');
+            if (layout) layout.classList.remove('ops-unlocked');
             if (el && msg != null) el.textContent = msg;
         }
         function opsGateUnlock () {
@@ -78,6 +84,14 @@
             const body = document.getElementById('ops-private-body');
             if (gate) gate.style.display = 'none';
             if (body) body.style.display = '';
+            // CCKLINE-P1R-B1：调度日志与地址验证队列仅在 token 解锁后显示并轮询
+            const layout = document.getElementById('main-layout');
+            if (layout) layout.classList.add('ops-unlocked');
+            if (!_opsPrivateStarted && _opsToken) {
+                _opsPrivateStarted = true;
+                if (typeof initSchedulerFeed === 'function') initSchedulerFeed();
+                if (typeof initWalletSidebar === 'function') initWalletSidebar();
+            }
         }
         async function unlockOps () {
             const input = document.getElementById('ops-token-input');
@@ -2744,22 +2758,48 @@
             return '';
         }
 
+        let _watchlistOnly = false;
+        function toggleWatchlistFilter (only) {
+            _watchlistOnly = Boolean(only);
+            loadWatchlist();
+        }
+
+        function _fmtUsdShort (v) {
+            if (v == null) return '—';
+            const n = Number(v);
+            if (!Number.isFinite(n)) return '—';
+            if (n >= 1e9) return '$' + (n / 1e9).toFixed(2) + 'B';
+            if (n >= 1e6) return '$' + (n / 1e6).toFixed(1) + 'M';
+            if (n >= 1e3) return '$' + (n / 1e3).toFixed(1) + 'K';
+            return '$' + n.toFixed(0);
+        }
+
         async function loadWatchlist () {
             try {
-                const res = await fetch('/api/watchlist');
+                const res = await fetch('/api/watchlist?days=60&watchlist_only=' + (_watchlistOnly ? '1' : '0'));
                 const data = await res.json();
                 if (!data.ok) throw new Error(data.error);
-                renderWatchlist(data.data || []);
+                renderWatchlist(data.data || [], data.caliber_note || '');
             } catch (e) {
                 document.getElementById('watchlist-content').innerHTML =
                     '<div class="no-data">加载失败: ' + escapeHtml(e.message) + '</div>';
             }
         }
 
-        function renderWatchlist (items) {
+        function renderWatchlist (items, caliberNote) {
             const box = document.getElementById('watchlist-content');
+            const bar = '<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;' +
+                'font-size:11px;color:#8a92a0;margin-bottom:8px;padding:6px 8px;background:#141821;border-radius:6px">' +
+                '<span>' + escapeHtml(caliberNote || '与事件日历/高危同源 canonical 视图；手工追踪仅作备注与过滤') + '</span>' +
+                '<span><button type="button" onclick="toggleWatchlistFilter(false)" style="background:' +
+                (!_watchlistOnly ? '#2563eb' : 'transparent') + ';color:#fff;border:1px solid #374151;border-radius:4px;padding:2px 7px;cursor:pointer">全部近期解锁</button> ' +
+                '<button type="button" onclick="toggleWatchlistFilter(true)" style="background:' +
+                (_watchlistOnly ? '#2563eb' : 'transparent') + ';color:#fff;border:1px solid #374151;border-radius:4px;padding:2px 7px;cursor:pointer">仅看手工追踪</button></span></div>';
             if (!items || items.length === 0) {
-                box.innerHTML = '<div class="no-data">暂无追踪的代币。请先 <a href="#assets" style="color:#60a5fa">前往资产库</a> 选择币种并拉取「代币解锁测算」，在测算详情中点击「🔔 加入解锁追踪」按钮添加。</div>';
+                box.innerHTML = bar + '<div class="no-data">' +
+                    (_watchlistOnly
+                        ? '暂无手工追踪条目。可在「全部近期解锁」中查看全站解锁，或在资产库「代币解锁测算」中点击「🔔 加入解锁追踪」。'
+                        : '近期 60 天暂无 canonical 解锁数据。') + '</div>';
                 return;
             }
             // 排序：临近(approaching)最前，其次按解锁日期升序
@@ -2768,7 +2808,7 @@
                 if (a.days_left != null && b.days_left != null) return a.days_left - b.days_left;
                 return 0;
             });
-            box.innerHTML = '<div class="watchlist-grid">' + sorted.map(w => {
+            box.innerHTML = bar + '<div class="watchlist-grid">' + sorted.map(w => {
                 const approaching = w.approaching;
                 const overdue = w.overdue;
                 let bg = 'background:#1a1d24';
@@ -2783,21 +2823,25 @@
                 const entryHtml = w.entry_price != null ? '$' + Number(w.entry_price).toLocaleString(undefined, { maximumFractionDigits: 6 }) : '—';
                 const lastHtml = w.last_price != null ? '$' + Number(w.last_price).toLocaleString(undefined, { maximumFractionDigits: 6 }) : '—';
                 const dateHtml = w.target_unlock_date || '—';
-                const pctHtml = w.target_unlock_pct != null ? w.target_unlock_pct + '%' : '—';
+                const pctHtml = w.target_unlock_pct != null ? Number(w.target_unlock_pct).toFixed(2) + '%' : '—';
+                const usdHtml = _fmtUsdShort(w.unlock_value_usd);
                 const noteHtml = w.short_plan_note ? '<div style="font-size:11px;color:#9ca3af;margin-top:4px">📝 ' + escapeHtml(w.short_plan_note) + '</div>' : '';
+                const trackHtml = w.tracked
+                    ? '<div style="display:flex;flex-wrap:wrap;gap:10px;margin-top:4px;font-size:11px;color:#9ca3af">' +
+                      '<span>加入价: ' + entryHtml + '</span><span>现价: ' + lastHtml + '</span><span>涨跌: ' + chgHtml + '</span></div>'
+                    : '';
                 return `<div class="watchlist-item" style="${bg};${border};border-radius:8px;padding:10px 12px">
-                    <div style="display:flex;justify-content:space-between;align-items:center">
-                        <strong style="font-size:14px">${escapeHtml(w.symbol)}</strong>
-                        <span style="font-size:12px;color:#8a92a0">${escapeHtml(w.name || '')}</span>
-                        <button type="button" onclick="removeFromWatchlist(${w.watch_id})" style="background:none;border:none;color:#9ca3af;cursor:pointer;font-size:14px" title="移除">✕</button>
+                    <div style="display:flex;justify-content:space-between;align-items:center;gap:6px">
+                        <span><strong style="font-size:14px">${escapeHtml(w.symbol || '')}</strong> <span style="font-size:12px;color:#8a92a0">${escapeHtml(w.name || '')}</span></span>
+                        ${w.tracked ? `<button type="button" onclick="removeFromWatchlist(${w.watch_id})" style="background:none;border:none;color:#9ca3af;cursor:pointer;font-size:14px" title="移出手工追踪">✕</button>` : ''}
                     </div>
                     <div style="display:flex;flex-wrap:wrap;gap:10px;margin-top:6px;font-size:12px">
                         <span>解锁日: <strong>${escapeHtml(dateHtml)}</strong></span>
-                        <span>占比: <strong>${escapeHtml(pctHtml)}</strong></span>
-                        <span>加入价: ${entryHtml}</span>
-                        <span>现价: ${lastHtml}</span>
-                        <span>涨跌: ${chgHtml}</span>
+                        <span>金额: <strong>${usdHtml}</strong></span>
+                        <span>占市值: <strong>${escapeHtml(pctHtml)}</strong></span>
+                        <span style="color:#6b7280">来源: ${escapeHtml(w.source_code || 'canonical')}</span>
                     </div>
+                    ${trackHtml}
                     ${badge ? '<div style="margin-top:6px">' + badge + '</div>' : ''}
                     ${noteHtml}
                 </div>`;
@@ -7191,6 +7235,7 @@
         };
 
         function initSchedulerFeed () {
+            if (!_opsToken) return;
             _scheduler.container = document.getElementById('sb-log-container');
             _scheduler.statusDot = document.getElementById('sb-status-dot');
             if (!_scheduler.container) return;
@@ -7200,6 +7245,7 @@
         }
 
         function fetchSchedulerFeed () {
+            if (!_opsToken) return;
             if (_scheduler.paused) {
                 _scheduler.timer = setTimeout(fetchSchedulerFeed, _scheduler.pollInterval);
                 return;
@@ -7210,8 +7256,9 @@
                 url += '&since_ts=' + _scheduler.latestTs;
             }
 
-            fetch(url)
+            fetch(url, { headers: opsHeaders() })
                 .then(function (r) {
+                    if (r.status === 403) return null;
                     if (r.status === 429) {
                         return r.json().then(function (body) {
                             var wait = (body && body.retry_after ? body.retry_after * 1000 : _scheduler.pollInterval);
@@ -7395,6 +7442,7 @@
         }
 
         async function loadWalletStats () {
+            if (!_opsToken) return;
             // 兼容保留：直接从 pending 接口取 stats（减少一次独立请求）
             // 如果已有缓存就用缓存
             if (_walletSidebar.lastStats) {
@@ -7402,8 +7450,9 @@
                 return;
             }
             try {
-                const r = await fetch('/api/exchange-wallets/pending?limit=1');
+                const r = await fetch('/api/exchange-wallets/pending?limit=1', { headers: opsHeaders() });
                 const j = await r.json();
+                if (r.status === 403 || j.code === 'OPS_AUTH_REQUIRED') return;
                 if (!j.ok) throw new Error(j.error);
                 if (j.stats) {
                     _walletSidebar.lastStats = j.stats;
@@ -7436,8 +7485,9 @@
                 if (_walletSidebar.currentChain) params.set('chain', _walletSidebar.currentChain);
                 params.set('limit', 50);
                 params.set('offset', _walletSidebar.pendingList.length);
-                const r = await fetch('/api/exchange-wallets/pending?' + params.toString());
+                const r = await fetch('/api/exchange-wallets/pending?' + params.toString(), { headers: opsHeaders() });
                 const j = await r.json();
+                if (r.status === 403 || j.code === 'OPS_AUTH_REQUIRED') return;
                 if (!j.ok) throw new Error(j.error);
 
                 // 应用统计数据（一次请求拿列表+统计）
@@ -7598,7 +7648,7 @@
             try {
                 const r = await fetch('/api/exchange-wallets/verify', {
                     method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
+                    headers: opsHeaders({ 'Content-Type': 'application/json' }),
                     body: JSON.stringify({
                         wallet_id: walletId,
                         action: 'approve',
@@ -7691,7 +7741,7 @@
 
                 const r = await fetch('/api/exchange-wallets/verify', {
                     method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
+                    headers: opsHeaders({ 'Content-Type': 'application/json' }),
                     body: JSON.stringify(body)
                 });
                 const j = await r.json();
@@ -7775,20 +7825,25 @@
             }
         }
 
-        // 页面加载完成后初始化
+        // 页面加载完成后初始化（CCKLINE-P1R-B1：两侧运维私有栏仅在 token 解锁后初始化）
         function initWalletSidebar () {
+            if (!_opsToken) return;
             // 只发一次请求：pending 接口已包含 stats 数据
             loadWalletPendingList(true);
         }
 
+        function initOpsPrivateIfUnlocked () {
+            if (!_opsToken) return;
+            opsGateUnlock();
+            loadTaskDefs();
+            loadTasks();
+            loadTaskProgress();
+        }
+
         if (document.readyState === 'loading') {
-            document.addEventListener('DOMContentLoaded', () => {
-                initSchedulerFeed();
-                initWalletSidebar();
-            });
+            document.addEventListener('DOMContentLoaded', initOpsPrivateIfUnlocked);
         } else {
-            initSchedulerFeed();
-            initWalletSidebar();
+            initOpsPrivateIfUnlocked();
         }
 
         // ── AI 追溯日志模态框 ──

@@ -5230,6 +5230,14 @@ def derive_board_opportunities(diff_cats: dict, streak_threshold: int = 3,
             if not direction:
                 continue
             for it in ((cat_data or {}).get(dir_key) or []):
+                # CCKLINE-P1R-B4：变化榜连板只接受原生加密标的，
+                # 代币化股票（AAOI/CRCL/GOOGL/NVDA 等）按类别隔离，不做符号名单
+                from catalyst.asset_class import CRYPTO_NATIVE, classify_asset
+                _cls = it.get("asset_class") or classify_asset(
+                    None, it.get("name"), it.get("symbol")
+                )
+                if _cls != CRYPTO_NATIVE:
+                    continue
                 try:
                     sd = int(it.get("streak_days") or 1)
                 except (TypeError, ValueError):

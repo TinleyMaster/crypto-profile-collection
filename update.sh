@@ -29,6 +29,22 @@ git pull --ff-only
 LATEST_COMMIT=$(git rev-parse --short HEAD)
 info "✓ 最新提交: $LATEST_COMMIT $(git log -1 --pretty=%s)"
 
+# ── 1.1 写入部署版本标识（供 /api/version 对账 main 与线上）──────
+# scripts/.env 被 .gitignore 忽略且经 env_file 注入容器，不污染仓库
+ENV_FILE="05_代码与脚本/scripts/.env"
+if [ -f "$ENV_FILE" ]; then
+    write_env_kv() {
+        if grep -q "^$1=" "$ENV_FILE" 2>/dev/null; then
+            sed -i "s|^$1=.*|$1=$2|" "$ENV_FILE"
+        else
+            printf '%s=%s\n' "$1" "$2" >> "$ENV_FILE"
+        fi
+    }
+    write_env_kv "APP_COMMIT" "$LATEST_COMMIT"
+    write_env_kv "APP_DEPLOYED_AT" "$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
+    info "✓ 部署版本标识已写入 APP_COMMIT=$LATEST_COMMIT"
+fi
+
 # ── 2. force-recreate（关键：restart 不重建挂载）──────────────
 info "[2/4] force-recreate app 容器（恢复可能丢失的 bind-mount）..."
 # ⚠️ --no-deps 必须保留：2026-12-11 缺它时连带重建了 postgres。

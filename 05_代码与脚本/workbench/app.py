@@ -1188,6 +1188,55 @@ def api_catalyst_trace():
 # ── API 路由 ──
 
 
+@app.route("/api/version")
+def api_version():
+    """只读部署版本标识（CCKLINE-P1R 挂起项 1）：供 main 与线上两端对账。
+
+    优先级：环境变量 APP_COMMIT（update.sh 写入 scripts/.env）→ 部署标记文件 → .git。
+    同时返回静态资源 md5 指纹，区分「代码已合入 main」与「容器已重建生效」。
+    """
+    import hashlib
+    from pathlib import Path as _Path
+
+    commit = (os.environ.get("APP_COMMIT") or os.environ.get("DEPLOY_COMMIT") or "").strip()
+    deployed_at = (os.environ.get("APP_DEPLOYED_AT") or "").strip()
+    if not commit:
+        for marker in (_Path("/app/scripts/.deploy_commit"), _Path(__file__).parent.parent / ".deploy_commit"):
+            try:
+                if marker.exists():
+                    commit = marker.read_text(encoding="utf-8").strip()
+                    break
+            except OSError:
+                pass
+    if not commit:
+        try:
+            import subprocess
+            out = subprocess.check_output(
+                ["git", "rev-parse", "HEAD"], cwd=str(Path(__file__).resolve().parent),
+                stderr=subprocess.DEVNULL, timeout=2,
+            )
+            commit = out.decode("utf-8", "replace").strip()
+        except Exception:
+            pass
+
+    def _md5(fname):
+        try:
+            p = Path(__file__).resolve().parent / "static" / fname
+            return hashlib.md5(p.read_bytes()).hexdigest()[:8] if p.exists() else None
+        except OSError:
+            return None
+
+    return jsonify({
+        "ok": True,
+        "commit": commit or None,
+        "commit_short": commit[:8] if commit else None,
+        "deployed_at": deployed_at or None,
+        "static_js_md5": _md5("workbench.js"),
+        "static_css_md5": _md5("workbench.css"),
+        "source": "env" if os.environ.get("APP_COMMIT") else "fallback",
+    })
+
+
 @app.route("/api/dashboard")
 def api_dashboard():
     try:
@@ -1213,8 +1262,10 @@ def api_catalysts():
 
         from crypto_research.config import get_settings
         from crypto_research.db.conn import get_connection
+        from catalyst.asset_class import ASSET_CLASS_SQL
         from catalyst.direction_guard import (
-            dedup_events, guard_event_direction, is_meaningful_event_title,
+            dedup_events, guard_event_direction, is_displayable_title,
+            is_meaningful_event_title,
         )
         # 展示层与写入口共用同一份非代币缩写黑名单，防止历史错连行（BRCA/DEX 等）漏出
         from catalyst.linker import _NON_TOKEN_ABBREVIATIONS as NON_TOKEN_SYMBOLS
@@ -1231,7 +1282,7 @@ def api_catalysts():
                         ac.title,
                         ac.title_cn,
                         ac.published_at,
-                        COALESCE(ac.ai_event_type, ac.event_category, 'other') AS category,
+                        COALESCE(NULLIF(lower(btrim(ac.ai_event_type)), ''), 'other') AS category,
                         ac.rule_event_type,
                         ac.ai_sentiment,
                         ac.source_code AS source,
@@ -1276,11 +1327,13 @@ def api_catalysts():
                 # 批量查每个事件的关联资产
                 if events:
                     cat_ids = [e["catalyst_id"] for e in events]
-                    cur.execute("""
+                    cur.execute(f"""
                         SELECT
                             ci.catalyst_id,
                             ci.asset_id,
                             a.canonical_symbol AS symbol,
+                            a.canonical_name AS asset_name,
+                            {ASSET_CLASS_SQL} AS asset_class,
                             ci.impact_strength,
                             ci.impact_direction
                         FROM biz.catalyst_impact ci
@@ -1299,6 +1352,8 @@ def api_catalysts():
                         cid = row["catalyst_id"]
                         assets_by_cat.setdefault(cid, []).append({
                             "symbol": row["symbol"],
+                            "asset_name": row["asset_name"],
+                            "asset_class": row["asset_class"],
                             "asset_id": row["asset_id"],
                             "impact_strength": row["impact_strength"],
                             "impact_direction": row["impact_direction"],
@@ -1314,17 +1369,22 @@ def api_catalysts():
                     primary_symbols = {}
                     if primary_ids:
                         cur.execute(
-                            "SELECT asset_id, canonical_symbol FROM core.asset WHERE asset_id = ANY(%s)",
+                            f"""SELECT asset_id, canonical_symbol, canonical_name,
+                                       {ASSET_CLASS_SQL} AS asset_class
+                                FROM core.asset a WHERE asset_id = ANY(%s)""",
                             (primary_ids,),
                         )
                         primary_symbols = {
-                            r["asset_id"]: r["canonical_symbol"] for r in cur.fetchall()
+                            r["asset_id"]: r for r in cur.fetchall()
                             if str(r["canonical_symbol"] or "").upper() not in NON_TOKEN_SYMBOLS
                         }
                     for e in events:
                         if not assets_by_cat.get(e["catalyst_id"]) and e.get("primary_asset_id") in primary_symbols:
+                            p = primary_symbols[e["primary_asset_id"]]
                             assets_by_cat[e["catalyst_id"]] = [{
-                                "symbol": primary_symbols[e["primary_asset_id"]],
+                                "symbol": p["canonical_symbol"],
+                                "asset_name": p["canonical_name"],
+                                "asset_class": p["asset_class"],
                                 "asset_id": e["primary_asset_id"],
                                 "impact_strength": "weak",
                                 "impact_direction": None,
@@ -1332,8 +1392,59 @@ def api_catalysts():
                             }]
                         e.pop("primary_asset_id", None)
 
+                    # CCKLINE-P1R-B6：日历中的解锁事件关联 canonical 数值 + 全名，
+                    # 与解锁追踪页 / 高危保持单一真相（AEON 类同日冲突取 canonical 单值）
+                    import re as _re
+                    unlock_asset_ids = sorted({
+                        a["asset_id"]
+                        for e in events
+                        if (e.get("category") == "unlock" or "解锁" in str(e.get("title") or ""))
+                        for a in assets_by_cat.get(e["catalyst_id"], [])
+                    })
+                    canonical_by_asset: dict = {}
+                    if unlock_asset_ids:
+                        cur.execute("""
+                            SELECT u.asset_id, u.unlock_date, u.unlock_value_usd,
+                                   u.unlock_ratio_mcap, u.source_code,
+                                   a.canonical_symbol, a.canonical_name
+                            FROM biz.v_unlock_event_canonical u
+                            JOIN core.asset a ON a.asset_id = u.asset_id
+                            WHERE u.asset_id = ANY(%s)
+                              AND u.unlock_date BETWEEN CURRENT_DATE - 7 AND CURRENT_DATE + INTERVAL '90 days'
+                            ORDER BY u.unlock_date
+                        """, (unlock_asset_ids,))
+                        for r in cur.fetchall():
+                            canonical_by_asset.setdefault(r["asset_id"], []).append(dict(r))
+
                     for e in events:
+                        # CCKLINE-P1R-B4：字面 "null"/占位标题在 API 层不得外泄
+                        for fld in ("title", "title_cn"):
+                            if e.get(fld) is not None and not is_displayable_title(str(e[fld])):
+                                e[fld] = None
                         e["related_assets"] = assets_by_cat.get(e["catalyst_id"], [])
+                        # 解锁事件补 canonical 数值/全名同源对照
+                        if e.get("category") == "unlock" or "解锁" in str(e.get("title") or ""):
+                            refs = [
+                                c for a in e["related_assets"]
+                                for c in canonical_by_asset.get(a["asset_id"], [])
+                            ]
+                            iso_dates = _re.findall(
+                                r"(20\d{2})[-./年](\d{1,2})[-./月](\d{1,2})",
+                                str(e.get("title") or ""),
+                            )
+                            hit = None
+                            if iso_dates and refs:
+                                y, mo, dd = iso_dates[0]
+                                want = f"{y}-{int(mo):02d}-{int(dd):02d}"
+                                hit = next(
+                                    (c for c in refs if str(c["unlock_date"])[:10] == want), None
+                                )
+                            if refs:
+                                e["unlock_canonical"] = hit or refs[0]
+                                e["unlock_caliber"] = "biz.v_unlock_event_canonical 单值（与解锁追踪页/高危同源）"
+                            else:
+                                e["unlock_caliber"] = "文本来源事件：未入 canonical 数值表，不与追踪页/高危共用金额"
+                                e["unlock_canonical"] = None
                         # 方向守卫：security/delisting 规则层优先于 AI 情绪；
                         # 转入交易所/安全事件标题覆盖 AI 的 bullish 误判
                         direction, reason = guard_event_direction(
@@ -1530,6 +1641,7 @@ def api_pending():
 # ── 交易所地址验证 ──────────────────────────────────────
 
 @app.route("/api/exchange-wallets/pending")
+@ops_auth_required
 def api_exchange_wallets_pending():
     """获取待验证的交易所地址列表（medium 置信度）+ 统计数据。
     一次查询返回列表 + 各链统计 + 总数，减少往返。
@@ -1635,6 +1747,7 @@ def api_exchange_wallets_pending():
 
 
 @app.route("/api/exchange-wallets/verify", methods=["POST"])
+@ops_auth_required
 def api_exchange_wallets_verify():
     """提交验证结果：
     action: 'approve' (验证通过→high) / 'reject' (非交易所→删除或标为invalid)
@@ -1731,6 +1844,7 @@ def api_exchange_wallets_verify():
 
 
 @app.route("/api/exchange-wallets/stats")
+@ops_auth_required
 def api_exchange_wallets_stats():
     """交易所地址统计：各链 + 各置信度的数量。"""
     try:
@@ -1857,6 +1971,7 @@ def api_task_result(task_id):
 
 
 @app.route("/api/scheduler/feed")
+@ops_auth_required
 def api_scheduler_feed():
     """聚合 sys.task_log 中最近的任务日志，用于前端实时日志侧栏。
 
@@ -3466,9 +3581,11 @@ def api_opportunity_watchlist_toggle():
 
 @app.route("/api/watchlist", methods=["GET"])
 def api_watchlist_list():
-    """解锁追踪列表（含跌幅、到期天数）。"""
+    """解锁追踪列表：默认全站近期解锁（canonical 同源），watchlist_only=1 仅手工追踪。"""
     try:
-        data = _get_db_stats().list_watchlist()
+        days = request.args.get("days", 60, type=int) or 60
+        watchlist_only = request.args.get("watchlist_only", "0") in ("1", "true", "True")
+        data = _get_db_stats().list_watchlist(days=days, watchlist_only=watchlist_only)
         return jsonify(data)
     except Exception as e:
         return jsonify({"ok": False, "error": str(e)}), 500

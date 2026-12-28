@@ -19,7 +19,8 @@ import io
 from datetime import datetime, timezone
 from flask import Blueprint, Response, jsonify, request
 
-from .direction_guard import guard_signal
+from .asset_class import ASSET_CLASS_SQL, CRYPTO_NATIVE_FILTER_SQL
+from .direction_guard import converge_direction_conflicts, guard_signal, is_displayable_title
 
 # 路径兼容（Docker / 本地）
 if os.path.exists("/app/scripts/src"):
@@ -168,6 +169,12 @@ def _build_signal_query(args):
     if not include_expired:
         where.append("(s.expires_at IS NULL OR s.expires_at > NOW())")
 
+    # CCKLINE-P1R-B4：结构化类别闸门——非原生加密（稳定币/代币化股票/TradFi 衍生）
+    # 不得进入可动作池；include_non_crypto=1 可显式豁免用于隔离区视图
+    include_non_crypto = _parse_bool(args.get("include_non_crypto")) is True
+    if not include_non_crypto:
+        where.append(CRYPTO_NATIVE_FILTER_SQL)
+
     for key, col, val in (
         ("tier", "s.tier", tier),
         ("status", "s.status", status),
@@ -199,10 +206,11 @@ def _build_signal_query(args):
         where.append("s.created_at >= NOW() - (%s || ' hours')::interval")
         params.append(str(hours))
 
+    need_exante = pre2_only or _parse_bool(args.get("include_exante")) is True
     join_sql = """
         JOIN core.asset a ON a.asset_id = s.asset_id
         JOIN biz.asset_catalyst ac ON ac.catalyst_id = s.catalyst_id
-    """ + EXANTE_JOIN_SQL
+    """ + (EXANTE_JOIN_SQL if need_exante else "")
     if pre2_only:
         where.append("(ex.exante_vol20 >= %s AND ex.exante_vratio >= %s)")
         params.extend([EXANTE_VOL20_MIN, EXANTE_VRATIO_MIN])
@@ -227,6 +235,9 @@ def _build_signal_query(args):
         "order_dir": order_dir,
         "group_by_event": group_by_event,
         "pre2_only": pre2_only,
+        "select_cols": SIGNAL_SELECT_COLS if need_exante else SIGNAL_SELECT_BASE,
+        "tier": tier,
+        "sentiment": sentiment,
         "limit": limit,
         "offset": offset,
     }
@@ -453,12 +464,15 @@ def _signals_to_csv(signals):
 
 
 # 决策台信号列表公共列（普通模式与事件收敛模式共用，避免两处字段漂移）
-SIGNAL_SELECT_COLS = """
+SIGNAL_SELECT_BASE = f"""
     s.signal_id,
     s.catalyst_id,
     s.asset_id,
     a.canonical_symbol AS symbol,
     a.canonical_name AS asset_name,
+    a.asset_type,
+    a.categories,
+    {ASSET_CLASS_SQL} AS asset_class,
     ac.title AS catalyst_title,
     ac.title_cn AS catalyst_title_cn,
     ac.source_code AS source,
@@ -489,7 +503,16 @@ SIGNAL_SELECT_COLS = """
     s.expires_at,
     s.created_at,
     s.updated_at,
-    -- 事前异动前兆（严格早于 s.created_at，独立于 G1/G2）
+    EXISTS (
+        SELECT 1 FROM biz.catalyst_second_order so
+        WHERE so.catalyst_id = s.catalyst_id
+          AND so.asset_id = s.asset_id
+    ) AS is_second_order
+"""
+
+# 事前异动前兆为独立观察通道（pre2），仅 pre2_only / include_exante=1 时做 LATERAL 重查询，
+# 避免常规全量守卫精筛为每信号重复扫 20 日 market_daily（实测 18s → <2s）
+EXANTE_SELECT_COLS = """
     g_ex.prelaunch_ret_24h,
     ex.exante_feature_date,
     ex.exante_mcap,
@@ -497,13 +520,74 @@ SIGNAL_SELECT_COLS = """
     ex.exante_vratio,
     (ex.exante_vol20 >= 8 AND ex.exante_vratio >= 3) AS exante_vol_signal,
     (ex.exante_feature_date IS NULL OR ex.exante_feature_date < s.created_at::date) AS exante_time_ok,
-    (ex.exante_feature_date IS NOT NULL AND ex.exante_feature_date >= s.created_at::date) AS exante_leak_alert,
-    EXISTS (
-        SELECT 1 FROM biz.catalyst_second_order so
-        WHERE so.catalyst_id = s.catalyst_id
-          AND so.asset_id = s.asset_id
-    ) AS is_second_order
+    (ex.exante_feature_date IS NOT NULL AND ex.exante_feature_date >= s.created_at::date) AS exante_leak_alert
 """
+SIGNAL_SELECT_COLS = SIGNAL_SELECT_BASE + ", " + EXANTE_SELECT_COLS
+
+
+def _guarded_signal_pool(conn, spec):
+    """SQL 粗筛 → Python 全量守卫精筛 → 事件收敛/方向冲突收敛 → 排序。
+
+    CCKLINE-P1R-B4：类别、稳定币参数、方向↔价格一致性、同事件方向冲突、
+    null 标题五类闸门全部收敛到本函数单一路径，使列表 total、页签计数与
+    实际加载卡片严格同源（open 量级 ~1.3k，全量精筛开销 <50ms）。
+    返回 (排序后卡片全集, 元信息)。
+    """
+    rows = conn.execute(
+        f"SELECT {spec.get('select_cols', SIGNAL_SELECT_BASE)} FROM biz.catalyst_signal s "
+        f"{spec['join_sql']} WHERE {spec['where_sql']}",
+        spec["params"],
+    ).fetchall()
+    signals = [_row_to_signal(dict(r)) for r in rows]
+
+    # 字面 null / 占位标题不得外泄（API 层拦截，展示层另有兜底）
+    signals = [
+        s for s in signals
+        if is_displayable_title(str(s.get("catalyst_title") or s.get("catalyst_title_cn") or ""))
+    ]
+    signals = [guard_signal(s) for s in signals]
+
+    # 守卫降级/方向纠偏后，再次按请求 tier / sentiment 精筛
+    tiers = {x.strip() for x in (spec.get("tier") or "").split(",") if x.strip()}
+    if tiers:
+        signals = [s for s in signals if s.get("tier") in tiers]
+    sents = {x.strip().lower() for x in (spec.get("sentiment") or "").split(",") if x.strip()}
+    if sents:
+        signals = [s for s in signals if (s.get("ai_sentiment") or "").strip().lower() in sents]
+
+    signals = _attach_outcome_context(conn, signals)
+
+    if spec["group_by_event"]:
+        by_cid: dict = {}
+        agg: dict = {}
+        for s in signals:
+            cid = s["catalyst_id"]
+            a = agg.setdefault(cid, {"symbols": set(), "count": 0})
+            if s.get("symbol"):
+                a["symbols"].add(s["symbol"])
+            a["count"] += 1
+            cur = by_cid.get(cid)
+            if cur is None or (s.get("composite_score") or 0) > (cur.get("composite_score") or 0):
+                by_cid[cid] = s
+        cards = list(by_cid.values())
+        for c in cards:
+            a = agg[c["catalyst_id"]]
+            c["symbols"] = sorted(a["symbols"])
+            c["signal_count"] = a["count"]
+    else:
+        cards = signals
+
+    cards, conflict_merged = converge_direction_conflicts(cards)
+
+    sort = spec["sort"]
+    reverse = spec["order_dir"] == "desc"
+
+    def _key(c):
+        v = c.get(sort)
+        return (0, v) if v is not None else (1, "")
+
+    cards.sort(key=_key, reverse=reverse)
+    return cards, {"conflict_merged": conflict_merged, "guarded_signals": len(signals)}
 
 
 # ============================================================
@@ -753,9 +837,6 @@ def list_signals():
     """
     try:
         spec = _build_signal_query(request.args)
-        where_sql = spec["where_sql"]
-        join_sql = spec["join_sql"]
-        params = spec["params"]
         sort = spec["sort"]
         order_dir = spec["order_dir"]
         group_by_event = spec["group_by_event"]
@@ -763,62 +844,9 @@ def list_signals():
         offset = spec["offset"]
 
         with db.get_conn() as conn:
-            # 总数与列表共用同一组 JOIN / WHERE；事件收敛模式按 catalyst_id 去重计数
-            count_expr = "COUNT(DISTINCT s.catalyst_id)" if group_by_event else "COUNT(*)"
-            total = conn.execute(
-                f"SELECT {count_expr} AS cnt FROM biz.catalyst_signal s {join_sql} WHERE {where_sql}",
-                params,
-            ).fetchone()["cnt"]
-
-            if group_by_event:
-                group_order_col = {
-                    "composite_score": "agg.group_score",
-                    "created_at": "agg.group_created_at",
-                    "expires_at": "agg.group_expires_at",
-                    "base_strength": "p.base_strength",
-                    "rr_ratio": "p.rr_ratio",
-                }[sort]
-                # 同事件多资产只出 1 条（取最高分信号作主卡），附影响币种列表与信号对数
-                sql = f"""
-                    WITH filtered AS (
-                        SELECT {SIGNAL_SELECT_COLS}
-                        FROM biz.catalyst_signal s
-                        {join_sql}
-                        WHERE {where_sql}
-                    ), picked AS (
-                        SELECT DISTINCT ON (catalyst_id) *
-                        FROM filtered
-                        ORDER BY catalyst_id, composite_score DESC NULLS LAST, signal_id
-                    ), agg AS (
-                        SELECT catalyst_id,
-                               ARRAY_AGG(DISTINCT symbol ORDER BY symbol) AS symbols,
-                               COUNT(*) AS signal_count,
-                               MAX(composite_score) AS group_score,
-                               MAX(created_at) AS group_created_at,
-                               MIN(expires_at) AS group_expires_at
-                        FROM filtered
-                        GROUP BY catalyst_id
-                    )
-                    SELECT p.*, agg.symbols, agg.signal_count
-                    FROM picked p
-                    JOIN agg ON agg.catalyst_id = p.catalyst_id
-                    ORDER BY {group_order_col} {order_dir} NULLS LAST, p.catalyst_id
-                    LIMIT %s OFFSET %s
-                """
-            else:
-                sql = f"""
-                    SELECT {SIGNAL_SELECT_COLS}
-                    FROM biz.catalyst_signal s
-                    {join_sql}
-                    WHERE {where_sql}
-                    ORDER BY s.{sort} {order_dir} NULLS LAST, s.signal_id
-                    LIMIT %s OFFSET %s
-                """
-            rows = conn.execute(sql, params + [limit, offset]).fetchall()
-            signals = _attach_outcome_context(conn, [_row_to_signal(dict(r)) for r in rows])
-            # 返回层方向/价格/过期守卫：规则层 security 优先于 AI；
-            # 稳定币锚定价不作为交易参数（审计 2026-12-28 P1-4/P1-5）
-            signals = [guard_signal(sig) for sig in signals]
+            cards, meta = _guarded_signal_pool(conn, spec)
+            total = len(cards)
+            signals = cards[offset:offset + limit]
 
         return jsonify({
             "ok": True,
@@ -830,6 +858,8 @@ def list_signals():
             "order_dir": order_dir,
             "group_by_event": group_by_event,
             "pre2_only": spec["pre2_only"],
+            "direction_conflicts_merged": meta["conflict_merged"],
+            "guarded_signals": meta["guarded_signals"],
         })
     except Exception as e:
         return jsonify({"ok": False, "error": str(e)}), 500
@@ -879,7 +909,9 @@ def get_signal_detail(signal_id):
         if not row:
             return jsonify({"ok": False, "error": "信号不存在"}), 404
 
-        signal = _row_to_signal(dict(row))
+        signal = guard_signal(_row_to_signal(dict(row)))
+        if not is_displayable_title(str(signal.get("catalyst_title") or signal.get("catalyst_title_cn") or "")):
+            return jsonify({"ok": False, "error": "事件标题不可用"}), 404
 
         return jsonify({"ok": True, "data": signal})
     except Exception as e:
@@ -919,21 +951,20 @@ def get_stats():
             # 24h 新增信号（与决策台共享 60s 快照）
             new_24h, new_24h_at = _new_24h_count(conn)
 
-            # open 信号按 tier 分布
-            tier_dist = conn.execute("""
-                SELECT tier, COUNT(*) AS cnt
-                FROM biz.catalyst_signal
-                WHERE status = 'open'
-                GROUP BY tier
-                ORDER BY tier
-            """).fetchall()
-
-            # 今日 A 级信号
-            today_a = conn.execute("""
-                SELECT COUNT(*) AS cnt FROM biz.catalyst_signal
-                WHERE tier = 'A' AND status = 'open'
-                  AND created_at::date = CURRENT_DATE
-            """).fetchone()["cnt"]
+            # open 信号按 tier 分布（与决策台列表同一守卫池）
+            open_cards, _ = _guarded_signal_pool(
+                conn, _build_signal_query({"status": "open", "hours": "0"})
+            )
+            tier_count = {}
+            today_a = 0
+            for c in open_cards:
+                tk = str(c.get("tier") or "未分级")
+                tier_count[tk] = tier_count.get(tk, 0) + 1
+                if tk == "A" and str(c.get("created_at") or "").startswith(
+                    datetime.now(timezone.utc).strftime("%Y-%m-%d")
+                ):
+                    today_a += 1
+            tier_dist = [{"tier": k, "cnt": v} for k, v in sorted(tier_count.items())]
 
             # 各 kind 信号数（open）
             kind_dist = conn.execute("""
@@ -1007,11 +1038,14 @@ def get_overview():
     """
     try:
         with db.get_conn() as conn:
-            tier_rows = conn.execute("""
-                SELECT tier, COUNT(*) AS cnt FROM biz.catalyst_signal
-                WHERE status = 'open' GROUP BY tier
-            """).fetchall()
-            tier_open = {str(r["tier"] or "未分级"): r["cnt"] for r in tier_rows}
+            # CCKLINE-P1R-B4：与 /api/catalyst/signals 共用同一守卫池，页签计数与实际加载严格同源
+            open_cards, _ = _guarded_signal_pool(
+                conn, _build_signal_query({"status": "open", "hours": "0"})
+            )
+            tier_open = {}
+            for c in open_cards:
+                k = str(c.get("tier") or "未分级")
+                tier_open[k] = tier_open.get(k, 0) + 1
 
             status_rows = conn.execute("""
                 SELECT status, COUNT(*) AS cnt FROM biz.catalyst_signal
@@ -1047,13 +1081,22 @@ def get_overview():
                 SELECT MAX(created_at) AS ts FROM biz.asset_catalyst
                 WHERE source_code LIKE 'kol_catalyst_%'
             """).fetchone()["ts"]
-            ev = conn.execute("""
-                SELECT
-                    COUNT(DISTINCT catalyst_id) AS total_events,
-                    COUNT(DISTINCT catalyst_id) FILTER (WHERE tier IN ('A', 'B')) AS actionable_events,
-                    COUNT(DISTINCT catalyst_id) FILTER (WHERE tier = 'C') AS watch_events
-                FROM biz.catalyst_signal WHERE status = 'open'
-            """).fetchone()
+            # 与 /signals?group_by_event=1 使用完全一致的守卫池参数，计数零漂移
+            action_cards, _ = _guarded_signal_pool(
+                conn, _build_signal_query({
+                    "status": "open", "tier": "A,B", "hours": "0", "group_by_event": "1",
+                })
+            )
+            watch_cards, _ = _guarded_signal_pool(
+                conn, _build_signal_query({
+                    "status": "open", "tier": "C", "hours": "0", "group_by_event": "1",
+                })
+            )
+            ev = {
+                "total_events": len({c["catalyst_id"] for c in open_cards}),
+                "actionable_events": len(action_cards),
+                "watch_events": len(watch_cards),
+            }
 
         total_open = sum(tier_open.values())
         return jsonify({
@@ -1118,20 +1161,11 @@ def get_exante_signals():
         params = spec["params"]
 
         with db.get_conn() as conn:
-            total = conn.execute(
-                f"SELECT COUNT(*) AS cnt FROM biz.catalyst_signal s {join_sql} WHERE {where_sql}",
-                params,
-            ).fetchone()["cnt"]
-            rows = conn.execute(
-                f"""SELECT {SIGNAL_SELECT_COLS}
-                    FROM biz.catalyst_signal s
-                    {join_sql}
-                    WHERE {where_sql}
-                    ORDER BY s.created_at DESC NULLS LAST, s.signal_id
-                    LIMIT %s OFFSET %s""",
-                params + [limit, offset],
-            ).fetchall()
-            signals = _attach_outcome_context(conn, [_row_to_signal(dict(r)) for r in rows])
+            spec["sort"] = "created_at"
+            spec["order_dir"] = "desc"
+            cards, _ = _guarded_signal_pool(conn, spec)
+            total = len(cards)
+            signals = cards[offset:offset + limit]
             leak = sum(1 for r in signals if r.get("exante_leak_alert") is True)
 
         return jsonify({
@@ -1284,51 +1318,8 @@ def export_signals():
         group_by_event = spec["group_by_event"]
 
         with db.get_conn() as conn:
-            if group_by_event:
-                group_order_col = {
-                    "composite_score": "agg.group_score",
-                    "created_at": "agg.group_created_at",
-                    "expires_at": "agg.group_expires_at",
-                    "base_strength": "p.base_strength",
-                    "rr_ratio": "p.rr_ratio",
-                }[sort]
-                sql = f"""
-                    WITH filtered AS (
-                        SELECT {SIGNAL_SELECT_COLS}
-                        FROM biz.catalyst_signal s
-                        {join_sql}
-                        WHERE {where_sql}
-                    ), picked AS (
-                        SELECT DISTINCT ON (catalyst_id) *
-                        FROM filtered
-                        ORDER BY catalyst_id, composite_score DESC NULLS LAST, signal_id
-                    ), agg AS (
-                        SELECT catalyst_id,
-                               ARRAY_AGG(DISTINCT symbol ORDER BY symbol) AS symbols,
-                               COUNT(*) AS signal_count,
-                               MAX(composite_score) AS group_score,
-                               MAX(created_at) AS group_created_at,
-                               MIN(expires_at) AS group_expires_at
-                        FROM filtered
-                        GROUP BY catalyst_id
-                    )
-                    SELECT p.*, agg.symbols, agg.signal_count
-                    FROM picked p
-                    JOIN agg ON agg.catalyst_id = p.catalyst_id
-                    ORDER BY {group_order_col} {order_dir} NULLS LAST, p.catalyst_id
-                    LIMIT %s OFFSET %s
-                """
-            else:
-                sql = f"""
-                    SELECT {SIGNAL_SELECT_COLS}
-                    FROM biz.catalyst_signal s
-                    {join_sql}
-                    WHERE {where_sql}
-                    ORDER BY s.{sort} {order_dir} NULLS LAST, s.signal_id
-                    LIMIT %s OFFSET %s
-                """
-            rows = conn.execute(sql, params + [spec["limit"], spec["offset"]]).fetchall()
-            signals = _attach_outcome_context(conn, [_row_to_signal(dict(r)) for r in rows])
+            cards, _ = _guarded_signal_pool(conn, spec)
+            signals = cards[spec["offset"]:spec["offset"] + spec["limit"]]
             perf = _performance_summary(conn)
 
         stamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M")

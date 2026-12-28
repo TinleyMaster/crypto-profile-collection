@@ -12084,21 +12084,62 @@ def add_watchlist(asset_id: int, short_plan_note: str = "",
             "symbol": asset["symbol"], "name": asset["name"]}
 
 
-def list_watchlist() -> dict:
-    """返回解锁追踪列表（含跌幅、到期天数、临近/逾期标记）。"""
+def list_watchlist(days: int = 60, watchlist_only: bool = False) -> dict:
+    """解锁追踪页：默认展示全站近期解锁（与事件日历/高危同源 canonical 视图）。
+
+    CCKLINE-P1R-B6：手工追踪不再是前置条件，退化为「备注 + 过滤」；
+    同日多源冲突以 biz.v_unlock_event_canonical 单值为准（D4 已去重）。
+    """
     from datetime import date as date_cls
 
+    days = max(7, min(180, int(days or 60)))
     today = date_cls.today()
     rows = []
     with get_db() as conn:
         _ensure_watchlist_table(conn)
         with conn.cursor(row_factory=psycopg.rows.dict_row) as cur:
-            cur.execute("""
-                SELECT w.*, a.canonical_name AS name
-                FROM biz.unlock_watchlist w
-                JOIN core.asset a ON a.asset_id = w.asset_id
-                ORDER BY w.target_unlock_date ASC NULLS LAST, w.created_at DESC
-            """)
+            cur.execute(f"""
+                WITH base AS (
+                    -- 全站近期解锁（单一真相，与高危/早报同读 canonical 视图）
+                    SELECT u.asset_id,
+                           u.unlock_date,
+                           u.unlock_ratio_mcap,
+                           u.unlock_value_usd,
+                           u.unlock_type,
+                           u.source_code,
+                           TRUE AS from_canonical
+                    FROM biz.v_unlock_event_canonical u
+                    WHERE u.unlock_date BETWEEN CURRENT_DATE - 7
+                                            AND CURRENT_DATE + %s
+                    UNION ALL
+                    -- 手工追踪中在窗口外/未匹配 canonical 的条目，避免用户记录消失
+                    SELECT w.asset_id, w.target_unlock_date, w.target_unlock_pct,
+                           NULL::numeric, 'manual'::text, 'unlock_watchlist'::text,
+                           FALSE AS from_canonical
+                    FROM biz.unlock_watchlist w
+                    WHERE NOT EXISTS (
+                        SELECT 1 FROM biz.v_unlock_event_canonical u
+                        WHERE u.asset_id = w.asset_id
+                          AND u.unlock_date BETWEEN CURRENT_DATE - 7 AND CURRENT_DATE + %s
+                    )
+                ),
+                ranked AS (
+                    SELECT DISTINCT ON (b.asset_id, b.unlock_date)
+                           b.*, w.watch_id, w.short_plan_note, w.entry_price, w.last_price,
+                           w.created_at
+                    FROM base b
+                    LEFT JOIN biz.unlock_watchlist w
+                           ON w.asset_id = b.asset_id
+                          AND (w.target_unlock_date IS NULL OR w.target_unlock_date = b.unlock_date)
+                    ORDER BY b.asset_id, b.unlock_date, b.from_canonical DESC,
+                             b.unlock_value_usd DESC NULLS LAST
+                )
+                SELECT r.*, a.canonical_symbol, a.canonical_name
+                FROM ranked r
+                JOIN core.asset a ON a.asset_id = r.asset_id
+                WHERE (%s = FALSE OR r.watch_id IS NOT NULL)
+                ORDER BY r.unlock_date ASC NULLS LAST, r.unlock_value_usd DESC NULLS LAST
+            """, (days, days, watchlist_only))
             for r in cur.fetchall():
                 entry = r.get("entry_price")
                 last = r.get("last_price")
@@ -12108,27 +12149,42 @@ def list_watchlist() -> dict:
                         change_pct = round((float(last) - float(entry)) / float(entry) * 100, 2)
                     except ZeroDivisionError:
                         change_pct = None
-                days_left = None
-                if r.get("target_unlock_date"):
-                    days_left = (r["target_unlock_date"] - today).days
+                u_date = r.get("unlock_date")
+                days_left = (u_date - today).days if u_date else None
                 rows.append({
                     "watch_id": r["watch_id"],
                     "asset_id": r["asset_id"],
-                    "symbol": r["symbol"],
-                    "name": r["name"],
+                    "symbol": r["canonical_symbol"],
+                    "name": r["canonical_name"],
                     "short_plan_note": r["short_plan_note"],
-                    "target_unlock_date": str(r["target_unlock_date"]) if r["target_unlock_date"] else None,
-                    "target_unlock_pct": float(r["target_unlock_pct"]) if r["target_unlock_pct"] is not None else None,
+                    "target_unlock_date": str(u_date) if u_date else None,
+                    "target_unlock_pct": (
+                        float(r["unlock_ratio_mcap"]) if r["unlock_ratio_mcap"] is not None else None
+                    ),
+                    "unlock_value_usd": (
+                        float(r["unlock_value_usd"]) if r["unlock_value_usd"] is not None else None
+                    ),
+                    "unlock_type": r["unlock_type"],
+                    "source_code": r["source_code"],
+                    "from_canonical": bool(r["from_canonical"]),
+                    "tracked": r["watch_id"] is not None,
                     "entry_price": float(entry) if entry is not None else None,
                     "last_price": float(last) if last is not None else None,
                     "change_pct": change_pct,
                     "days_left": days_left,
                     "approaching": days_left is not None and 0 <= days_left <= 14,
                     "overdue": days_left is not None and days_left < 0,
-                    "created_at": str(r["created_at"]),
+                    "created_at": str(r["created_at"]) if r["created_at"] else None,
                 })
 
-    return {"ok": True, "data": rows}
+    return {
+        "ok": True,
+        "data": rows,
+        "source": "biz.v_unlock_event_canonical",
+        "days": days,
+        "watchlist_only": watchlist_only,
+        "caliber_note": "全站近期解锁与事件日历/高危同源 canonical 视图；同日多源冲突取单值；手工追踪仅作备注与过滤",
+    }
 
 
 def remove_watchlist(watch_id: int) -> dict:
@@ -12349,11 +12405,14 @@ def get_daily_diff_summary(diff_date: str | None = None, categories: list[str] |
             if watchlist_only:
                 watchlist_join = "JOIN biz.opportunity_watchlist w ON w.asset_id = d.asset_id"
 
+            # CCKLINE-P1R-B4：代币化股票/TradFi/稳定币的结构化类别判定（与催化剂闸门单一真相）
+            from catalyst.asset_class import ASSET_CLASS_SQL, CRYPTO_NATIVE_FILTER_SQL
+
             # 噪音过滤：稳定币 + 上线不足7天的新币（小市值才过滤，避免误伤头部新币）
             noise_filter = ""
             if filter_noise:
                 noise_filter = (
-                    " AND a.asset_type <> 'stablecoin'"
+                    f" AND {CRYPTO_NATIVE_FILTER_SQL}"
                     " AND NOT ("
                     "   a.created_at > NOW() - INTERVAL '7 days'"
                     "   AND COALESCE(a.market_cap_rank, 999999) > 200"
@@ -12374,6 +12433,7 @@ def get_daily_diff_summary(diff_date: str | None = None, categories: list[str] |
                     a.canonical_name,
                     a.market_cap_rank,
                     a.primary_sector,
+                    {ASSET_CLASS_SQL} AS asset_class,
                     -- 同名 symbol 可能对应多个项目
                     (SELECT ac.chain
                      FROM core.asset_contract ac
@@ -12433,6 +12493,7 @@ def get_daily_diff_summary(diff_date: str | None = None, categories: list[str] |
                     "asset_id": r["asset_id"],
                     "symbol": r["canonical_symbol"],
                     "name": r["canonical_name"],
+                    "asset_class": r["asset_class"],
                     "chain": r["chain"],
                     "market_cap_rank": r["market_cap_rank"],
                     "primary_sector": r["primary_sector"] or detail.get("primary_sector"),

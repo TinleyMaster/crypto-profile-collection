@@ -394,7 +394,8 @@
         function isJunkTitle(t) {
             if (!t) return true;
             const s = String(t).trim();
-            return s.length < 6 || /^作者\s*[:：]/.test(s) || /^[\W_]+$/.test(s);
+            if (s.length < 6 || /^作者\s*[:：]/.test(s) || /^[\W_]+$/.test(s)) return true;
+            return /^(?:null|none|undefined|n\/?a|tl;?dr|\[object object\]|作者|编译|来源|快讯|转载)[:：]?/i.test(s);
         }
 
         function headlineOf(r) {
@@ -734,6 +735,12 @@
             if (r.fundamental_pass === false) why.push('基本面闸门未过');
             if (r.technical_state === 'down') why.push('技术面下行');
             if (r.composite_score != null && r.composite_score < 80) why.push('综合分 ' + r.composite_score + ' 未达 A 档');
+            // CCKLINE-P1R-B4：闸门降级原因优先直出（类别 / 方向价格矛盾 / 分歧收敛）
+            const guardWhy = [r.tier_guard_reason, r.direction_price_conflict_reason, r.direction_conflict_note]
+                .filter(Boolean);
+            if (guardWhy.length) {
+                return `<div class="card-reason"><b>闸门降级 / 分歧披露：</b>${esc(guardWhy.join('；'))} · <a href="/catalyst/trace?catalyst_id=${esc(r.catalyst_id)}">看 7 步链路</a></div>`;
+            }
             const txt = why.length ? why.slice(0, 2).join('、') : '综合强度暂未达最高档';
             return `<div class="card-reason"><b>为何不是 A（可见指标）：</b>${esc(txt)} · <a href="/catalyst/trace?catalyst_id=${esc(r.catalyst_id)}">看 7 步链路</a></div>`;
         }
@@ -759,6 +766,8 @@
                     ${sent ? `<span class="badge ${sentCls}">${esc(sent)}</span>` : ''}
                     ${r.is_second_order ? '<span class="badge second">二阶扩散</span>' : ''}
                     ${r.exante_vol_signal === true ? '<span class="badge second" title="事前异动前兆：vol20>=8 且 vratio>=3，独立于 G1/G2">⚡ pre2 前兆</span>' : ''}
+                    ${r.asset_class && r.asset_class !== 'crypto_native' ? `<span class="badge sent-neu" title="非原生加密标的已隔离，不生成交易参数">资产类别：${esc(r.asset_class)}</span>` : ''}
+                    ${r.direction_conflict_disclosed ? `<span class="badge sent-neu" title="${esc(r.direction_conflict_note || '')}">同事件方向分歧已收敛</span>` : ''}
                     ${symbolsHtml(r)}
                     <span class="card-score">质量分 <b>${esc(r.composite_score != null ? r.composite_score : '—')}</b>${r.expires_at ? ' · ' + esc(remainText(r.expires_at)) : ''}</span>
                 </div>
@@ -793,18 +802,24 @@
         }
 
         function renderEventCard(r) {
-            const syms = Array.isArray(r.related_assets)
-                ? r.related_assets.map(x => typeof x === 'string' ? x : (x.symbol || x.canonical_symbol || '')).filter(Boolean).join(' · ')
-                : '';
+            const assets = Array.isArray(r.related_assets) ? r.related_assets : [];
+            const syms = assets.map(x => typeof x === 'string' ? x : (x.symbol || x.canonical_symbol || '')).filter(Boolean).join(' · ');
+            const names = assets.map(x => typeof x === 'object' && x ? x.asset_name : '').filter(Boolean).join(' · ');
             const title = !isJunkTitle(r.title_cn) ? r.title_cn : (!isJunkTitle(r.title) ? r.title : (r.summary || '（无标题）'));
             const url = safeUrl(r.source_url);
+            const uc = r.unlock_canonical;
+            const unlockHtml = uc
+                ? `<div class="context"><span class="ctx-chip">同源解锁 · ${esc(uc.canonical_symbol || '')} ${esc(uc.canonical_name || '')} · ${esc(uc.unlock_date || '')} · $${esc(Number(uc.unlock_value_usd || 0) / 1e6).replace(/(\.\d{1})\d+/, '$1')}M · ${esc(uc.unlock_ratio_mcap != null ? Number(uc.unlock_ratio_mcap).toFixed(2) + '%' : '—')}</span></div>`
+                : (r.unlock_caliber ? `<div class="context"><span class="ctx-chip">${esc(r.unlock_caliber)}</span></div>` : '');
             return `<div class="signal-card tier-C">
                 <div class="card-top">
                     <span class="badge sent-neu">${esc(r.category || '事件')}</span>
                     ${syms ? `<span class="symbol">${esc(syms)}</span>` : ''}
+                    ${names ? `<span class="asset-name">${esc(names)}</span>` : ''}
                     <span class="card-score">${esc(relTime(r.published_at))}</span>
                 </div>
                 <div class="headline${isJunkTitle(title) ? ' muted' : ''}">${esc(title)}</div>
+                ${unlockHtml}
                 ${r.summary ? `<div class="context"><span class="ctx-chip">${esc(r.summary)}</span></div>` : ''}
                 <details class="source">
                     <summary>展开溯源</summary>

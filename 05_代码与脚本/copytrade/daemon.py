@@ -941,36 +941,48 @@ class CopyTradeDaemon:
         return fired
 
     def _exposure(self, symbol: str, account: str | None = None) -> tuple[float, float]:
-        """从该账户已批准信号估算敞口（双账户隔离）。
+        """从该账户「真实成交」统计当前敞口（双账户隔离）。
 
-        注意：不能用镜像仓位的 (net_qty × 对方价格)——那是交易员的名义，
-        我方分配资金通常小得多，会误触发总敞口闸门。以我方批准信号的
-        target_notional 为准，减仓信号扣减对应品种敞口。
+        为什么不用 follow_signal.target_notional：那是闸门截尾后的**意图**金额，
+        被拒单、MIN_NOTIONAL 取整归零、以及后续平仓都不会扣回，累计会虚高。
+        2026-12-27 实测 sub1/sub2 的 BTC 意图累计 250/250 把集中度闸门锁死，
+        而交易所实际只有 0.004 BTC（约 196 USDT）—— 越跟越满，新单全拒。
+
+        口径：只统计 status IN ('paper_filled','live_submitted') 且 filled_qty>0 的
+        成交，名义 = filled_qty × avg_price（无 avg_price 用 0 跳过），
+        减仓/平仓按同一名义扣减。与 _my_position 同源（exec_order + follow_signal）。
         """
         with self.store._db() as c:
             if account is None:
                 rows = c.execute(
-                    "SELECT symbol, action, target_notional FROM follow_signal "
-                    "WHERE status='approved'"
+                    "SELECT e.filled_qty, e.avg_price, f.symbol, f.action "
+                    "FROM exec_order e LEFT JOIN follow_signal f ON e.signal_id=f.id "
+                    "WHERE e.status IN ('paper_filled','live_submitted')"
                 ).fetchall()
             else:
                 rows = c.execute(
-                    "SELECT symbol, action, target_notional FROM follow_signal "
-                    "WHERE status='approved' AND account=?",
+                    "SELECT e.filled_qty, e.avg_price, f.symbol, f.action "
+                    "FROM exec_order e LEFT JOIN follow_signal f ON e.signal_id=f.id "
+                    "WHERE e.status IN ('paper_filled','live_submitted') AND e.account=?",
                     (account,),
                 ).fetchall()
         total = 0.0
         sym_total = 0.0
         for r in rows:
-            n = float(r["target_notional"] or 0)
-            if r["action"].startswith(("CLOSE", "REDUCE")):
-                # 平仓按比例释放：简化为扣减该品种已记录名义（保守）
+            qty = float(r["filled_qty"] or 0)
+            price = float(r["avg_price"] or 0)
+            sym = r["symbol"]
+            if qty <= 0 or price <= 0 or not sym:
+                continue
+            n = qty * price
+            act = (r["action"] or "")
+            if act.startswith(("CLOSE", "REDUCE")):
                 total = max(0.0, total - n)
-                if r["symbol"] == symbol:
+                if sym == symbol:
                     sym_total = max(0.0, sym_total - n)
             else:
                 total += n
-                if r["symbol"] == symbol:
+                if sym == symbol:
                     sym_total += n
         return total, sym_total
 

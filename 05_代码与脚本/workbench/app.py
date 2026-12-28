@@ -979,7 +979,7 @@ def kol_monitor():
     """KOL 信号监控面板。"""
     if not _kol_loaded:
         return "KOL 模块未加载（启动时导入失败），请检查日志。", 503
-    return render_template("kol.html")
+    return render_template("kol.html", active="kol")
 
 
 # ── 催化剂逐步追溯（子页面） ──
@@ -1024,7 +1024,7 @@ except Exception as _e:  # pragma: no cover - 导入失败时页面降级（不�
 @app.route("/catalyst")
 def catalyst_dashboard_page():
     """催化剂决策台：面向投研决策的可动作信号 / 观察池 / 事件流。"""
-    return render_template("catalyst.html")
+    return render_template("catalyst.html", active="catalyst")
 
 
 @app.route("/catalyst/trace")

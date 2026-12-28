@@ -1,3 +1,58 @@
+        // ── 全局 API 超时 / 单次重试 / 失败态（CCKLINE-P2-10）──
+        // 首访 53s 多版块仍「加载中」且无失败反馈；此处对同源 /api/ GET 统一加
+        // 25s 超时 + 1 次重试 + 顶部可关闭失败横幅，避免静默挂起（POST 不重试，防重复副作用）
+        (function installApiFetchGuard () {
+            const _nativeFetch = window.fetch.bind(window);
+            const TIMEOUT_MS = 25000;
+            let _banner = null;
+            let _bannerTimer = null;
+
+            function showApiFailure (url, reason) {
+                if (!document.body) return;
+                if (!_banner || !document.body.contains(_banner)) {
+                    _banner = document.createElement('div');
+                    _banner.id = 'api-failure-banner';
+                    _banner.style.cssText = 'position:fixed;top:8px;right:12px;z-index:10000;max-width:420px;' +
+                        'padding:10px 14px;border-radius:8px;background:#7f1d1d;color:#fee2e2;' +
+                        'border:1px solid #ef4444;font:13px/1.5 system-ui,sans-serif;box-shadow:0 8px 24px rgba(0,0,0,.4)';
+                    document.body.appendChild(_banner);
+                }
+                const shortUrl = String(url || '').split('?')[0];
+                _banner.innerHTML = '⚠️ 数据加载失败：' + (reason || '网络异常') +
+                    '<br><span style="opacity:.8;font-size:12px">' + escapeHtml(shortUrl) + '</span>' +
+                    ' · <a href="javascript:location.reload()" style="color:#fff;text-decoration:underline">重试</a>' +
+                    ' <a href="javascript:void(0)" onclick="this.closest(\'#api-failure-banner\').remove()" ' +
+                    'style="color:#fff;text-decoration:underline;margin-left:8px">关闭</a>';
+                clearTimeout(_bannerTimer);
+                _bannerTimer = setTimeout(function () { if (_banner && _banner.parentNode) _banner.remove(); }, 12000);
+            }
+
+            window.fetch = function (input, init) {
+                const url = typeof input === 'string' ? input : (input && input.url) || '';
+                if (url.indexOf('/api/') === -1) return _nativeFetch(input, init);
+                const method = ((init && init.method) || (input && input.method) || 'GET').toUpperCase();
+                const allowRetry = method === 'GET';
+
+                function attempt (n) {
+                    const ctrl = new AbortController();
+                    const timer = setTimeout(function () { ctrl.abort(); }, TIMEOUT_MS);
+                    const opts = Object.assign({}, init || {}, { signal: ctrl.signal });
+                    return _nativeFetch(input, opts).then(function (res) {
+                        clearTimeout(timer);
+                        if (!res.ok && allowRetry && n < 1 && res.status >= 500) return attempt(n + 1);
+                        if (!res.ok) showApiFailure(url, 'HTTP ' + res.status);
+                        return res;
+                    }, function (err) {
+                        clearTimeout(timer);
+                        if (allowRetry && n < 1) return attempt(n + 1);
+                        showApiFailure(url, err && err.name === 'AbortError' ? '请求超时（25s）' : '网络异常');
+                        throw err;
+                    });
+                }
+                return attempt(0);
+            };
+        })();
+
         let selectedTaskId = null;
         let logPanelCollapsed = true;  // P2-11：空日志抽屉默认收起，不占移动视口
         let lastLogCount = 0;
@@ -409,9 +464,23 @@
         }
 
         const _htmlEscapeMap = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
+        // 对象/数组安全转可读文本（审计 2026-12-28 P2-13）：
+        // 避免信号卡出现 [object Object]×6，同时不直出内部 JSON 键名
+        function toDisplayText (v) {
+            if (v == null) return '';
+            if (Array.isArray(v)) return v.map(toDisplayText).filter(Boolean).join('、');
+            if (typeof v === 'object') {
+                for (var k of ['text', 'label', 'name', 'title', 'summary', 'comment', 'desc', 'value']) {
+                    if (v[k] != null && typeof v[k] !== 'object') return String(v[k]);
+                }
+                return Object.values(v).map(toDisplayText).filter(Boolean).join(' · ');
+            }
+            return String(v);
+        }
+
         function escapeHtml (s) {
             if (s == null) return '';
-            return String(s).replace(/[&<>"']/g, c => _htmlEscapeMap[c]);
+            return toDisplayText(s).replace(/[&<>"']/g, c => _htmlEscapeMap[c]);
         }
 
         function formatFileSize (bytes) {

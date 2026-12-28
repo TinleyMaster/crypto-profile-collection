@@ -1,0 +1,23 @@
+{# 统一跨页主导航（CCKLINE-P2-20261228 刀 D）：五套页面互通，不依赖各页私有样式 #}
+<style>
+  .gnav { position: sticky; top: 0; z-index: 999; display: flex; align-items: center; gap: 10px;
+          flex-wrap: wrap; padding: 8px 16px; background: #0f1420; border-bottom: 1px solid #263048;
+          font-size: 13px; color: #cbd5e1; }
+  .gnav .gnav-brand { font-weight: 700; color: #f8fafc; margin-right: 8px; letter-spacing: .3px; }
+  .gnav a { color: #94a3b8; text-decoration: none; padding: 4px 9px; border-radius: 6px; white-space: nowrap; }
+  .gnav a:hover { color: #e2e8f0; background: #1e293b; }
+  .gnav a.gnav-active { color: #fff; background: #2563eb; font-weight: 600; }
+  @media (max-width: 760px) { .gnav { padding: 6px 10px; gap: 4px; font-size: 12px; } .gnav a { padding: 3px 6px; } }
+</style>
+<nav class="gnav" aria-label="主导航">
+  <span class="gnav-brand">◈ 投研工作台</span>
+  <a href="/" class="{{ 'gnav-active' if active == 'home' else '' }}">工作台</a>
+  <a href="/#overview" class="{{ 'gnav-active' if active == 'overview' else '' }}">大盘</a>
+  <a href="/#market" class="{{ 'gnav-active' if active == 'market' else '' }}">行情</a>
+  <a href="/#unlock" class="{{ 'gnav-active' if active == 'unlock' else '' }}">解锁</a>
+  <a href="/#backtest" class="{{ 'gnav-active' if active == 'backtest' else '' }}">回测</a>
+  <a href="/kol" class="{{ 'gnav-active' if active == 'kol' else '' }}">KOL</a>
+  <a href="/catalyst" class="{{ 'gnav-active' if active == 'catalyst' else '' }}">催化剂决策台</a>
+  <a href="/onchain-alert" class="{{ 'gnav-active' if active == 'onchain' else '' }}">链上异动</a>
+  <a href="/portfolio-risk" class="{{ 'gnav-active' if active == 'portfolio' else '' }}">组合体检</a>
+</nav>

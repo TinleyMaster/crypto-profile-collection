@@ -977,7 +977,7 @@ def _fetch_address_roles(cur, addrs: list[str]) -> dict[tuple[str, str], dict]:
 
 @onchain_alert_bp.route("/onchain-alert")
 def onchain_alert_page():
-    return render_template("onchain_alert.html")
+    return render_template("onchain_alert.html", active="onchain")
 
 
 @onchain_alert_bp.route("/api/onchain-alert/ranking")

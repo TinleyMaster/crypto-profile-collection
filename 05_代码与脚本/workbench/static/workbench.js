@@ -165,7 +165,7 @@
 
                 const refreshTime = document.getElementById('refresh-time');
                 if (refreshTime) refreshTime.textContent =
-                    ' · 更新于 ' + new Date().toLocaleTimeString('zh-CN');
+                    ' · 刷新于 ' + new Date().toLocaleTimeString('zh-CN');
             } catch (e) {
                 console.error('dashboard error:', e);
             }
@@ -4340,10 +4340,18 @@
                 if (!data.ok) throw new Error(data.error || '加载失败');
                 await renderOverview(data);
 
+                // 数据新鲜度以服务端 fetched_at 为准，不用浏览器拉取时刻冒充数据更新时间
+                // （审计 2026-12-28：大盘标「更新于 17:05」但 AI 文案是 16:xx）
+                const fetchedSec = Number(data.fetched_at || 0);
+                const dataTimeLabel = fetchedSec > 0
+                    ? '数据截至 ' + new Date(fetchedSec * 1000).toLocaleString('zh-CN', {
+                          month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false
+                      })
+                    : '数据生成中';
                 // stale 数据：显示更新中提示，3 秒后自动拉取最新数据
                 if (data.stale) {
                     const ageMin = Math.round((data.stale_age_sec || 0) / 60);
-                    updated.innerHTML = '更新于 ' + new Date().toLocaleTimeString('zh-CN') +
+                    updated.innerHTML = dataTimeLabel +
                         ' · <span style="color:#f59e0b">后台更新中…</span>' +
                         (ageMin ? '（' + ageMin + '分钟前数据）' : '');
                     // 3 秒后自动刷新（仅当非强制刷新时，避免循环）
@@ -4357,7 +4365,7 @@
                         }, 3000);
                     }
                 } else {
-                    updated.textContent = '更新于 ' + new Date().toLocaleTimeString('zh-CN');
+                    updated.textContent = dataTimeLabel;
                 }
 
                 // 更新高亮信号 asset_id 集合（用于变化榜标注）

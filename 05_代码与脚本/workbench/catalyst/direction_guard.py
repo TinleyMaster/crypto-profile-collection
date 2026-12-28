@@ -86,6 +86,38 @@ _HARD_LOSS_RE = re.compile(
 # 稳定币/锚定价区间：用 $0.9998 这类价格给交易参数无意义
 _STABLE_PRICE_LO, _STABLE_PRICE_HI = 0.90, 1.10
 
+# 与传统上市公司同名的「代币化股票 / 股票主题 meme / 衍生品」代理资产。
+# 线上实测（2026-12-28）：SpaceX 星舰试飞 → SPACEX4200($0.00004) A 级；
+# Strategy 买 BTC → MSTR2100($0.013) A 级；Meta 与 LG 合作芯片 → Metadium($0.0058) A 级。
+# 这类公司新闻无法为同名链上代理资产提供有效交易参数。
+_EQUITY_PROXY_NAME_RE = re.compile(
+    r"(?:"
+    r"tokenized\s+stock|tokenized\s+security|\(derivatives\)|"
+    r"backpack\s+securities|robinhood\s+token|securitize|dinari|"
+    r"spac[e]?x\s*4200|mstr\s*2100|metadium"
+    r")",
+    re.IGNORECASE,
+)
+
+# 只有当标题确实描述该代币自身链上/发行事件时，才保留代理资产交易参数
+_ONCHAIN_SELF_EVENT_RE = re.compile(
+    r"(?:"
+    r"代币|链上|合约|钱包|空投|解锁|上线(?:交易所|合约|主网)|发行|增发|销毁|"
+    r"token|mint|airdrop|unlock|listing|on-?chain|smart\s+contract|"
+    r"burn|tokenomics"
+    r")",
+    re.IGNORECASE,
+)
+
+
+def is_equity_news_proxy_asset(asset_name: str | None, title: str | None) -> bool:
+    """是否属于「传统公司新闻误连同名代币化/主题代理资产」。"""
+    name = asset_name or ""
+    if not _EQUITY_PROXY_NAME_RE.search(name):
+        return False
+    text = title or ""
+    return not bool(_ONCHAIN_SELF_EVENT_RE.search(text))
+
 
 def guard_event_direction(
     title: str | None,
@@ -205,6 +237,20 @@ def guard_signal(sig: dict) -> dict:
         sig["entry_price"] = None
         sig["rr_ratio"] = None
         sig["price_guard_reason"] = "稳定币/非法锚定价不作为交易参数"
+
+    # 传统公司新闻误连同名代币化股票/股票主题代理资产：不得作为 A/B 可动作交易参数
+    title = sig.get("catalyst_title") or sig.get("catalyst_title_cn") or sig.get("title")
+    if is_equity_news_proxy_asset(sig.get("asset_name"), title):
+        sig["tier_raw"] = sig.get("tier")
+        if sig.get("tier") in ("A", "B"):
+            sig["tier"] = "C"
+        sig["proxy_stock_guard"] = True
+        sig["tier_guard_reason"] = "公司新闻与同名代币化/主题代理资产不匹配，交易参数不可用"
+        for k in ("entry_price", "stop_loss", "take_profit", "rr_ratio"):
+            if sig.get(k) is not None:
+                sig[k + "_raw"] = sig[k]
+                sig[k] = None
+        sig["price_guard_reason"] = sig.get("price_guard_reason") or "同名代理资产不作为交易参数"
 
     if is_expired(sig.get("expires_at")):
         sig["expired_guard"] = True

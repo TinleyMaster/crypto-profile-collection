@@ -1225,6 +1225,7 @@ def api_catalysts():
                 cur.execute("""
                     SELECT
                         ac.catalyst_id,
+                        ac.asset_id AS primary_asset_id,
                         ac.title,
                         ac.title_cn,
                         ac.published_at,
@@ -1299,6 +1300,31 @@ def api_catalysts():
                             "impact_strength": row["impact_strength"],
                             "impact_direction": row["impact_direction"],
                         })
+
+                    # 主资产兜底：部分人工/研究来源事件只有 asset_catalyst.asset_id，
+                    # 没有 catalyst_impact 行（如 cid 46888「2027-01-20 解锁 1218 万枚」→ AIOZ），
+                    # 仅查 impact 会导致「关联标的 0 个 / 无代币名」。
+                    primary_ids = sorted({
+                        e["primary_asset_id"] for e in events
+                        if e.get("primary_asset_id") and not assets_by_cat.get(e["catalyst_id"])
+                    })
+                    primary_symbols = {}
+                    if primary_ids:
+                        cur.execute(
+                            "SELECT asset_id, canonical_symbol FROM core.asset WHERE asset_id = ANY(%s)",
+                            (primary_ids,),
+                        )
+                        primary_symbols = {r["asset_id"]: r["canonical_symbol"] for r in cur.fetchall()}
+                    for e in events:
+                        if not assets_by_cat.get(e["catalyst_id"]) and e.get("primary_asset_id") in primary_symbols:
+                            assets_by_cat[e["catalyst_id"]] = [{
+                                "symbol": primary_symbols[e["primary_asset_id"]],
+                                "asset_id": e["primary_asset_id"],
+                                "impact_strength": "weak",
+                                "impact_direction": None,
+                                "asset_source": "primary_asset",
+                            }]
+                        e.pop("primary_asset_id", None)
 
                     for e in events:
                         e["related_assets"] = assets_by_cat.get(e["catalyst_id"], [])

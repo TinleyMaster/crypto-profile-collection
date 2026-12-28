@@ -108,5 +108,44 @@ js = (HERE / "static" / "workbench.js").read_text(encoding="utf-8")
 check("const lowItems = riskList.filter" in js and "collapsedCount = total - renderList.length" in js,
       "高危信号折叠不丢弃 low 条目且计数与展示一致")
 
+print("=== 4. 刀 G：同名代理资产守卫 + 主资产兜底 ===")
+from catalyst.direction_guard import (  # noqa: E402
+    guard_signal, is_equity_news_proxy_asset,
+)
+
+check(is_equity_news_proxy_asset("SPACEX4200", "SpaceX launched Starship's 16th test flight"),
+      "SPACEX4200 + 星舰新闻判为同名代理误连")
+check(is_equity_news_proxy_asset("MSTR2100", "Strategy bought an additional 500 Bitcoin"),
+      "MSTR2100 + Strategy 购币新闻判为同名代理误连")
+check(is_equity_news_proxy_asset("Metadium", "LG 电子与 Meta 合作开发芯片"),
+      "Metadium + Meta 公司新闻判为同名代理误连")
+check(is_equity_news_proxy_asset("SpaceX tokenized stock (Backpack)", "SpaceX IPO 估值上升"),
+      "代币化股票 + 公司新闻判为同名代理误连")
+check(not is_equity_news_proxy_asset("SPACEX4200", "SPACEX4200 代币空投并上线交易所"),
+      "代币自身链上事件不被误拦")
+check(not is_equity_news_proxy_asset("Bitcoin", "Bitcoin rebounded to $47,300"),
+      "正常加密资产不被误拦")
+
+sig = {
+    "asset_name": "MSTR2100", "tier": "A", "entry_price": 0.01304,
+    "stop_loss": 0.0122, "take_profit": 0.0152, "rr_ratio": 2.0,
+    "catalyst_title": "Strategy bought an additional 500 Bitcoin",
+}
+gs = guard_signal(sig)
+check(gs["tier"] == "C" and gs["tier_raw"] == "A" and gs["proxy_stock_guard"],
+      "A 级同名代理信号降级为 C", str({k: gs.get(k) for k in ("tier", "tier_raw", "proxy_stock_guard")}))
+check(gs["entry_price"] is None and gs["stop_loss"] is None and gs["take_profit"] is None
+      and gs["rr_ratio"] is None, "同名代理信号交易参数清空")
+check("同名" in (gs.get("tier_guard_reason") or ""), "守卫原因可审计")
+
+cat = APP.app.test_client().get("/api/catalysts?limit=50").get_json()["data"]["events"]
+c46888 = next((e for e in cat if e.get("catalyst_id") == 46888), None)
+check(c46888 is not None and any(a.get("symbol") == "AIOZ" for a in c46888.get("related_assets") or []),
+      "无代币名解锁事件补齐主资产 AIOZ", str(c46888 and c46888.get("related_assets")))
+
+check("const fetchedSec = Number(data.fetched_at || 0);" in js
+      and "数据截至 " in js and "刷新于 " in js,
+      "大盘新鲜度使用服务端 fetched_at，刷新时刻与数据时刻分离")
+
 print(f"\n结果: {PASS} passed / {FAIL} failed")
 sys.exit(1 if FAIL else 0)

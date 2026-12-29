@@ -113,6 +113,20 @@ def render_ai_text(text: str | None, ref_table: dict[str, dict]) -> dict:
     }
 
 
+def render_references_inline(text: str | None, ref_table: dict[str, dict]) -> str:
+    """P2R 小项：句内编号引用上页面——程序填数后附可见 [R#] 编号，读者可对账下方编号表。
+
+    只在引用有效时附编号；失效引用仍按 render_ai_text 契约丢弃，不输出失效编号。
+    """
+    raw = str(text or "").strip()
+    if not raw or raw.lower() in ("null", "none", "undefined"):
+        return ""
+    checked = render_ai_text(raw, ref_table)
+    if not checked["ok"]:
+        return ""
+    return _REF_RE.sub(lambda m: f"{ref_table['#' + m.group(1)]['formatted']}[R{m.group(1)[1:]}]", raw)
+
+
 def validate_ai_comments(comments: list[str], ref_table: dict[str, dict]) -> dict:
     """批量对账（验收：抽 10 条 AI 评语逐条核数）。"""
     results = []

@@ -315,14 +315,11 @@
                     dateShort = String(ev.event_date).slice(5);
                 }
 
-                // 关联代币（最多显示 5 个）
+                // P2R-R2：所有关联代币统一经 P2 渲染类别徽章，非原生加密隔离展示（与 B2 闸门同源）
                 const assets = ev.related_assets || [];
-                const assetTags = assets.slice(0, 5).map(function (a) {
-                    const cls = a.impact_strength === 'strong' ? 'tc-strong' :
-                        (a.impact_strength === 'medium' ? 'tc-medium' : '');
-                    return '<span class="top-cat-asset ' + cls + '">' + escapeHtml(a.symbol || '') + '</span>';
-                }).join('');
-                const moreAssets = assets.length > 5 ? '<span class="top-cat-asset">+' + (assets.length - 5) + '</span>' : '';
+                const assetTags = window.P2
+                    ? P2.renderRelatedAssets(assets, { max: 5, tagClass: 'top-cat-asset', showNativeBadge: true }).html
+                    : assets.slice(0, 5).map(a => '<span class="top-cat-asset">' + escapeHtml(a.symbol || '') + '</span>').join('');
 
                 // 标题（优先中文，兜底英文；带链接）
                 const displayTitle = ev.title_cn || ev.title || '';
@@ -341,7 +338,6 @@
                         ${titleHtml}
                         <div class="top-cat-assets">
                             ${assetTags}
-                            ${moreAssets}
                         </div>
                     </div>
                 `;
@@ -4524,7 +4520,8 @@
             function subScoreRow (key, comp, weightPct) {
                 const label = SUB_LABEL[key] || { name: key, desc: '' };
                 const score = comp.score !== undefined ? comp.score : null;
-                const scoreTxt = score != null ? Number(score).toFixed(1) : '-';
+                const scoreTxt = window.P2 ? P2.safeText(score != null ? Number(score).toFixed(1) : null, '无数据')
+                    : (score != null ? Number(score).toFixed(1) : '无数据');
                 const health = healthTag(comp, key);
                 const barWidth = score != null ? Math.min(100, Math.max(0, score)) : 0;
                 let barColor = '#6b7280';
@@ -4655,7 +4652,8 @@
             const emotionExtreme = summary.emotion_subscore?.components?.fear_greed?.extreme !== 'NONE'
                 || summary.emotion_subscore?.components?.cefi?.extreme !== 'NONE';
             const emotionBandInfo = emotionBand(emotionScore);
-            const emotionScoreTxt = emotionScore != null ? Number(emotionScore).toFixed(1) : 'N/A';
+            const emotionScoreTxt = emotionScore != null && Number.isFinite(Number(emotionScore))
+                ? Number(emotionScore).toFixed(1) : (window.P2 ? P2.safeText(emotionScore) : '无数据');
             // 统计异常项
             let emotionErrorCount = 0;
             Object.entries(emotionComponents).forEach(([key, comp]) => {
@@ -4675,18 +4673,19 @@
                 </div>
                 <div class="dim-metrics sub-score-list">
                     ${Object.entries(emotionComponents).map(([key, comp]) => {
-                const weightPct = (comp.weight * 100).toFixed(0);
+                const weightPct = window.P2 ? P2.safePct(comp.weight) : '无数据';
                 return subScoreRow(key, comp, weightPct);
             }).join('')}
                 </div>
-                <div class="dim-conclusion">覆盖度 ${(emotion.available_weight * 100).toFixed(0)}%${emotionErrorCount > 0 ? ' ｜ <span style="color:#f59e0b">' + emotionErrorCount + ' 项异常</span>' : ''}</div>
+                <div class="dim-conclusion">覆盖度 ${P2.safePct(emotion.available_weight)}${emotionErrorCount > 0 ? ' ｜ <span style="color:#f59e0b">' + emotionErrorCount + ' 项异常</span>' : ''}</div>
             </div>`;
 
             // 结构子分卡片（P1: 可读性优化）
             // P2-C：本卡高亮由 BTC 占比（btc_dominance_extreme）极端触发，非「总市值极端」
             const structureExtreme = summary.structure_subscore?.components?.market_cap?.btc_dominance_extreme !== 'NONE';
             const structureBandInfo = structureBand(structureScore);
-            const structureScoreTxt = structureScore != null ? Number(structureScore).toFixed(1) : 'N/A';
+            const structureScoreTxt = structureScore != null && Number.isFinite(Number(structureScore))
+                ? Number(structureScore).toFixed(1) : (window.P2 ? P2.safeText(structureScore) : '无数据');
             // 统计异常项
             let structureErrorCount = 0;
             Object.entries(structureComponents).forEach(([key, comp]) => {
@@ -4706,11 +4705,11 @@
                 </div>
                 <div class="dim-metrics sub-score-list">
                     ${Object.entries(structureComponents).map(([key, comp]) => {
-                const weightPct = (comp.weight * 100).toFixed(0);
+                const weightPct = window.P2 ? P2.safePct(comp.weight) : '无数据';
                 return subScoreRow(key, comp, weightPct);
             }).join('')}
                 </div>
-                <div class="dim-conclusion">覆盖度 ${(structure.available_weight * 100).toFixed(0)}%${structureErrorCount > 0 ? ' ｜ <span style="color:#f59e0b">' + structureErrorCount + ' 项数据异常</span>' : ''}</div>
+                <div class="dim-conclusion">覆盖度 ${P2.safePct(structure.available_weight)}${structureErrorCount > 0 ? ' ｜ <span style="color:#f59e0b">' + structureErrorCount + ' 项数据异常</span>' : ''}</div>
             </div>`;
 
             // BTC 周期定位卡（三维交叉：MVRV估值 + NUPL近似 + OBM活跃度）
@@ -6485,14 +6484,11 @@
                 const catCn = CAT_CN[ev.category] || ev.category || '其他';
                 const dateShort = (ev.event_date || '').slice(5);  // MM-DD
 
-                // 关联代币
+                // P2R-R2：类别徽章与隔离区全站点同源（与首页最新催化剂事件、决策台一致）
                 const assets = ev.related_assets || [];
-                const assetTags = assets.slice(0, 8).map(function (a) {
-                    const sCls = a.impact_strength === 'strong' ? 'cat-asset-strong' :
-                        a.impact_strength === 'medium' ? 'cat-asset-medium' : 'cat-asset-weak';
-                    return '<span class="cat-asset-tag ' + sCls + '">' + escapeHtml(a.symbol || '') + '</span>';
-                }).join('');
-                const moreAssets = assets.length > 8 ? '<span class="cat-asset-more">+' + (assets.length - 8) + '</span>' : '';
+                const assetTags = window.P2
+                    ? P2.renderRelatedAssets(assets, { max: 8, tagClass: 'cat-asset-tag', showNativeBadge: true }).html
+                    : assets.slice(0, 8).map(a => '<span class="cat-asset-tag">' + escapeHtml(a.symbol || '') + '</span>').join('');
 
                 // 标题（优先中文，兜底英文；带链接）
                 const displayTitle = ev.title_cn || ev.title || '';
@@ -6516,7 +6512,7 @@
                     summaryHtml +
                     '<div class="cat-assets">' +
                     '<span class="cat-assets-label">🏷️ 关联代币</span>' +
-                    '<div class="cat-asset-list">' + assetTags + moreAssets + '</div>' +
+                    '<div class="cat-asset-list">' + assetTags + '</div>' +
                     '</div>' +
                     '</div>';
             }).join('');
@@ -7143,13 +7139,17 @@
                 const target = hit ? hit[1] : '';
                 const map = {
                     'overview-grid': 'overview', 'overview-summary': 'overview',
-                    'catalyst-list': 'catalyst', 'daily-diff-content': 'market',
+                    'catalyst-list': 'catalyst', 'cat-portal-list': 'catalyst',
+                    'top-catalyst-list': 'topcat', 'daily-diff-content': 'market',
                     'sector-heatmap-content': 'market', 'hot-tokens-content': 'market',
                     'watchlist-content': 'unlock', 'backtest-container': 'backtest',
                     'p2-visit-brief': 'brief'
                 };
                 const modId = map[target];
-                if (modId === 'brief' && typeof window.loadOverviewBrief === 'function') {
+                if (modId === 'topcat' && typeof window.loadTopCatalysts === 'function') {
+                    if (window.P2) P2.resetSectionWatch('top-catalyst-list');
+                    window.loadTopCatalysts(true);
+                } else if (modId === 'brief' && typeof window.loadOverviewBrief === 'function') {
                     window.loadOverviewBrief(true);
                 } else if (modId) {
                     window.__loadWorkbenchModule(modId, true);
@@ -8354,9 +8354,23 @@
                     + '<button type="button" class="p2-share-btn" onclick="exportBriefPng()">📷 导出概况 PNG</button></div>'
                     + '<div class="p2-brief-headline">' + escapeHtml(d.headline || '暂无一句话结论') + '</div>'
                     + (d.ai_guard && d.ai_guard.program_rendered
-                        ? '<div style="font-size:12px;color:#aab4c4;margin:-6px 0 10px">📐 程序填数解读：'
-                          + escapeHtml(d.ai_guard.program_rendered)
+                        ? '<div style="font-size:12px;color:#aab4c4;margin:-6px 0 8px">📐 程序填数解读：'
+                          + escapeHtml(d.ai_guard.program_rendered_refs || d.ai_guard.program_rendered)
                           + ' <span style="color:#fbbf24">（' + escapeHtml(d.ai_guard.disclaimer) + '）</span></div>'
+                          + (d.ai_guard.ref_table && d.ai_guard.ref_order
+                            ? '<div class="p2-ref-table" style="margin:-2px 0 10px;font-size:11px;color:#8a92a0">'
+                              + '<b>句内编号引用对照：</b>'
+                              + d.ai_guard.ref_order.map(function (rid) {
+                                const r = d.ai_guard.ref_table[rid];
+                                if (!r) return '';
+                                return '<span style="display:inline-block;margin:2px 8px 2px 0;padding:2px 6px;'
+                                    + 'border:1px solid #2a3446;border-radius:4px;background:#12151b" '
+                                    + 'title="来源：' + escapeHtml(P2.shortSource(r.source))
+                                    + ' · 更新：' + escapeHtml(P2.shortTime(r.as_of)) + '">'
+                                    + '[' + escapeHtml(rid.slice(1)) + '] ' + escapeHtml(r.label || '')
+                                    + ' = <b style="color:#e6e8eb">' + escapeHtml(r.formatted || P2.fmtNumber(r.value, r.unit) || '无数据') + '</b></span>';
+                              }).join('') + '</div>'
+                            : '')
                         : '')
                     + '<div class="p2-brief-metrics">' + metricsHtml + '</div>'
                     + '<div class="p2-brief-meta">来源：' + escapeHtml(d.headline_source || '')
@@ -8495,4 +8509,13 @@
             document.addEventListener('DOMContentLoaded', function () { initUnlockSnapshot(); });
         } else {
             initUnlockSnapshot();
+        }
+
+        // ── P2R-R4：板块级超时看门狗（含未滚动触发的板块）+ 加载策略说明 ──
+        if (window.P2 && typeof window.P2.installSectionWatchdog === 'function') {
+            if (document.readyState === 'loading') {
+                document.addEventListener('DOMContentLoaded', function () { window.P2.installSectionWatchdog(); });
+            } else {
+                window.P2.installSectionWatchdog();
+            }
         }

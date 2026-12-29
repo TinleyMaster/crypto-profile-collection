@@ -1,32 +1,58 @@
 # 更新日志（Changelog）
 
 > 公开变更记录，按日追加，**修正项只追加、不删改历史**。
-> 状态口径严格区分「已部署 / 已修待部署 / 挂起」，不夸大验收结论。
+> **状态口径机制（P2R-R1）**：正文不写死任何会随部署过期的静态部署状态词；
+> 每条部署状态以 `/changelog` 页首实时读取 `/api/version` 的 `commit` 与 `deployed_at` 为准，
+> 已部署条目在标题中标注实际部署 commit 与时间，未部署条目由页首「部署对账」动态披露。
 > 站内页：`/changelog`；本文件与站内页同源。
 
-## 2026-12-29 · CCKLINE-P2 收敛与传播层（已修待部署）
+## 2026-12-29 · CCKLINE-P2R 独立验收残留补刀（部署状态见页首实时对账）
+
+- **[修正] 更新日志状态措辞机制（R1）**：正文不再写死会随部署过期的静态部署状态词；`/changelog` 页首实时读取 `/api/version` 的 `commit` 与 `deployed_at` 做部署对账，已部署条目标题标注实际 commit 与时间。
+  - 以前：P2 条目在部署后仍停留在「等待部署」措辞，与 `/api/version=f8de51d` 矛盾。
+  - 影响范围：`CHANGELOG.md`、`changelog_view.py`、`app.py`。
+- **[修正] 关联代币类别徽章全站点（R2）**：首页「最新催化剂事件」、大盘事件日历、催化剂决策台统一经 `P2.renderRelatedAssets` 渲染，所有关联代币带类别徽章，非原生加密进隔离区，与 B2 闸门同源 `ASSET_CLASS_SQL`。
+  - 以前：`related_assets[].asset_class` 已有，前端只显示代码，SPCX 等代币化股票看似加密代币。
+  - 影响范围：`static/p2_common.js`、`static/workbench.js`、`templates/catalyst.html`。
+- **[修正] 链上异动榜类别隔离（R3）**：`/api/onchain-alert/ranking` 与 `/api/onchain-alert/token` 补 `asset_class`，榜单/流水/出图行统一标注非原生加密类别，与每日变化榜同口径。
+  - 以前：SOXLx/MUx 等代币化股票与加密资产在净流入榜混排，无类别标识。
+  - 影响范围：`onchain_alert.py`、`templates/onchain_alert.html`。
+- **[修正] 板块超时失败态与 NaN 清零（R4/R5）**：所有「加载中…」占位纳入板块看门狗，超时给失败态（含最后成功时间）+ 重试并披露首屏加载策略；子分覆盖度与分数缺测显示「无数据」，不再输出 `NaN%` / `N/A`。
+  - 以前：证伪面板/催化剂概览未滚动触发时永不发请求、永不超时；覆盖度字段缺测时直接 `toFixed` 得 `NaN%`。
+  - 影响范围：`static/p2_common.js`、`static/workbench.js`。
+- **[修正] 同事件收敛标题归一化（R6）**：指纹补跨语言/大小写/标点归一化与共享专名簇，剔除 `ERC-20` 等通用代币标准号误当提案编号；收敛注来源数回退 `source` 字段。
+  - 以前：中英/大小写变体双卡并存，且「来源 0 个」因字段名别名不一致而误报。
+  - 影响范围：`catalyst/direction_guard.py`。
+- **[修正] 附带小项**：PNG 筛选行不再暴露原始 `/api/...` URL，改可读中文筛选标签；AI 解读句内编号引用上页面展示 `[#R#]` 对照表与免责声明。
+  - 影响范围：`static/p2_common.js`、`ai_ref_guard.py`、`overview_brief.py`、`static/workbench.js`、`templates/catalyst.html`、`templates/onchain_alert.html`。
+
+## 2026-12-29 · CCKLINE-P2 收敛与传播层（已部署 `f8de51d` · 2026-12-29 11:10:47 CST / 03:10:47 UTC）
+
+> **提交链对账**：`76490ec`（P1R 代码）→ `ed89525`（P1R 报告）→ `03dd28b`（P2 刀 1~4 代码）→ `e1e2172`（P2 报告补充）→ `f8de51d`（补提交 `_ops_private.html`，修复线上首页 TemplateNotFound 500）。
+> 线上 `/api/version` 的 `commit=f8de51d` 是 main 最新 tip，已完整包含 `03dd28b` 与 `e1e2172`；「自报 03dd28b/e1e2172」指代码与报告提交，「部署 commit f8de51d」指 update.sh 拉取的最终 HEAD，两者是同一条提交链的祖先与末端，非版本冲突。
+> 过去正文的部署状态是提交时刻的静态快照，未随部署回写 → 本次改为由 `/changelog` 页首实时对账，避免再犯。
 
 - **[新增] 首屏一句话概况（C1）**：复用早报落库出口 `biz.daily_brief_snapshot.payload.M0_tldr`，新建轻量 `/api/overview-brief`；顶部访客向展示一句话观测结论 + 6 个带来源/更新时间/覆盖率/口径的关键数字 + 72h 解锁与 24h 信号摘要。
   - 以前：首页直达资产库，无访客向结论；早报结论仅存在于 Python 侧与每日快照表，无 HTTP 出口；`/api/catalyst/overview` 实测约 15s，无法支撑首屏 5s。
-  - 影响范围：首页首屏；`overview_brief.py`、`app.py`、`workbench.js`、`p2_common.js`。线上尚未部署。
+  - 影响范围：首页首屏；`overview_brief.py`、`app.py`、`workbench.js`、`p2_common.js`。
 - **[修正] 数字标注规范组件化（B3）**：全部对外数字经 `metric_badge()` / `P2.metricBadgeHtml()` 输出；缺测留空或「无数据」不写 0；>48h 子源自动降级。补齐催化剂多口径换算表、顶部 A/B/C 与卡面 tier 映射、观察池 C 卡误标「可动作」、`[object Object]` 关联维度原文、AIOZ 解锁源覆盖说明、KOL 今日信号与列表行数差额口径。
   - 以前：同一指标多口径无换算说明，字面 `[object Object]` 可由 `esc(String(obj))` 外泄，C 卡带「可动作」标签。
-  - 影响范围：催化剂决策台、事件日历、每日变化榜、KOL 页、解锁追踪、首屏概况。线上尚未部署。
+  - 影响范围：催化剂决策台、事件日历、每日变化榜、KOL 页、解锁追踪、首屏概况。
 - **[修正] 决策层同事件收敛（B1）**：收敛键从 `catalyst_id` 扩为 `(asset_key, event_fingerprint, 72h)`，指纹依次为提案编号（通用正则）、完全一致交易参数三元组、归一化标题签名、≥2 稀有专名实体；同事件无论方向一致与否均收敛单卡，方向分歧在卡内披露。
   - 以前：IIP-729（3 个 catalyst_id × 11 资产）、XTZ Vienna 双源等参数完全相同的卡片仍并存。
-  - 影响范围：`catalyst/direction_guard.py`、所有 `/api/catalyst/*` 守卫池路径。线上尚未部署。
+  - 影响范围：`catalyst/direction_guard.py`、所有 `/api/catalyst/*` 守卫池路径。
 - **[修正] 非决策层类别标注与隔离（B2）**：事件日历关联代币按 `asset_class` 显示类别徽章，非加密标的进隔离区；每日变化榜与连板榜按同一 `ASSET_CLASS_SQL` 闸门隔离代币化股票/TradFi 衍生品。
   - 以前：SPCX/SPY/COIN/PQC 统一标「关联代币」；AAOI/CRCL/GOOGL/NVDA 仅在 tooltip 说明却与加密资产混排。
-  - 影响范围：`templates/catalyst.html`、`static/workbench.js`、`static/p2_common.js`。线上尚未部署。
+  - 影响范围：`templates/catalyst.html`、`static/workbench.js`、`static/p2_common.js`。
 - **[新增] 骨架屏 / 超时失败态 / 重试（B4）**：全局 fetch guard 记录最后成功时间并注入板块级失败态与重试入口，板块进入加载即显示骨架；概况接口 20s 缓存、决策台 60s 缓存。
   - 以前：催化剂概览/证伪面板滚动到附近才加载，长时间「加载中」且无最后成功时间。
-  - 影响范围：首页、`/catalyst`、`p2_common.js`。线上尚未部署。
+  - 影响范围：首页、`/catalyst`、`p2_common.js`。
 - **[新增] 出图传播与展示快照（C2）**：催化剂决策台、解锁日历、链上异动三处支持固定浅色带水印 PNG（可选内容块、含数据时间与口径注脚）与「复制此刻链接」。新增展示表 `biz.display_snapshot`（`fix_124`，**仅存展示字段，不参与数据管道**），保留上限 **90 天**，写入时清理过期行；链接过期返回 410 + 明确失效提示，**不静默显示当前数值**。
   - 以前：无 PNG 导出管线与可回看链接，URL 无时间参数。
-  - 影响范围：`display_snapshot.py`、`app.py`、`p2_common.js` 及三处页面。线上尚未部署。
+  - 影响范围：`display_snapshot.py`、`app.py`、`p2_common.js` 及三处页面。
 - **[新增] 公开更新日志与 AI 解读护栏（C3/C4）**：`/changelog` 与 `CHANGELOG.md` 同源；程序产出 `[#R1]..[#R6]` 填数表，AI 只引用编号，引用失效或自报未绑定数字自动标注并丢弃；页面固定「AI 可能看错，不是买卖建议」。
   - 以前：无公开变更记录；AI 评语无编号引用契约与失效标注。
-  - 影响范围：`ai_ref_guard.py`、`overview_brief.py`、`p2_common.js`、首页概况区。线上尚未部署。
+  - 影响范围：`ai_ref_guard.py`、`overview_brief.py`、`p2_common.js`、首页概况区。
 - **[挂起] A1 / A2**：`chain_holder_snapshot_base` 最近 done 仍停 2026-12-27 07:58:45 UTC（未关闭）；`catalyst_outcome_collect` 管道在跑但按 `created_at ASC` 排队积压 22,725 条、open 已结算 0（未关闭）。本单不改数据管道，仅持续补证据。
 
 ## 2026-12-28 · CCKLINE-P1R 独立验收补刀（已部署 `ed89525`）

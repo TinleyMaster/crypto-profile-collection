@@ -54,8 +54,9 @@ def main():
     r = client.get("/changelog")
     html = r.get_data(as_text=True)
     check(r.status_code == 200 and "公开更新日志" in html, "GET /changelog 200 可达")
+    # P2R-R1：正文不再写死静态部署状态词，改由页首实时部署对账 + 已部署条目标注 commit
     for marker in ("2026-12-26", "2026-12-28", "2026-12-29", "以前：", "影响范围：",
-                   "已修待部署", "挂起", "chain_holder_snapshot_base"):
+                   "部署实时对账", "已部署 <code>f8de51d</code>", "挂起", "chain_holder_snapshot_base"):
         check(marker in html, f"日志含真实记录要素 {marker}")
     check("<script>" not in render_markdown("# x\n<script>alert(1)</script>"),
           "Markdown 渲染 HTML 转义防 XSS")

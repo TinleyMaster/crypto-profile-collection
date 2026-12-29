@@ -13,7 +13,9 @@
 """
 from __future__ import annotations
 
+import difflib
 import re
+import unicodedata
 from datetime import datetime, timezone
 
 from .models import _normalize_text
@@ -380,9 +382,20 @@ def _shared_entities(t1: str | None, t2: str | None) -> set[str]:
     return a & b
 
 
-# P2 刀 2 / B1：catalyst_id 之外的同事件收敛指纹（通用结构化规则，不做符号名单）
+# P2 刀 2 / B1 + P2R-R6：catalyst_id 之外的同事件收敛指纹（通用结构化规则，不做符号名单）
 # 1) 协议/治理提案编号：IIP-729 / EIP-1559 / BIP-340 / HIP-xxx ...
+#    P2R-R6：排除 ERC-20 / TRC-20 / BEP-20 等通用代币标准号与年份，防止误当提案号过度合并
 _PROPOSAL_CODE_RE = re.compile(r"\b([A-Z]{2,6})[- ](\d{2,6})\b")
+_TOKEN_STANDARD_PREFIXES = frozenset({"ERC", "TRC", "BEP", "NEP", "SPL", "SRC"})
+_MEDIA_ATTRIB_RE = re.compile(
+    r"^(?:据.{0,26}?(?:消息|报道|称|表示|披露)"
+    r"|[A-Za-z0-9 .&_\-]{1,30}?(?:消息|报道|称|表示|said|reports|reported)"
+    r"|according to [^,，:：]{1,45})[，,：:\s]+",
+    re.IGNORECASE,
+)
+_TITLE_NUM_RE = re.compile(r"\d+(?:[.,]\d+)?")
+_TITLE_FIELDS = ("catalyst_title", "catalyst_title_cn", "title", "title_cn")
+_SAME_EVENT_STEM_RATIO = 0.72
 _EVENT_PARAM_KEYS = ("entry_price", "stop_loss", "take_profit")
 _SAME_EVENT_WINDOW_HOURS = 72
 
@@ -394,7 +407,32 @@ def _event_text(c: dict) -> str:
 
 
 def _proposal_codes(c: dict) -> set[str]:
-    return {f"{m.group(1)}-{m.group(2)}" for m in _PROPOSAL_CODE_RE.finditer(_event_text(c))}
+    out = set()
+    for m in _PROPOSAL_CODE_RE.finditer(_event_text(c)):
+        prefix, num = m.group(1).upper(), m.group(2)
+        if prefix in _TOKEN_STANDARD_PREFIXES or num.startswith("20") and len(num) == 4:
+            continue  # ERC-20 等代币标准 / 年份不是治理提案号
+        out.add(f"{prefix}-{num}")
+    return out
+
+
+def _title_stems(c: dict) -> list[str]:
+    """P2R-R6：标题归一化指纹（NFKC + 大小写/标点/媒体署名归一），覆盖中英与大小写变体。"""
+    out = []
+    for k in _TITLE_FIELDS:
+        v = c.get(k)
+        if not v or not isinstance(v, str):
+            continue
+        s = unicodedata.normalize("NFKC", _normalize_text(v)).lower()
+        s = _MEDIA_ATTRIB_RE.sub("", s)
+        stem = _PUNCT_RE.sub("", s)
+        if len(stem) >= 10:
+            out.append(stem)
+    return out
+
+
+def _title_numbers(c: dict) -> set[str]:
+    return set(_TITLE_NUM_RE.findall(_event_text(c)))
 
 
 def _asset_key(c: dict) -> str:
@@ -460,14 +498,23 @@ def _match_kind(i: int, j: int, cards: list[dict]) -> str | None:
         pa, pb = _param_triple(a), _param_triple(b)
         if pa and pb and _params_equal(pa, pb):
             return "identical_trade_params"
-    s1 = _event_signature(a.get("catalyst_title") or a.get("catalyst_title_cn") or a.get("title"))
-    s2 = _event_signature(b.get("catalyst_title") or b.get("catalyst_title_cn") or b.get("title"))
-    if s1 and s1 == s2:
-        return "title_signature"
-    t1 = " ".join(str(a.get(k) or "") for k in ("catalyst_title", "catalyst_title_cn", "title"))
-    t2 = " ".join(str(b.get(k) or "") for k in ("catalyst_title", "catalyst_title_cn", "title"))
-    if len(_shared_entities(t1, t2)) >= 2:
+    # P2R-R6：归一化标题指纹（中英/大小写/标点/媒体署名变体）
+    st1, st2 = _title_stems(a), _title_stems(b)
+    for x in st1:
+        for y in st2:
+            if x == y or (len(x) >= 16 and len(y) >= 16 and (x.startswith(y) or y.startswith(x))):
+                return "title_signature"
+            if min(len(x), len(y)) >= 14 and difflib.SequenceMatcher(None, x, y).ratio() >= _SAME_EVENT_STEM_RATIO:
+                return "title_normalized"
+
+    t1 = " ".join(str(a.get(k) or "") for k in _TITLE_FIELDS)
+    t2 = " ".join(str(b.get(k) or "") for k in _TITLE_FIELDS)
+    shared_ent = _shared_entities(t1, t2)
+    if len(shared_ent) >= 2:
         return "shared_entities"
+    # 跨语言改写：≥1 稀有专名 + ≥2 共有数字（金额/日期/编号）且 72h 同资产
+    if len(shared_ent) >= 1 and len(_title_numbers(a) & _title_numbers(b)) >= 2:
+        return "shared_entity_and_numbers"
     return None
 
 
@@ -533,7 +580,11 @@ def converge_direction_conflicts(cards: list[dict]) -> tuple[list[dict], int]:
         dirs = {_dir(c) for c in members}
         lead["merged_card_count"] = len(members)
         lead["merged_catalyst_ids"] = [c.get("catalyst_id") for c in members if c.get("catalyst_id") is not None]
-        lead["merged_sources"] = sorted({str(c.get("source_code") or "") for c in members if c.get("source_code")})
+        # P2R 小项：signal 返回层字段名为 `source`，事件层为 `source_code`；两者都要取，避免「来源 0 个」误报
+        lead["merged_sources"] = sorted({
+            str(c.get("source_code") or c.get("source") or "")
+            for c in members if (c.get("source_code") or c.get("source"))
+        })
         lead["convergence_key_kind"] = reasons.get(root, "same_event")
         lead["convergence_note"] = (
             f"同事件收敛为单卡：合并 {len(members)} 张卡"

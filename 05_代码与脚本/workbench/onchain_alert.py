@@ -1079,9 +1079,11 @@ def onchain_alert_ranking():
                 ids = [x["asset_id"] for x in ranked]
                 meta = {}
                 if ids:
+                    # P2R-R3：与每日变化榜/决策闸门同源 ASSET_CLASS_SQL，禁止代币化股票以加密面貌混排
+                    from catalyst.asset_class import ASSET_CLASS_SQL
                     cur.execute(
-                        "SELECT asset_id, canonical_symbol, canonical_name"
-                        " FROM core.asset WHERE asset_id = ANY(%s)", (ids,))
+                        f"SELECT asset_id, canonical_symbol, canonical_name, {ASSET_CLASS_SQL} AS asset_class"
+                        " FROM core.asset a WHERE asset_id = ANY(%s)", (ids,))
                     for a in cur.fetchall():
                         meta[a["asset_id"]] = a
                 # 盘面信号共振（跟随所选时间窗，high/medium；每符号仍只取最新一条）
@@ -1091,6 +1093,7 @@ def onchain_alert_ranking():
                     x["rank"] = i
                     x["symbol"] = a.get("canonical_symbol") or f"#{x['asset_id']}"
                     x["name"] = a.get("canonical_name") or ""
+                    x["asset_class"] = a.get("asset_class") or "crypto_native"
                     x["signals"] = sig_map.get(x["asset_id"], [])
 
         return jsonify({
@@ -1350,12 +1353,15 @@ def onchain_alert_token():
                 roles = _fetch_address_roles(cur, role_keys)
 
                 # ── 代币基础信息 ──
+                from catalyst.asset_class import ASSET_CLASS_SQL
                 cur.execute(
-                    "SELECT canonical_symbol, canonical_name FROM core.asset WHERE asset_id = %s",
+                    f"SELECT canonical_symbol, canonical_name, {ASSET_CLASS_SQL} AS asset_class"
+                    " FROM core.asset a WHERE asset_id = %s",
                     (asset_id,))
                 a = cur.fetchone() or {}
                 symbol = a.get("canonical_symbol") or f"#{asset_id}"
                 name = a.get("canonical_name") or ""
+                asset_class = a.get("asset_class") or "crypto_native"
 
                 # ── 共振上下文：盘面信号 + 事件预置（解锁/链上大额）+ 催化剂方向 ──
                 # 信号/催化剂跟随所选时间窗；短窗不足 1 天时催化剂至少看 1 天
@@ -1386,6 +1392,7 @@ def onchain_alert_token():
             history.append({
                 "ts": r["block_timestamp"].isoformat(),
                 "symbol": symbol,
+                "asset_class": asset_class,
                 "from": _pick_label(r["f_ex"], r["from_label_names"], r["from_address"]),
                 "to": _pick_label(r["t_ex"], r["to_label_names"], r["to_address"]),
                 "from_is_exchange": r["f_ex"] is not None,
@@ -1443,6 +1450,7 @@ def onchain_alert_token():
             "asset_id": asset_id,
             "symbol": symbol,
             "name": name,
+            "asset_class": asset_class,
             "view": view,
             "view_label": VIEW_LABELS[view],
             "hours": hours,
@@ -1505,12 +1513,15 @@ def onchain_alert_holders():
         with _get_db() as conn:
             with conn.cursor(row_factory=psycopg.rows.dict_row) as cur:
                 # 资产基础信息
+                from catalyst.asset_class import ASSET_CLASS_SQL
                 cur.execute(
-                    "SELECT canonical_symbol, canonical_name FROM core.asset WHERE asset_id = %s",
+                    f"SELECT canonical_symbol, canonical_name, {ASSET_CLASS_SQL} AS asset_class"
+                    " FROM core.asset a WHERE asset_id = %s",
                     (asset_id,))
                 a = cur.fetchone() or {}
                 symbol = a.get("canonical_symbol") or f"#{asset_id}"
                 name = a.get("canonical_name") or ""
+                asset_class = a.get("asset_class") or "crypto_native"
 
                 # 未指定链 → 取快照最新的一条链（同资产多链分别快照）
                 if not chain:
@@ -1523,7 +1534,7 @@ def onchain_alert_holders():
                     if not r:
                         return jsonify({
                             "ok": True, "asset_id": asset_id, "symbol": symbol,
-                            "name": name, "chain": None, "snapshots": [], "top": [],
+                            "name": name, "asset_class": asset_class, "chain": None, "snapshots": [], "top": [],
                         })
                     chain = r["chain"]
 
@@ -1615,6 +1626,7 @@ def onchain_alert_holders():
             "asset_id": asset_id,
             "symbol": symbol,
             "name": name,
+            "asset_class": asset_class,
             "chain": chain,
             "snapshots": snapshots,
             "top": top,

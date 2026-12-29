@@ -26,6 +26,9 @@
         strong { color: #f8fafc; }
         .foot { margin-top: 28px; padding-top: 12px; border-top: 1px solid #232a36;
             font-size: 12px; color: #8a92a0; }
+        .deploy-status { margin: 0 0 18px; padding: 10px 14px; border-radius: 8px;
+            border: 1px solid #2563eb; background: rgba(37,99,235,.12); color: #bfdbfe; font-size: 12px; }
+        .deploy-status code { background: rgba(15,23,42,.7); }
     </style>
 </head>
 <body>
@@ -40,7 +43,7 @@
     </div>
     {{ content | safe }}
     <div class="foot">
-        本日志按日追加，修正项不删改历史；状态口径区分「已部署 / 已修待部署 / 挂起」。
+        本日志按日追加，修正项不删改历史；部署状态以页首实时对账为准，条目另标「挂起」。
         单一真相：<code>05_代码与脚本/workbench/CHANGELOG.md</code>。
     </div>
 </div>

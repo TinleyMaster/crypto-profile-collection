@@ -243,7 +243,10 @@ def build_overview_brief(conn, overview_cache: dict | None = None) -> dict:
         r["id"] = rid
 
     # P2 刀 4 / C4：程序填数 + AI 编号引用护栏（同一次读取，零新增查询）
-    from ai_ref_guard import DISCLAIMER, build_ref_table, make_program_template, render_ai_text
+    from ai_ref_guard import (
+        DISCLAIMER, build_ref_table, make_program_template,
+        render_ai_text, render_references_inline,
+    )
     ref_table = build_ref_table(refs)
     program_template = make_program_template(ref_table)
     program_rendered = render_ai_text(program_template, ref_table)
@@ -267,6 +270,8 @@ def build_overview_brief(conn, overview_cache: dict | None = None) -> dict:
             "ref_table": ref_table,
             "program_template": program_template,
             "program_rendered": program_rendered["text"],
+            "program_rendered_refs": render_references_inline(program_template, ref_table),
+            "ref_order": ["#R1", "#R2", "#R3", "#R5", "#R6"],
             "disclaimer": DISCLAIMER,
             "contract": "价格/金额/时间由程序填入；AI 只引用 [#R1] 编号，失效引用自动标注丢弃",
         },

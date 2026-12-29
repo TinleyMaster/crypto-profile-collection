@@ -9,10 +9,11 @@ window.P2 = (function () {
         const css = [
             '.p2-class-badge{display:inline-block;margin-left:5px;padding:1px 6px;border-radius:4px;font-size:10px;line-height:1.5;',
             'background:#3b2a14;color:#fbbf24;border:1px solid #78532a;white-space:nowrap;vertical-align:middle}',
+            '.p2-class-badge.cls-crypto_native{background:#143124;color:#6ee7b7;border-color:#256653}',
             '.p2-class-badge.cls-stablecoin{background:#14312c;color:#34d399;border-color:#256653}',
             '.p2-class-badge.cls-tokenized_equity,.p2-class-badge.cls-tradfi_derivative,.p2-class-badge.cls-non_crypto',
             '{background:#3a1c24;color:#fda4af;border-color:#7f3445}',
-            '.p2-isolated-zone{margin:8px 0;padding:8px 10px;border:1px dashed #5b4630;border-radius:6px;',
+            '.p2-isolated-zone{flex:1 1 100%;margin:8px 0;padding:8px 10px;border:1px dashed #5b4630;border-radius:6px;',
             'background:rgba(120,83,42,.12);font-size:11px;color:#c7b299;line-height:1.7}',
             '.p2-isolated-asset{display:inline-block;margin:2px 6px 2px 0;padding:2px 6px;border-radius:4px;',
             'background:#241d18;border:1px solid #4a3a2a;color:#e6c9a8}',
@@ -93,11 +94,45 @@ window.P2 = (function () {
         return CLASS_CN[cls] || cls || '未标注';
     }
 
-    function assetClassBadge(item) {
-        if (isCryptoNative(item)) return '';
-        const cls = item.asset_class;
-        return '<span class="p2-class-badge cls-' + esc(cls) + '" title="资产类别与决策闸门同源；非原生加密不参与加密交易决策">'
+    function assetClassBadge(item, showNative) {
+        const cls = (item && item.asset_class) || 'crypto_native';
+        if (isCryptoNative(item) && !showNative) return '';
+        return '<span class="p2-class-badge cls-' + esc(cls) + '" title="资产类别与决策闸门（ASSET_CLASS_SQL）同源'
+            + (isCryptoNative(item) ? '' : '；非原生加密不参与加密交易决策') + '">'
             + esc(classLabel(cls)) + '</span>';
+    }
+
+    /** 关联代币统一渲染：所有关联代币带类别徽章，非原生加密进独立隔离区（与 B2 闸门同源）。 */
+    function renderRelatedAssets(assets, opts) {
+        opts = opts || {};
+        const arr = Array.isArray(assets) ? assets : [];
+        const norm = x => typeof x === 'string'
+            ? { symbol: x, asset_class: 'crypto_native' }
+            : (x && typeof x === 'object' ? x : {});
+        const items = arr.map(norm).filter(x => x.symbol || x.canonical_symbol);
+        const max = opts.max || 8;
+        const tagCls = opts.tagClass || '';
+        const native = items.filter(isCryptoNative);
+        const other = items.filter(x => !isCryptoNative(x));
+        const symOf = x => esc(x.symbol || x.canonical_symbol || '');
+        const nativeHtml = native.slice(0, max).map(x =>
+            '<span class="' + esc(tagCls) + '"' + (x.impact_strength ? ' data-strength="' + esc(x.impact_strength) + '"' : '') + '>'
+            + symOf(x) + assetClassBadge(x, opts.showNativeBadge !== false) + '</span>'
+        ).join('') + (native.length > max ? '<span class="' + esc(tagCls) + '">+' + (native.length - max) + '</span>' : '');
+        const otherHtml = other.slice(0, max).map(x =>
+            '<span class="p2-isolated-asset">' + symOf(x)
+            + (x.asset_name || x.canonical_name ? ' ' + esc(x.asset_name || x.canonical_name) : '')
+            + assetClassBadge(x, true) + '</span>'
+        ).join('') + (other.length > max ? '<span class="p2-isolated-asset">+' + (other.length - max) + '</span>' : '');
+        const isolatedHtml = otherHtml
+            ? '<div class="p2-isolated-zone" title="非原生加密标的与加密资产隔离展示，不参与加密交易决策">'
+              + '<b>关联非加密标的（隔离展示）：</b>' + otherHtml + '</div>'
+            : '';
+        return {
+            native: native, other: other,
+            nativeHtml: nativeHtml, isolatedHtml: isolatedHtml,
+            html: nativeHtml + isolatedHtml
+        };
     }
 
     function fmtNumber(v, unit) {
@@ -120,6 +155,45 @@ window.P2 = (function () {
         if (!src) return '来源未标注';
         const s = String(src);
         return s.length > 34 ? s.slice(0, 34) + '…' : s;
+    }
+
+    /** 缺测安全：NaN / undefined / null / 'N/A' 一律显示「无数据」，绝不输出 NaN% 或 undefined 字面。 */
+    function safeText(v, fallback) {
+        if (v === null || v === undefined || v === '') return fallback || '无数据';
+        const s = String(v).trim();
+        if (!s || /^(?:nan|undefined|null|n\/a|none|\[object object\])$/i.test(s)) return fallback || '无数据';
+        return s;
+    }
+
+    function safePct(v, fallback) {
+        if (v === null || v === undefined || v === '') return fallback || '无数据';
+        const n = Number(v);
+        if (!Number.isFinite(n)) return fallback || '无数据';
+        return (n * 100).toFixed(0) + '%';
+    }
+
+    /** 出图筛选行：把 API URL 转成可读中文筛选标签，不暴露原始 /api/... 路径与查询串。 */
+    function prettyFilter(url, labels) {
+        const q = String(url || '').split('?')[1];
+        if (!q) return '当前筛选';
+        const dict = Object.assign({
+            view: { net_inflow: '净流入', inflow: '流入', net_outflow: '净流出', outflow: '流出' },
+            sort: { amount: '按金额', mcap: '按占市值', vol: '按占成交额' },
+            hours: { '0': '全历史' },
+            scope: {}, tier: {}, status: {}, chain: {}, exchange: {}, days: {}, limit: {}
+        }, labels || {});
+        const keyCn = {
+            view: '视图', sort: '排序', hours: '窗口', chain: '链', exchange: '交易所',
+            days: '天数', tier: '层级', status: '状态', scope: '范围', limit: '条数'
+        };
+        const parts = [];
+        new URLSearchParams(q).forEach((v, k) => {
+            if (!keyCn[k] || !v) return;
+            let val = dict[k] && dict[k][v] ? dict[k][v] : v;
+            if (k === 'hours' && /^\d+$/.test(v) && v !== '0') val = v + 'h';
+            parts.push(keyCn[k] + '：' + val);
+        });
+        return parts.length ? parts.join(' · ') : '当前筛选';
     }
 
     function shortTime(iso) {
@@ -178,8 +252,11 @@ window.P2 = (function () {
         ['/api/overview-brief', 'p2-visit-brief', '首屏一句话概况'],
         ['/api/market/overview', 'overview-grid', '大盘概览'],
         ['/api/dashboard', 'overview-summary', '资料库概况'],
-        ['/api/catalyst/overview', 'catalyst-list', '催化剂概览'],
-        ['/api/catalyst/signals', 'catalyst-list', '催化剂概览'],
+        ['/api/catalyst/overview', 'cat-portal-list', '催化剂概览'],
+        ['/api/catalyst/performance', 'cat-portal-list', '催化剂概览'],
+        ['/api/catalyst/signals', 'cat-portal-list', '催化剂概览'],
+        ['/api/catalysts', 'top-catalyst-list', '最新催化剂事件'],
+        ['/api/onchain-alert/ranking', 'rank', '链上异动榜单'],
         ['/api/daily-diff', 'daily-diff-content', '每日变化榜'],
         ['/api/sector-heatmap', 'sector-heatmap-content', '板块热力图'],
         ['/api/market/hot', 'hot-tokens-content', '热门代币'],
@@ -210,9 +287,11 @@ window.P2 = (function () {
         const hit = sectionFor(url);
         if (!hit) return;
         const el = document.getElementById(hit[1]);
-        if (el && (!el.innerHTML.trim() || el.innerHTML.indexOf('加载中') !== -1)) {
+        if (!el) return;
+        if (!el.innerHTML.trim() || el.innerHTML.indexOf('加载中') !== -1 || el.querySelector('.p2-failure')) {
             el.innerHTML = skeleton(3, hit[2] + '加载中');
         }
+        resetSectionWatch(hit[1]);
     }
 
     function renderSectionFailure(url, reason, retryExpr) {
@@ -227,6 +306,49 @@ window.P2 = (function () {
         } else if (!el.querySelector('.p2-failure')) {
             el.insertAdjacentHTML('afterbegin', failureBlock(hit[2], lastOk(url), retryExpr));
         }
+    }
+
+    // ── P2R-R4：板块级超时看门狗（与是否滚动/是否发出 fetch 无关） ──
+    // 旧版仅靠 IntersectionObserver 触发加载：未进入窄观察带时占位「加载中…」永不发请求，
+    // 全局 fetch guard 无从接管。此看门狗按容器维度计时，超时必出失败态 + 最后成功时间 + 重试。
+    const SECTION_WATCH = [
+        ['p2-visit-brief', '/api/overview-brief', '首屏一句话概况', 'loadOverviewBrief(true)'],
+        ['overview-summary', '/api/market/overview', '大盘概览摘要', 'window.__retrySection("/api/market/overview")'],
+        ['overview-grid', '/api/market/overview', '大盘概览', 'window.__retrySection("/api/market/overview")'],
+        ['catalyst-list', '/api/market/overview', '首页催化剂事件', 'window.__retrySection("/api/market/overview")'],
+        ['top-catalyst-list', '/api/catalysts', '最新催化剂事件', 'window.__retrySection("/api/catalysts")'],
+        ['cat-portal-list', '/api/catalyst/overview', '催化剂概览', 'window.__retrySection("/api/catalyst/overview")'],
+        ['backtest-container', '/api/market/backtest', '交易假设证伪面板', 'window.__retrySection("/api/market/backtest")'],
+        ['daily-diff-content', '/api/daily-diff', '每日变化榜', 'window.__retrySection("/api/daily-diff")'],
+        ['watchlist-content', '/api/watchlist', '解锁追踪', 'window.__retrySection("/api/watchlist")'],
+        ['rank', '/api/onchain-alert/ranking', '链上异动榜单', 'location.reload()']
+    ];
+    const WATCH_TIMEOUT_MS = 20000;
+    const _watchStart = {};
+
+    function installSectionWatchdog () {
+        if (window.__p2WatchdogInstalled) return;
+        window.__p2WatchdogInstalled = true;
+        setInterval(function () {
+            const now = Date.now();
+            SECTION_WATCH.forEach(function (row) {
+                const id = row[0], url = row[1], name = row[2], retryExpr = row[3];
+                const el = document.getElementById(id);
+                if (!el) return;
+                if (_lastOk[url]) { delete _watchStart[id]; return; }
+                const txt = el.textContent || '';
+                if (txt.indexOf('加载中') === -1) { delete _watchStart[id]; return; }
+                if (!_watchStart[id]) { _watchStart[id] = now; return; }
+                if (now - _watchStart[id] < WATCH_TIMEOUT_MS) return;
+                if (!el.querySelector('.p2-failure')) {
+                    el.innerHTML = failureBlock(name, lastOk(url), retryExpr);
+                }
+            });
+        }, 2000);
+    }
+
+    function resetSectionWatch (id) {
+        delete _watchStart[id];
     }
 
     // ── C2：展示快照与浅色水印 PNG 出图（无外部依赖，固定浅色） ──
@@ -384,6 +506,7 @@ window.P2 = (function () {
         isCryptoNative: isCryptoNative,
         classLabel: classLabel,
         assetClassBadge: assetClassBadge,
+        renderRelatedAssets: renderRelatedAssets,
         fmtNumber: fmtNumber,
         shortSource: shortSource,
         shortTime: shortTime,
@@ -396,6 +519,12 @@ window.P2 = (function () {
         sectionFor: sectionFor,
         renderSkeletonFor: renderSkeletonFor,
         renderSectionFailure: renderSectionFailure,
+        installSectionWatchdog: installSectionWatchdog,
+        resetSectionWatch: resetSectionWatch,
+        SECTION_WATCH: SECTION_WATCH,
+        safeText: safeText,
+        safePct: safePct,
+        prettyFilter: prettyFilter,
         saveSnapshot: saveSnapshot,
         loadSnapshot: loadSnapshot,
         expiredNoticeHtml: expiredNoticeHtml,

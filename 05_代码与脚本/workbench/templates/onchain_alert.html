@@ -300,6 +300,10 @@
       font-weight: 600;
     }
 
+    /* P2R-R3：非原生加密标的隔离淡色行（与变化榜同口径） */
+    tr.p2-noncrypto-row { background: rgba(180, 83, 9, .07); }
+    tr.p2-noncrypto-row td:first-child { border-left: 2px solid #b45309; }
+
     /* 榜单 */
     #rank-body tr {
       cursor: pointer;
@@ -1501,7 +1505,12 @@
           </div>`;
         }
         const rows = j.ranking.map(t => {
-          const active = t.asset_id === selectedAssetId ? " class=\"active\"" : "";
+          // P2R-R3：与每日变化榜同源 asset_class，代币化股票/TradFi 衍生品隔离标注
+          const nonNative = !!t.asset_class && t.asset_class !== "crypto_native";
+          const clsBadge = (window.P2 && nonNative) ? P2.assetClassBadge({ asset_class: t.asset_class }, true)
+            : (window.P2 ? P2.assetClassBadge({ asset_class: t.asset_class || "crypto_native" }, true) : "");
+          const active = (t.asset_id === selectedAssetId ? "active" : "") + (nonNative ? " p2-noncrypto-row" : "");
+          const activeAttr = active ? ` class="${active}"` : "";
           const chgCls = t.change_24h == null ? "na" : t.change_24h > 0 ? "pos" : "neg";
           const chgTxt = t.change_24h == null ? "— 无行情" : fmtPct(t.change_24h);
           const chgTip = t.change_24h == null
@@ -1513,12 +1522,12 @@
           const noMkt = t.no_market_data
             ? ` <span class="badge no-mkt" title="行情数据缺失：市值或 24h 成交额为空，占市值/占成交额比率无法计算或不可靠，可勾选「排除行情缺失」">no-mkt</span>`
             : "";
-          return `<tr${active} data-id="${t.asset_id}" data-sym="${esc(t.symbol)}">
+          return `<tr${activeAttr} data-id="${t.asset_id}" data-sym="${esc(t.symbol)}">
         <td class="rankno">${t.rank}</td>
         <td><div class="token">
           <span class="coin" style="background:${coinBg(t.symbol)}">${esc((t.symbol || "?").slice(0, 1))}</span>
           <div style="min-width:0">
-            <div class="sym">${esc(t.symbol)}${lowLiq}${noMkt} ${sigBadges(t.signals)}</div>
+            <div class="sym">${esc(t.symbol)}${clsBadge}${lowLiq}${noMkt} ${sigBadges(t.signals)}</div>
             <div class="nm-line"><span class="chg ${chgCls}" title="${chgTip}">${chgTxt}</span><span class="nm" title="${esc(t.name || "")}">${esc(t.name || "")}</span></div>
           </div>
         </div></td>
@@ -1720,7 +1729,7 @@
         selectedSymbol = j.symbol;
 
         // 标题
-        $("#chart-title").innerHTML = `${esc(j.symbol)} 流入/流出统计 <span class="muted">· ${esc(j.bucket_label)} · ${windowText(j.hours)}</span>`;
+        $("#chart-title").innerHTML = `${esc(j.symbol)}${window.P2 ? P2.assetClassBadge({ asset_class: j.asset_class }, true) : ""} 流入/流出统计 <span class="muted">· ${esc(j.bucket_label)} · ${windowText(j.hours)}</span>`;
         $("#hist-title").innerHTML = `${esc(j.symbol)} 转账流水明细 <span class="right-slot">共 ${j.history.length} 条</span>`;
 
         // 共振上下文
@@ -1858,7 +1867,7 @@
               ? ` title="噪音（${esc(t.noise_label || NOISE_TXT[t.noise_type] || "做市商/跨桥/MEV/中继")}）：不计为交易方向信号"`
               : "";
             return `<tr class="${rowCls}"${noiseTitle}>
-          <td><b>${esc(t.symbol)}</b></td>
+          <td><b>${esc(t.symbol)}</b>${window.P2 ? P2.assetClassBadge({ asset_class: t.asset_class }, true) : ""}</td>
           <td>${frm}${roleTag(t.from_role)}</td>
           <td>${to}${roleTag(t.to_role)}</td>
           <td class="num">${fmtUsd(t.value_usd)}</td>
@@ -1961,7 +1970,8 @@
         coverage: j.coverage || null,
         caliber_note: '流入 = 转入交易所；流出 = 从交易所转出；同一交易所家族内部互转已剔除',
         rows: (j.ranking || []).slice(0, 30).map(r => ({
-          symbol: r.symbol, name: r.name || '', amount_usd: r.amount_usd,
+          symbol: r.symbol, name: r.name || '', asset_class: r.asset_class || 'crypto_native',
+          amount_usd: r.amount_usd,
           net_usd: r.net_usd, inflow_usd: r.inflow_usd, outflow_usd: r.outflow_usd,
           mcap: r.mcap, change_pct: r.change_pct, chain: r.chain || ''
         }))
@@ -1981,6 +1991,8 @@
         heading: '代币榜单（同一次读取，展示前 12 条）',
         lines: (p.rows || []).slice(0, 12).map((r, i) =>
           (i + 1) + '. ' + (r.symbol || '?') + ' ' + (r.name || '')
+          + (window.P2 && r.asset_class && r.asset_class !== 'crypto_native'
+            ? ' [' + P2.classLabel(r.asset_class) + '，隔离展示]' : '')
           + ' · 净流 ' + (r.net_usd == null ? '无数据' : fmtUsd(r.net_usd))
           + (r.change_pct != null ? ' · ' + r.change_pct + '%' : ''))
       });
@@ -1993,7 +2005,7 @@
       const p = _onchainPayload();
       const url = P2.renderPng({
         title: 'cckline.online · 链上异动告警',
-        subtitle: '筛选：' + window._onchainRead.url + ' · 数据读取：' + P2.shortTime(p.generated_at),
+        subtitle: '筛选：' + (window.P2 ? P2.prettyFilter(window._onchainRead.url) : '当前筛选') + ' · 数据读取：' + P2.shortTime(p.generated_at),
         blocks: _onchainPngBlocks(p),
         footnote: '数据时间：' + P2.shortTime(p.generated_at) + ' · 口径：' + p.caliber_note
           + ' · 缺测不写 0；>48h 子源自动降级。'
@@ -2030,6 +2042,8 @@
         + ' 天 · 本页只显示快照内容，不显示当前实时数值。<br>'
         + '<a href="/onchain-alert" style="color:#93c5fd">切回实时链上异动 →</a></div>'
         + rows.slice(0, 20).map(r => '<div class="row">' + esc(r.symbol || '') + ' ' + esc(r.name || '')
+          + (window.P2 && r.asset_class && r.asset_class !== 'crypto_native'
+            ? ' [' + P2.classLabel(r.asset_class) + '，隔离展示]' : '')
           + ' · ' + (r.net_usd == null ? '无数据' : fmtUsd(r.net_usd)) + '</div>').join('');
       return true;
     }
@@ -2041,6 +2055,7 @@
       loadMeta();
       load();
       timer = setInterval(load, 45000);
+      if (window.P2 && P2.installSectionWatchdog) P2.installSectionWatchdog();
     })();
   </script>
 </body>

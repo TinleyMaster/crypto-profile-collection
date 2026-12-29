@@ -846,8 +846,9 @@
                 : (x && typeof x === 'object' ? x : {});
             const cryptoAssets = assets.map(norm).filter(x => !x.asset_class || x.asset_class === 'crypto_native');
             const otherAssets = assets.map(norm).filter(x => x.asset_class && x.asset_class !== 'crypto_native');
+            // P2R-R2：所有关联代币（含原生加密）统一显示与 B2 闸门同源的类别徽章
             const cryptoLine = cryptoAssets.map(x =>
-                `${esc(x.symbol || x.canonical_symbol || '')}${x.asset_name ? ' ' + esc(x.asset_name) : ''}`).filter(Boolean).join(' · ');
+                `${esc(x.symbol || x.canonical_symbol || '')}${x.asset_name ? ' ' + esc(x.asset_name) : ''}${window.P2 ? P2.assetClassBadge(x, true) : ''}`).filter(Boolean).join(' · ');
             const otherLine = otherAssets.map(x =>
                 `<span class="p2-isolated-asset">${esc(x.symbol || x.canonical_symbol || '')}${x.asset_name ? ' ' + esc(x.asset_name) : ''}${window.P2 ? P2.assetClassBadge(x) : ''}</span>`).join('');
             const title = !isJunkTitle(r.title_cn) ? r.title_cn : (!isJunkTitle(r.title) ? r.title : (r.summary || '（无标题）'));
@@ -1026,7 +1027,10 @@
             const p = _catalystPayload();
             const url = P2.renderPng({
                 title: 'cckline.online · 催化剂决策台',
-                subtitle: '筛选：' + (_catalystRead.url || '') + ' · 数据读取：' + P2.shortTime(p.generated_at),
+                subtitle: '筛选：' + P2.prettyFilter(_catalystRead.url, {
+                    tier: { A: 'A 级', B: 'B 级', C: 'C 级' },
+                    status: { open: '观察池', watch: '观察', closed: '已结束', invalid: '无效' }
+                }) + ' · 数据读取：' + P2.shortTime(p.generated_at),
                 blocks: _catalystPngBlocks(p),
                 footnote: '数据时间：' + P2.shortTime(p.generated_at) + ' · 口径：' + p.caliber_note
                     + ' · 缺测不写 0；>48h 子源自动降级。'
@@ -1085,6 +1089,7 @@
             loadOverview();
             loadPerformance();
             load(true);
+            if (window.P2 && P2.installSectionWatchdog) P2.installSectionWatchdog();
         })();
     </script>
 </body>

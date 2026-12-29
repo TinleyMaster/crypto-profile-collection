@@ -983,7 +983,14 @@ def changelog_page():
         md = md_file.read_text(encoding="utf-8")
     except OSError:
         md = "# 更新日志\n\n暂无日志内容。"
-    return render_template("changelog.html", content=render_markdown(md))
+    return render_template(
+        "changelog.html",
+        content=render_markdown(
+            md,
+            deploy_commit=os.environ.get("APP_COMMIT") or os.environ.get("DEPLOY_COMMIT") or "",
+            deployed_at=os.environ.get("APP_DEPLOYED_AT") or "",
+        ),
+    )
 
 
 @app.route("/kol")

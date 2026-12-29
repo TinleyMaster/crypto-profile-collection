@@ -6,7 +6,12 @@ import sys
 from pathlib import Path
 
 _BIN = Path(__file__).resolve().parent
-_WORKBENCH = _BIN.parent.parent / "workbench"
+for _cand in (_BIN.parent.parent / "workbench", _BIN.parent.parent, Path("/app")):
+    if (_cand / "depth" / "__init__.py").is_file():
+        _WORKBENCH = _cand
+        break
+else:
+    _WORKBENCH = _BIN.parent.parent / "workbench"
 if str(_WORKBENCH) not in sys.path:
     sys.path.insert(0, str(_WORKBENCH))
 

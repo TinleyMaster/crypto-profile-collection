@@ -18,9 +18,10 @@ depth_bp = Blueprint("depth", __name__)
 
 _CACHE_TTL = 30.0
 _CACHE: dict = {"ts": 0.0, "payload": None}
-STALE_DEPTH_MIN = 15.0
-STALE_HL_MIN = 60.0
-STALE_FILLED_MIN = 30.0
+# CCKLINE-DEPTH-R-20261229 · 三轨统一陈旧红线（分钟）
+# 5min 盘口/OKX 强平 ≈ 9×周期；30min HL 仓位 ≈ 1.5×周期；
+# 46~51min 快照三轨一致判陈旧，且前端显示真实阈值与数据年龄（不再写死 48h）。
+STALE_MAX_AGE_MIN = 45.0
 WALL_BUCKET_USD = 25
 HL_CLUSTER_USD = 100
 FILLED_BUCKET_USD = 25
@@ -48,10 +49,14 @@ def _age_min(dt, now: datetime) -> float | None:
     return (now - dt).total_seconds() / 60.0
 
 
-def _metric(value, unit, source, as_of, coverage, caliber, stale=False) -> dict:
-    """与 P2.metricBadgeHtml 的四要素契约完全一致（source/as_of/coverage/caliber/stale）。"""
+def _metric(value, unit, source, as_of, coverage, caliber, age_min=None,
+            stale_threshold_min=STALE_MAX_AGE_MIN) -> dict:
+    """与 P2.metricBadgeHtml 的四要素契约一致，附统一陈旧判定参数供前端显示真实口径。"""
+    stale = bool(age_min is None or age_min > stale_threshold_min)
     return {"value": value, "unit": unit, "source": source, "as_of": _iso(as_of),
-            "coverage": coverage, "caliber": caliber, "stale": bool(stale)}
+            "coverage": coverage, "caliber": caliber, "stale": stale,
+            "age_min": round(age_min, 1) if age_min is not None else None,
+            "stale_threshold_min": stale_threshold_min}
 
 
 def _load_wall(conn, snap_ts: datetime) -> tuple[list[dict], list[dict]]:
@@ -255,16 +260,39 @@ def build_overview() -> dict:
         filled = _load_okx_filled(conn, mid_px)
         outcome = _load_outcome_summary(conn)
 
-    wall_stale = bool(_age_min(wall_ts, now) is None or _age_min(wall_ts, now) > STALE_DEPTH_MIN)
-    hl_stale = bool(_age_min(hl_ts, now) is None or _age_min(hl_ts, now) > STALE_HL_MIN)
-    filled_stale = bool(_age_min(filled["as_of"], now) is None or
-                        _age_min(filled["as_of"], now) > STALE_FILLED_MIN)
+    wall_age = _age_min(wall_ts, now)
+    hl_age = _age_min(hl_ts, now)
+    filled_age = _age_min(filled["as_of"], now)
     levels_desc = "/".join(str(s["levels"] or "—") for s in sorted(sources, key=lambda x: x["exchange"]))
     ex_desc = "/".join(s["exchange"] for s in sorted(sources, key=lambda x: x["exchange"])) or "无可用源"
+    # 分所档位覆盖带宽（不同交易所档位上限不同，总量不可直接视作同口径全深度）
+    for s in sources:
+        ps = [b["price"] for b in buckets
+              if s["exchange"] in b["bids"] or s["exchange"] in b["asks"]]
+        s["band_pct"] = (round(max(abs(p - mid_px) for p in ps) / mid_px * 100, 3)
+                         if (s["ok"] and ps and mid_px) else None)
+    # 三轨数据时间（用于页面「更新时间」与 PNG 水印，禁止用页面加载时间冒充）
+    as_of_dts = []
+    for x in (wall_ts, hl["snapshot_ts"], filled["as_of"]):
+        if x is None:
+            continue
+        if isinstance(x, str):
+            try:
+                x = datetime.fromisoformat(x)
+            except ValueError:
+                continue
+        if x.tzinfo is None:
+            x = x.replace(tzinfo=timezone.utc)
+        as_of_dts.append(x)
+    data_as_of = max(as_of_dts) if as_of_dts else None
+    band_desc = " · ".join(f"{s['exchange']} {s['levels']}档/±{s['band_pct']}%" for s in sources
+                           if s["ok"] and s.get("band_pct") is not None)
     return {
         "ok": bool(buckets or hl["clusters"] or filled["clusters"]),
         "symbol": "BTCUSDT", "mid_px": round(mid_px, 2),
         "generated_at": _iso(now),
+        "data_as_of": _iso(data_as_of),
+        "stale_threshold_min": STALE_MAX_AGE_MIN,
         "disclaimer": "三轨分开展示：挂单观测（可撤单）/ 仓位推算清算等效价 / 已发生强平（事后观测）；"
                       "均非确定支撑、阻力或必到价，不构成交易建议。",
         "wall": {
@@ -275,9 +303,11 @@ def build_overview() -> dict:
                 round(sum(b["bid_total"] + b["ask_total"] for b in buckets), 2), "USD",
                 "各所公开 L2 盘口（" + ex_desc + "）", wall_ts,
                 f"{len(ok_src)}/{len(sources)} 所 · 档位 {levels_desc} · ±2% / ${WALL_BUCKET_USD} 桶"
+                + (f" · 各所实际带宽 {band_desc}" if band_desc else "")
                 if sources else "无数据",
-                "±2% 价格带买卖合计挂单 USD（静态存量）；挂单观测，可撤单，非确定支撑/阻力",
-                stale=wall_stale,
+                "±2% 价格带买卖合计挂单 USD（静态存量）；挂单观测，可撤单，非确定支撑/阻力；"
+                "各所档位上限/覆盖带宽不同，非同口径全深度对比，OKX 已按 ctVal=0.01 BTC 换算",
+                age_min=wall_age,
             ),
         },
         "hl_position": {
@@ -289,7 +319,7 @@ def build_overview() -> dict:
                 f"{hl['positions']} 个 BTC 仓位 · 名义覆盖 {hl['coverage_pct']}% of HL BTC OI",
                 "仓位推算 · cross 仓位 liquidationPx 为账户级组合清算等效价 · 仅 HL 单所；"
                 f"±{DISPLAY_BAND_PCT:.0f}% 窗口外 {hl['outside_band']} 个等效价未绘制",
-                stale=hl_stale,
+                age_min=hl_age,
             ),
         },
         "okx_filled": {
@@ -298,8 +328,9 @@ def build_overview() -> dict:
                 filled["count_24h"], "笔",
                 "OKX /api/v5/public/liquidation-orders", filled["as_of"],
                 f"近 24h {filled['count_24h']} 笔 / ${filled['notional_usd_24h']:,.0f} · 窗口外 {filled['outside_band']} 笔",
-                "已发生强平（事后观测），不是未平仓推算清算簇",
-                stale=filled_stale,
+                "已发生强平（事后观测），不是未平仓推算清算簇；"
+                "按 sz×0.01 BTC 换算名义，数据时间为最近强平事件时间",
+                age_min=filled_age,
             ),
         },
         "klines": kl,

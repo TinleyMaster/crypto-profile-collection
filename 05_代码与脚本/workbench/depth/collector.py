@@ -31,9 +31,20 @@ except ImportError:  # 本地部分环境仅装 psycopg2
     _PG_DICT_ROW = None
     import psycopg2  # noqa: F401
 
-WORKSPACE_ROOT = Path(__file__).resolve().parents[3]  # 项目根
-CODE_ROOT = WORKSPACE_ROOT / "05_代码与脚本"
+_THIS = Path(__file__).resolve()
+# 本地 .../05_代码与脚本/workbench/depth/collector.py → parents[3] 为项目根；
+# 容器内 bind-mount 为 /app/depth/collector.py（只有 /app、/ 两级父目录），不可硬取 parents[3]。
+WORKSPACE_ROOT = next(
+    (p for p in _THIS.parents if (p / "05_代码与脚本" / "scripts").is_dir()),
+    _THIS.parents[min(3, len(_THIS.parents) - 1)],
+)
+CODE_ROOT = WORKSPACE_ROOT / "05_代码与脚本" if (WORKSPACE_ROOT / "05_代码与脚本").is_dir() else Path("/app/scripts")
 UA = "Mozilla/5.0 (compatible; cckline-depth-collector/1.0)"
+
+# OKX BTC-USDT-SWAP 合约规格（/api/v5/public/instruments）：ctVal=0.01 BTC, ctValCcy=BTC, ctMult=1
+# ⇒ books 与 liquidation-orders 返回的 sz 单位是「合约张数」，1 张 = 0.01 BTC；
+#   直接 px*sz 会把 USD 名义放大 100 倍，必须乘 ctVal 换算成 BTC 数量。
+OKX_CT_VAL_BTC = 0.01
 
 SYMBOL = "BTCUSDT"
 BUCKET_USD = 25.0
@@ -171,8 +182,9 @@ def parse_depth(source: dict, data: dict) -> tuple[list[tuple[float, float]], li
         arr = (data or {}).get("data") or []
         if not arr:
             raise ValueError("OKX books 空响应")
-        bids = [(float(x[0]), float(x[1])) for x in (arr[0].get("bids") or []) if len(x) >= 2]
-        asks = [(float(x[0]), float(x[1])) for x in (arr[0].get("asks") or []) if len(x) >= 2]
+        # OKX sz 为合约张数，乘 ctVal(0.01 BTC) 统一换算为 BTC 数量，与 Bybit/Binance/HL 同量纲
+        bids = [(float(x[0]), float(x[1]) * OKX_CT_VAL_BTC) for x in (arr[0].get("bids") or []) if len(x) >= 2]
+        asks = [(float(x[0]), float(x[1]) * OKX_CT_VAL_BTC) for x in (arr[0].get("asks") or []) if len(x) >= 2]
     elif ex == "binance":
         bids = [(float(x[0]), float(x[1])) for x in (data.get("bids") or []) if len(x) >= 2]
         asks = [(float(x[0]), float(x[1])) for x in (data.get("asks") or []) if len(x) >= 2]
@@ -277,8 +289,9 @@ def collect_okx_filled(conn: Conn) -> dict:
         rows = []
         for d in details:
             px = float(d["bkPx"]); sz = float(d["sz"])
+            # OKX sz 同样为合约张数（ctVal=0.01 BTC），名义 USD = px * sz * 0.01
             rows.append(("BTC-USDT", int(d["ts"]), px, str(d.get("posSide") or ""),
-                         str(d.get("side") or ""), sz, round(px * sz, 2),
+                         str(d.get("side") or ""), sz, round(px * sz * OKX_CT_VAL_BTC, 2),
                          float(d.get("bkLoss") or 0)))
         if rows:
             conn.executemany(

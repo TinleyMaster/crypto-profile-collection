@@ -30,28 +30,41 @@
   function stamp() {
     return window.P2 && P2.utcStamp ? P2.utcStamp() : new Date().toISOString().slice(0, 16).replace('T', ' ') + ' UTC';
   }
+  function fmtUtc(iso) {
+    if (!iso) return '—';
+    return String(iso).replace('T', ' ').slice(0, 16) + ' UTC';
+  }
+  // PNG 水印用数据时间，禁止用页面加载时间冒充数据更新时间
+  function dataStamp(d) { return fmtUtc(d && d.data_as_of); }
 
   // 与 P2.renderPng 完全一致的浅色底 / 边框 / 水印 / 口径注脚
-  function frame(ctx, title, footnote) {
+  function frame(ctx, title, footnote, dataTime) {
     var W = ctx.canvas.width, H = ctx.canvas.height, PAD = 44;
     ctx.fillStyle = '#f8fafc'; ctx.fillRect(0, 0, W, H);
     ctx.strokeStyle = '#cbd5e1'; ctx.lineWidth = 1; ctx.strokeRect(18, 18, W - 36, H - 36);
     ctx.fillStyle = '#0f172a'; ctx.font = '700 17px ' + FONT;
-    ctx.fillText(title, PAD, 48);
-    var footY = H - 52;
-    ctx.strokeStyle = '#e2e8f0'; ctx.beginPath(); ctx.moveTo(PAD, footY - 14); ctx.lineTo(W - PAD, footY - 14); ctx.stroke();
-    ctx.fillStyle = '#64748b'; ctx.font = '11px ' + FONT;
-    ctx.fillText(String(footnote || '').slice(0, 150), PAD, footY + 6);
+    ctx.fillText(title, PAD, 44);
+    var footY = H - 72;
+    ctx.strokeStyle = '#e2e8f0'; ctx.beginPath(); ctx.moveTo(PAD, footY - 12); ctx.lineTo(W - PAD, footY - 12); ctx.stroke();
+    ctx.fillStyle = '#64748b'; ctx.font = '10px ' + FONT;
+    var lines = String(footnote || '').split('\n').slice(0, 2);
+    lines.forEach(function (ln, i) { ctx.fillText(ln.slice(0, 165), PAD, footY + 4 + i * 14); });
     ctx.fillStyle = '#94a3b8'; ctx.font = '700 12px ' + FONT; ctx.textAlign = 'right';
-    ctx.fillText('cckline.online · ' + stamp(), W - PAD, H - 30);
+    ctx.fillText('cckline.online · 数据 ' + (dataTime || '—') + ' · 导出 ' + stamp(), W - PAD, H - 22);
     ctx.textAlign = 'left';
-    return { x0: PAD, y0: 72, x1: W - PAD, y1: footY - 24, W: W, H: H };
+    // y0 抬高到 92，给「中间价」与「买/卖挂单」两行标签留出垂直间距，防左上文字重叠
+    return { x0: PAD, y0: 92, x1: W - PAD, y1: footY - 24, W: W, H: H };
   }
 
   function drawWall(d) {
     var ctx = document.getElementById('depth-wall-canvas').getContext('2d');
+    var bandDesc = (d.wall.sources || []).filter(function (s) { return s.ok && s.band_pct != null; })
+      .map(function (s) { return s.exchange + ' ' + s.levels + '档/±' + s.band_pct + '%'; }).join(' · ');
     var box = frame(ctx, 'BTCUSDT 盘口深度墙 · 分所挂单 USD（$25 桶 / ±2%）',
-      '口径：静态挂单观测，可撤单，非确定支撑/阻力 · 来源：' + d.wall.coverage + ' · 档位差异见下表');
+      '口径：静态挂单观测，可撤单，非确定支撑/阻力 · 来源：' + d.wall.coverage
+      + '\n各所实际带宽 ' + (bandDesc || '—')
+      + ' · 档位不同非同口径全深度对比，OKX 已按 0.01BTC/张换算',
+      dataStamp(d));
     var buckets = d.wall.buckets || [], mid = d.mid_px || 0;
     if (!buckets.length || !mid) { ctx.fillStyle = '#64748b'; ctx.font = '13px ' + FONT; ctx.fillText('无盘口数据（缺测不写 0）', box.x0, box.y0 + 30); return; }
     var lo = mid * 0.98, hi = mid * 1.02;
@@ -73,7 +86,7 @@
     ctx.strokeStyle = '#94a3b8'; ctx.setLineDash([4, 3]);
     ctx.beginPath(); ctx.moveTo(cx, box.y0); ctx.lineTo(cx, box.y1); ctx.stroke(); ctx.setLineDash([]);
     ctx.fillStyle = '#475569'; ctx.textAlign = 'center';
-    ctx.fillText('中间价 ' + fmtPx(mid), cx, box.y0 - 8);
+    ctx.fillText('中间价 ' + fmtPx(mid), cx, box.y0 - 30);
 
     // 每桶买卖分所堆叠（bid 向左红系，ask 向右绿系）
     buckets.forEach(function (b) {
@@ -125,7 +138,8 @@
   function drawLiqClusters(d) {
     var ctx = document.getElementById('liq-cluster-canvas').getContext('2d');
     var box = frame(ctx, '清算价位簇 · 仓位推算与已发生强平双轨并列（±' + (d.hl_position.display_band_pct || 15) + '%）',
-      '左轨：仓位推算·账户级组合清算等效价（仅HL） · 右轨：已发生强平·事后观测（OKX） · 严禁合并为清算线');
+      '左轨：仓位推算·账户级组合清算等效价（仅HL） · 右轨：已发生强平·事后观测（OKX） · 严禁合并为清算线',
+      dataStamp(d));
     var hl = d.hl_position, okx = d.okx_filled;
     var midX = (box.x0 + box.x1) / 2;
     ctx.strokeStyle = '#e2e8f0'; ctx.beginPath(); ctx.moveTo(midX - 10, box.y0); ctx.lineTo(midX - 10, box.y1); ctx.stroke();
@@ -142,7 +156,9 @@
   function drawKlineWall(d) {
     var ctx = document.getElementById('kline-wall-canvas').getContext('2d');
     var box = frame(ctx, 'BTCUSDT 1h K 线叠加墙位（近 48h · 静态快照叠加）',
-      '红涨绿跌 · 仅叠加中间价 ±6% 内墙位与 HL 等效价，完整 ±15% 见簇图 · 非未来支撑或必到价');
+      '红涨绿跌 · 来源：' + d.wall.coverage + ' / Hyperliquid 仓位等效价'
+      + '\n仅叠加中间价 ±6% 内墙位与 HL 等效价，完整 ±15% 见簇图 · 非未来支撑或必到价',
+      dataStamp(d));
     var kl = d.klines || [], buckets = d.wall.buckets || [], hl = d.hl_position || {};
     if (!kl.length) { ctx.fillStyle = '#64748b'; ctx.font = '13px ' + FONT; ctx.fillText('无 K 线数据', box.x0, box.y0 + 30); return; }
     var minP = Infinity, maxP = -Infinity;
@@ -201,7 +217,9 @@
     put('metric-hl', d.hl_position && d.hl_position.metric);
     put('metric-okx', d.okx_filled && d.okx_filled.metric);
     var status = document.getElementById('depth-overview');
-    if (status) status.innerHTML = '<span class="muted">✅ 已加载 · 更新时间：' + esc(stamp()) +
+    if (status) status.innerHTML = '<span class="muted">✅ 已加载 · 数据时间：' + esc(fmtUtc(d.data_as_of)) +
+      ' · 页面加载：' + esc(stamp()) +
+      ' · 统一陈旧阈值：超过 ' + esc(d.stale_threshold_min == null ? '45' : d.stale_threshold_min) + ' 分钟' +
       ' · 缓存 30s · 三轨分开展示，缺所按覆盖率降级，不补 0</span>';
     var disc = document.getElementById('depth-disclaimer');
     if (disc) disc.textContent = d.disclaimer || '';
@@ -213,20 +231,22 @@
     if (legend) legend.innerHTML = src.map(function (s) {
       return '<span><i style="background:' + (s.ok ? '#3b82f6' : '#ef4444') + '"></i>' +
         esc(s.exchange) + ' · ' + (s.levels == null ? '档位缺失' : s.levels + '档') +
+        (s.band_pct != null ? '/±' + s.band_pct + '%' : '') +
         ' · ' + s.buckets + '桶 · ' + esc(fmtUsd(s.usd_total)) + '</span>';
-    }).join('');
+    }).join('') + '<span class="muted">⚠ 各所档位上限/实际带宽不同，总量非同口径全深度对比；OKX 已按 0.01BTC/张换算</span>';
     var tb = document.getElementById('depth-sources-table');
-    if (tb) tb.innerHTML = '<thead><tr><th>交易所</th><th>类型</th><th>档位</th><th>最优买价</th>' +
+    if (tb) tb.innerHTML = '<thead><tr><th>交易所</th><th>类型</th><th>档位</th><th>实际带宽</th><th>最优买价</th>' +
       '<th>最优卖价</th><th>价差(bps)</th><th>桶数</th><th>挂单USD</th><th>延迟(ms)</th><th>状态</th></tr></thead><tbody>' +
       (src.length ? src.map(function (s) {
         return '<tr><td>' + esc(s.exchange) + '</td><td>' + esc(s.market_type) + '</td><td>' +
-          (s.levels == null ? '—' : s.levels) + '</td><td>' + fmtPx(s.best_bid) + '</td><td>' +
+          (s.levels == null ? '—' : s.levels) + '</td><td>' +
+          (s.band_pct == null ? '—' : '±' + s.band_pct + '%') + '</td><td>' + fmtPx(s.best_bid) + '</td><td>' +
           fmtPx(s.best_ask) + '</td><td>' + (s.spread_bps == null ? '—' : Number(s.spread_bps).toFixed(2)) +
           '</td><td>' + s.buckets + '</td><td>' + esc(fmtUsd(s.usd_total)) + '</td><td>' +
           (s.latency_ms == null ? '—' : s.latency_ms) + '</td><td><span class="pill ' +
           (s.ok ? 'ok' : 'fail') + '">' + (s.ok ? '覆盖' : '降级') + '</span>' +
           (s.error ? ' ' + esc(s.error.slice(0, 60)) : '') + '</td></tr>';
-      }).join('') : '<tr><td colspan="10" class="muted">无盘口源（缺测不写 0）</td></tr>') + '</tbody>';
+      }).join('') : '<tr><td colspan="11" class="muted">无盘口源（缺测不写 0）</td></tr>') + '</tbody>';
 
     var oc = document.getElementById('depth-outcome');
     if (oc) {
@@ -275,7 +295,8 @@
     };
     var url = P2.renderPng({
       title: 'BTC 盘口深度 + 清算双轨 · 口径卡',
-      subtitle: '中间价 ' + fmtPx(d.mid_px) + ' · ' + stamp() + ' · 全免费公开 REST 轮询快照',
+      subtitle: '中间价 ' + fmtPx(d.mid_px) + ' · 数据时间 ' + dataStamp(d) +
+        ' · 导出 ' + stamp() + ' · 全免费公开 REST 轮询快照',
       blocks: [
         { heading: '① 盘口深度墙（挂单观测）', lines: m(d.wall.metric) },
         { heading: '② HL 仓位推算清算等效价', lines: m(d.hl_position.metric) },

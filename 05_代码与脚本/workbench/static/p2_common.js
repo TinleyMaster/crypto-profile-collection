@@ -217,13 +217,19 @@ window.P2 = (function () {
         if (val === null) {
             return '<span class="p2-metric p2-nodata"><b>无数据</b></span>';
         }
-        const title = ['来源：' + (m.source || '未标注'), '更新：' + shortTime(m.as_of),
+        // 分钟级轨道（如盘口深度）提供真实阈值与年龄，禁止套用 48h 通用文案
+        const staleText = m.stale
+            ? (m.stale_threshold_min != null
+                ? ' <em class="p2-stale">⚠ 超过 ' + m.stale_threshold_min + ' 分钟陈旧'
+                  + (m.age_min != null ? '（数据年龄 ' + m.age_min + ' 分钟）' : '') + '</em>'
+                : ' <em class="p2-stale">⚠ 超过 ' + STALE_HOURS + 'h 陈旧</em>')
+            : '';
+        const title = ['来源：' + (m.source || '未标注'), '数据时间：' + shortTime(m.as_of),
             '覆盖率：' + (m.coverage || '未标注'), '口径：' + (m.caliber || '未标注')].join('\n');
         const meta = opts.compact
             ? ''
             : '<span class="p2-meta">' + esc(shortSource(m.source)) + ' · ' + esc(shortTime(m.as_of))
-              + (m.coverage ? ' · ' + esc(m.coverage) : '')
-              + (m.stale ? ' <em class="p2-stale">⚠ 超过 ' + STALE_HOURS + 'h 陈旧</em>' : '') + '</span>';
+              + (m.coverage ? ' · ' + esc(m.coverage) : '') + staleText + '</span>';
         return '<span class="p2-metric' + (m.stale ? ' stale' : '') + '" title="' + esc(title) + '">'
             + '<b>' + esc(val) + '</b>' + meta + '</span>';
     }

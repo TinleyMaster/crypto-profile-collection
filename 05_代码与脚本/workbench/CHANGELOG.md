@@ -6,6 +6,16 @@
 > 已部署条目在标题中标注实际部署 commit 与时间，未部署条目由页首「部署对账」动态披露。
 > 站内页：`/changelog`；本文件与站内页同源。
 
+## 2026-12-29 · CCKLINE-DEPTH-R 新鲜度 / 统一陈旧 / OKX 量级补刀（部署状态见页首实时对账）
+
+- **[修正] 采集器容器内模块路径（① 新鲜度）**：两个 `collect_depth_*.py` 调度入口不再假定 `/app/workbench`，改为探测存在 `depth/__init__.py` 的 workbench 根（容器 bind-mount `/app`，本地 `05_代码与脚本/workbench`）；`Dockerfile` 补 `COPY workbench/depth /app/depth`；`collector.py` 的 `WORKSPACE_ROOT` 兼容容器浅目录。
+  - 以前：`ModuleNotFoundError: No module named 'depth'` 让 5min 调度每轮 `exit code 1`，快照停滞在部署前 46–51 分钟。
+- **[修正] 数据时间与加载时间分离（①）**：`/api/depth/overview` 新增 `data_as_of`（三轨最新数据时间），页面状态栏与三张 PNG 水印均显示数据时间并单列页面加载时间。
+- **[修正] 三轨统一陈旧判定与真实文案（②）**：后端统一 `STALE_MAX_AGE_MIN = 45`，每轨返回 `age_min` / `stale_threshold_min`；`P2.metricBadgeHtml` 分钟级徽章显示「超过 45 分钟陈旧（数据年龄 N 分钟）」，不再对所有 stale 套用「超过 48h 陈旧」。
+- **[修正] OKX 合约张数单位换算与存量校正（③）**：OKX `BTC-USDT-SWAP` 的 `sz` 单位为张（`ctVal=0.01 BTC`，`ctMult=1`），`parse_depth` 与 OKX 已发生强平明细统一乘 `0.01` 换算 BTC/USD；`fix_126` 一次性幂等校正历史 `depth_wall_bucket` / `depth_liq_filled` 名义（÷100）；新增分所实际覆盖带宽 `band_pct`，图内/图例/表格标注「各所档位上限与带宽不同，非同口径全深度对比」。
+  - 以前：OKX 400 档被放大 100 倍成 $1.09B，占总量 $1.23B 绝大部分，而 Bybit/Binance 仅 $58M/$68M。
+- **[修正] 小瑕**：PNG 水印增加数据时间；K 线图注补数据来源所；墙图中间价与买/卖挂单标签垂直分离，消除左上文字重叠。
+
 ## 2026-12-29 · CCKLINE-DEPTH-20261229 盘口深度 + 清算双轨（部署状态见页首实时对账）
 
 - **[新增] 刀 0 生产出口只读探针闸门**：`/api/depth/probe` 受 `OPS_API_TOKEN` fail-closed 保护，在容器内实测 Bybit / OKX / Binance / Hyperliquid 公开盘口与清算端点可达性、档位、限频头和出口 IP；Hyperliquid 排行榜采用流式前缀解析 TopN（约 200KB / 2s，避免全量 40.5MB / 30s 下载），单所 403/429 重试后按覆盖率降级，不中断整轮。

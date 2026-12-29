@@ -194,7 +194,7 @@ check(d["okx_filled"].get("metric", {}).get("caliber", "").find("事后观测") 
 r2 = c.get("/depth")
 ht = r2.get_data(as_text=True)
 check(r2.status_code == 200 and all(x in ht for x in
-      ("depth-wall-canvas", "liq-cluster-canvas", "kline-wall-canvas", "depth_module.js?v=d1", "p2d2")),
+      ("depth-wall-canvas", "liq-cluster-canvas", "kline-wall-canvas", "depth_module.js?v=d2", "p2d3")),
       "/depth 独立页三画布与版本")
 
 print("=== T7 Node 真跑前端三图渲染与水印 ===")

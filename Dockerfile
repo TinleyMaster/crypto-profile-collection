@@ -42,6 +42,7 @@ COPY 05_代码与脚本/workbench/*.py /app/
 COPY 05_代码与脚本/workbench/market_rules.yaml /app/market_rules.yaml
 COPY 05_代码与脚本/workbench/kol /app/kol
 COPY 05_代码与脚本/workbench/catalyst /app/catalyst
+COPY 05_代码与脚本/workbench/depth /app/depth
 COPY 05_代码与脚本/workbench/templates /app/templates
 COPY 05_代码与脚本/workbench/static /app/static
 COPY 05_代码与脚本/workbench/supervisord.conf /app/supervisord.conf

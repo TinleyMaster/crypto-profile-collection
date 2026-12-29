@@ -38,6 +38,20 @@ from .catalyst_trace import USER_DICT_CN  # noqa: E402
 
 catalyst_bp = Blueprint("catalyst", __name__, url_prefix="/api/catalyst")
 
+# P2 刀 1：overview 守卫池实测 ~15s，加 60s 只读缓存供首屏同源复用与降低冷压力。
+# ?refresh=1 可旁路缓存；缓存内容仅为 JSON 可序列化 dict。
+_OVERVIEW_CACHE_TTL = 60.0
+_OVERVIEW_CACHE: dict = {"ts": 0.0, "payload": None}
+
+
+def get_cached_overview() -> dict | None:
+    """供 /api/overview-brief 复用的同源决策台计数（未命中返回 None，不阻塞首屏）。"""
+    if _OVERVIEW_CACHE["payload"] is None:
+        return None
+    if time.time() - _OVERVIEW_CACHE["ts"] > _OVERVIEW_CACHE_TTL:
+        return None
+    return _OVERVIEW_CACHE["payload"]
+
 
 # ============================================================
 # 工具函数
@@ -1035,8 +1049,13 @@ def get_overview():
 
     口径：biz.catalyst_signal 一行 = 一个（事件 × 资产）信号对；
     与 /api/catalyst/signals 的默认总数严格同源，不做额外去重。
+    P2 刀 1：60s 进程内缓存，?refresh=1 旁路；缓存命中时首屏概况同源复用。
     """
     try:
+        if _parse_bool(request.args.get("refresh")) is not True:
+            cached = get_cached_overview()
+            if cached is not None:
+                return jsonify(cached)
         with db.get_conn() as conn:
             # CCKLINE-P1R-B4：与 /api/catalyst/signals 共用同一守卫池，页签计数与实际加载严格同源
             open_cards, _ = _guarded_signal_pool(
@@ -1099,8 +1118,9 @@ def get_overview():
             }
 
         total_open = sum(tier_open.values())
-        return jsonify({
+        payload = {
             "ok": True,
+            "fetched_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
             "overview": {
                 "tier_open": tier_open,
                 "status_counts": status_counts,
@@ -1121,7 +1141,10 @@ def get_overview():
                 "note_events": "事件收敛视图：同一事件多资产合并为一张卡，按 catalyst_id 去重",
             },
             "dict_cn": USER_DICT_CN,
-        })
+        }
+        _OVERVIEW_CACHE["ts"] = time.time()
+        _OVERVIEW_CACHE["payload"] = payload
+        return jsonify(payload)
     except Exception as e:
         return jsonify({"ok": False, "error": str(e)}), 500
 

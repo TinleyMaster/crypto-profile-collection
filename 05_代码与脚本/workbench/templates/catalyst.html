@@ -302,7 +302,11 @@
             <label><input type="checkbox" id="f-hide-trade" onchange="load(true)"> 隐藏交易参数（截图模式）</label>
             <label><input type="checkbox" id="f-autorefresh" onchange="toggleAuto()"> 自动刷新(60s)</label>
             <button class="btn" onclick="load(true)">刷新</button>
-            <span style="margin-left:auto;display:flex;gap:6px;">
+            <span style="margin-left:auto;display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
+                <label title="出图包含的内容块"><input type="checkbox" id="p2-png-kpi" checked> 概况块</label>
+                <label title="出图包含的内容块"><input type="checkbox" id="p2-png-cards" checked> 卡片块</label>
+                <button class="btn ghost" onclick="exportCatalystPng()" title="固定浅色带水印 PNG，与页面同一次读取一致">📷 导出 PNG</button>
+                <button class="btn ghost" onclick="copyCatalystLink()" title="保存展示快照并复制可回看链接（保留 90 天）">🔗 复制此刻链接</button>
                 <button class="btn ghost" id="btn-md" onclick="exportList('md')" title="按当前筛选条件导出 Markdown 选题清单">⬇ 导出 MD</button>
                 <button class="btn ghost" id="btn-csv" onclick="exportList('csv')" title="按当前筛选条件导出 CSV 选题清单">⬇ 导出 CSV</button>
             </span>
@@ -313,6 +317,7 @@
         <div class="more-wrap" id="more-wrap"></div>
     </div>
 
+    <script src="/static/p2_common.js?v=p2d1"></script>
     <script>
         const DEFAULT_DICT = {
             tier: { A: '重点关注', B: '可跟踪', C: '仅观察' },
@@ -352,10 +357,13 @@
         let offset = 0;
         let loaded = 0;
         let totalRows = 0;
+        let _catalystRead = null; // P2 C2：最近一次成功读取的（请求URL + 响应），出图/复制链接共用同一快照
         const LIMIT = 30;
         let autoTimer = null;
 
         function esc(s) {
+            // P2 刀 2 / B3：对象一律安全文本化，杜绝 [object Object] 关联维度原文外泄
+            if (window.P2 && typeof P2.esc === 'function') return P2.esc(s);
             return String(s == null ? '' : s).replace(/[&<>"']/g, c => ({
                 '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
             })[c]);
@@ -582,6 +590,31 @@
                 <span>信源 ${esc(o.source_count_7d != null ? o.source_count_7d : '—')} 个 · 深度复核覆盖 ${esc(o.g5_coverage_pct != null ? o.g5_coverage_pct + '%' : '—')}</span>
                 ${warn}
                 <span class="scope">${scope}</span>`;
+
+            // P2 刀 2 / B3：多口径换算说明 + 顶部汇总与卡面分级映射说明（单源对账）
+            let cb = document.getElementById('p2-caliber-bar');
+            if (!cb) {
+                cb = document.createElement('div');
+                cb.id = 'p2-caliber-bar';
+                cb.className = 'p2-caliber-bar';
+                document.getElementById('status-bar').insertAdjacentElement('afterend', cb);
+            }
+            const asOf = o.fetched_at || (o.slow_latest_run ? String(o.slow_latest_run).replace(' ', 'T') + 'Z' : '未知');
+            cb.innerHTML = '<details><summary>📐 数字口径与换算说明（单源：/api/catalyst/overview · 更新 '
+                + esc(asOf) + '）</summary>'
+                + '<ul>'
+                + '<li><b>total_open</b> = A + B + C = ' + esc(o.total_open != null ? o.total_open : '无数据')
+                + ' 条（事件×资产信号对）；<b>actionable_open</b> = A + B = '
+                + esc(o.actionable_open != null ? o.actionable_open : '无数据')
+                + ' 条；<b>watch_open</b> = C = ' + esc(o.watch_open != null ? o.watch_open : '无数据') + ' 条。</li>'
+                + '<li><b>actionable_events</b> = ' + esc(o.actionable_events != null ? o.actionable_events : '无数据')
+                + ' 个（同事件收敛后卡数）与 <b>actionable_open</b> 的区别是收敛粒度：同一事件多资产/多源合成单卡。</li>'
+                + '<li><b>status_counts.open</b> = ' + esc(o.status_counts && o.status_counts.open != null ? o.status_counts.open : '无数据')
+                + ' 为库内原始 open 行，未过 Python 守卫（类别/方向/过期）；<b>new_24h</b> = '
+                + esc(o.new_24h != null ? o.new_24h : '无数据') + ' 为近 24h 新增信号，非同一分母。</li>'
+                + '<li><b>顶部汇总 ↔ 卡面分级映射</b>：顶部「重点关注（A）/可跟踪（B）/仅观察（C）」与卡面 A/B/C 徽章一一对应；顶部按信号对或事件计数，卡面按同事件收敛单卡呈现，方向分歧在卡内披露。</li>'
+                + '<li>缺测留空或写「无数据」，不写 0；超过 48h 的陈旧子源自动降级标注。</li>'
+                + '</ul></details>';
         }
 
         function signedPct(v, digits) {
@@ -736,8 +769,8 @@
             if (r.technical_state === 'down') why.push('技术面下行');
             if (r.composite_score != null && r.composite_score < 80) why.push('综合分 ' + r.composite_score + ' 未达 A 档');
             // CCKLINE-P1R-B4：闸门降级原因优先直出（类别 / 方向价格矛盾 / 分歧收敛）
-            const guardWhy = [r.tier_guard_reason, r.direction_price_conflict_reason, r.direction_conflict_note]
-                .filter(Boolean);
+            const guardWhy = [r.tier_guard_reason, r.direction_price_conflict_reason,
+                r.direction_conflict_note, r.convergence_note].filter(Boolean);
             if (guardWhy.length) {
                 return `<div class="card-reason"><b>闸门降级 / 分歧披露：</b>${esc(guardWhy.join('；'))} · <a href="/catalyst/trace?catalyst_id=${esc(r.catalyst_id)}">看 7 步链路</a></div>`;
             }
@@ -758,16 +791,21 @@
             const byEvent = Array.isArray(r.symbols) && r.symbols.length > 0;
             const orig = r.catalyst_title_cn || r.catalyst_title || '（无原文标题）';
             const url = safeUrl(r.source_url);
+            // P2 刀 2 / B3：观察池 C 卡不得显示「可动作」标签，按 tier 与当前页签联动
+            const statusLabel = tier === 'C'
+                ? '仅观察'
+                : (r.status === 'open' && currentTab === 'watch' ? '观察池' : tr('status', r.status, '观察'));
 
             return `<div class="signal-card tier-${esc(tier)}">
                 <div class="card-top">
-                    <span class="badge tier-${esc(tier)}">${esc(tier)} · ${esc(tierCn)}</span>
-                    <span class="badge state-${esc(r.status || 'open')}">${esc(tr('status', r.status, '观察'))}</span>
+                    <span class="badge tier-${esc(tier)}" title="卡面 A/B/C 与顶部重点关注(A)/可跟踪(B)/仅观察(C)一一对应">${esc(tier)} · ${esc(tierCn)}</span>
+                    <span class="badge state-${esc(r.status || 'open')}">${esc(statusLabel)}</span>
                     ${sent ? `<span class="badge ${sentCls}">${esc(sent)}</span>` : ''}
                     ${r.is_second_order ? '<span class="badge second">二阶扩散</span>' : ''}
                     ${r.exante_vol_signal === true ? '<span class="badge second" title="事前异动前兆：vol20>=8 且 vratio>=3，独立于 G1/G2">⚡ pre2 前兆</span>' : ''}
                     ${r.asset_class && r.asset_class !== 'crypto_native' ? `<span class="badge sent-neu" title="非原生加密标的已隔离，不生成交易参数">资产类别：${esc(r.asset_class)}</span>` : ''}
                     ${r.direction_conflict_disclosed ? `<span class="badge sent-neu" title="${esc(r.direction_conflict_note || '')}">同事件方向分歧已收敛</span>` : ''}
+                    ${r.merged_card_count > 1 ? `<span class="badge sent-neu" title="${esc(r.convergence_note || '')}｜收敛键：${esc(r.convergence_key_kind || 'same_event')}">同事件收敛 ${esc(r.merged_card_count)} 卡</span>` : ''}
                     ${symbolsHtml(r)}
                     <span class="card-score">质量分 <b>${esc(r.composite_score != null ? r.composite_score : '—')}</b>${r.expires_at ? ' · ' + esc(remainText(r.expires_at)) : ''}</span>
                 </div>
@@ -803,21 +841,28 @@
 
         function renderEventCard(r) {
             const assets = Array.isArray(r.related_assets) ? r.related_assets : [];
-            const syms = assets.map(x => typeof x === 'string' ? x : (x.symbol || x.canonical_symbol || '')).filter(Boolean).join(' · ');
-            const names = assets.map(x => typeof x === 'object' && x ? x.asset_name : '').filter(Boolean).join(' · ');
+            const norm = x => typeof x === 'string'
+                ? { symbol: x, asset_class: 'crypto_native' }
+                : (x && typeof x === 'object' ? x : {});
+            const cryptoAssets = assets.map(norm).filter(x => !x.asset_class || x.asset_class === 'crypto_native');
+            const otherAssets = assets.map(norm).filter(x => x.asset_class && x.asset_class !== 'crypto_native');
+            const cryptoLine = cryptoAssets.map(x =>
+                `${esc(x.symbol || x.canonical_symbol || '')}${x.asset_name ? ' ' + esc(x.asset_name) : ''}`).filter(Boolean).join(' · ');
+            const otherLine = otherAssets.map(x =>
+                `<span class="p2-isolated-asset">${esc(x.symbol || x.canonical_symbol || '')}${x.asset_name ? ' ' + esc(x.asset_name) : ''}${window.P2 ? P2.assetClassBadge(x) : ''}</span>`).join('');
             const title = !isJunkTitle(r.title_cn) ? r.title_cn : (!isJunkTitle(r.title) ? r.title : (r.summary || '（无标题）'));
             const url = safeUrl(r.source_url);
             const uc = r.unlock_canonical;
             const unlockHtml = uc
-                ? `<div class="context"><span class="ctx-chip">同源解锁 · ${esc(uc.canonical_symbol || '')} ${esc(uc.canonical_name || '')} · ${esc(uc.unlock_date || '')} · $${esc(Number(uc.unlock_value_usd || 0) / 1e6).replace(/(\.\d{1})\d+/, '$1')}M · ${esc(uc.unlock_ratio_mcap != null ? Number(uc.unlock_ratio_mcap).toFixed(2) + '%' : '—')}</span></div>`
+                ? `<div class="context"><span class="ctx-chip">同源解锁 · ${esc(uc.canonical_symbol || '')} ${esc(uc.canonical_name || '')} · ${esc(uc.unlock_date || '')} · $${esc(Number(uc.unlock_value_usd || 0) / 1e6).replace(/(\.\d{1})\d+/, '$1')}M · ${esc(uc.unlock_ratio_mcap != null ? Number(uc.unlock_ratio_mcap).toFixed(2) + '%' : '无数据')} · 来源 biz.v_unlock_event_canonical${uc.source_code ? '(' + esc(uc.source_code) + ')' : ''}</span></div>`
                 : (r.unlock_caliber ? `<div class="context"><span class="ctx-chip">${esc(r.unlock_caliber)}</span></div>` : '');
             return `<div class="signal-card tier-C">
                 <div class="card-top">
                     <span class="badge sent-neu">${esc(r.category || '事件')}</span>
-                    ${syms ? `<span class="symbol">${esc(syms)}</span>` : ''}
-                    ${names ? `<span class="asset-name">${esc(names)}</span>` : ''}
+                    ${cryptoLine ? `<span class="symbol">${cryptoLine}</span>` : ''}
                     <span class="card-score">${esc(relTime(r.published_at))}</span>
                 </div>
+                ${otherLine ? `<div class="p2-isolated-zone"><b>关联非加密标的（隔离展示，不参与加密交易决策）：</b>${otherLine}</div>` : ''}
                 <div class="headline${isJunkTitle(title) ? ' muted' : ''}">${esc(title)}</div>
                 ${unlockHtml}
                 ${r.summary ? `<div class="context"><span class="ctx-chip">${esc(r.summary)}</span></div>` : ''}
@@ -874,17 +919,23 @@
             try {
                 const resp = await fetch('/api/catalyst/overview');
                 const json = await resp.json();
-                if (!json.ok) return;
+                if (!json.ok) throw new Error(json.error || '请求失败');
+                if (window.P2) P2.markOk('/api/catalyst/overview');
                 overview = json.overview || {};
                 if (json.dict_cn) dict = json.dict_cn;
                 renderOverview();
                 renderTabs();
-            } catch (e) { /* 首屏降级：列表仍可用 */ }
+            } catch (e) {
+                const kpi = document.getElementById('kpi');
+                if (kpi && window.P2) {
+                    kpi.innerHTML = P2.failureBlock('催化剂概况', P2.lastOk('/api/catalyst/overview'), 'loadOverview()');
+                }
+            }
         }
 
         async function load(reset) {
             const el = document.getElementById('entries');
-            if (reset) el.innerHTML = '<div class="loading">加载中…</div>';
+            if (reset) el.innerHTML = window.P2 ? P2.skeleton(4, '催化剂决策台加载中') : '<div class="loading">加载中…</div>';
             document.getElementById('more-wrap').innerHTML = '';
             renderExanteBanner();
             const url = currentTab === 'events'
@@ -894,7 +945,9 @@
                 const resp = await fetch(url);
                 const json = await resp.json();
                 if (!json.ok) throw new Error(json.error || '请求失败');
+                if (window.P2) P2.markOk(url.split('?')[0]);
                 const rows = currentTab === 'events' ? (json.data && json.data.events) || [] : json.data || [];
+                if (reset) _catalystRead = { url: url, data: rows, total: json.total, fetched_at: new Date().toISOString() };
                 totalRows = json.total != null ? json.total : (currentTab === 'events' ? (json.data && json.data.total) || 0 : rows.length);
                 const hide = document.getElementById('f-hide-trade').checked;
                 const html = rows.map(r => currentTab === 'events' ? renderEventCard(r) : renderSignalCard(r, hide)).join('');
@@ -912,13 +965,127 @@
                           ? '<button class="btn ghost" onclick="load(false)">加载更多</button>' : '')
                     : '';
             } catch (e) {
-                if (reset) el.innerHTML = '<div class="empty">加载失败：' + esc(e.message) + '</div>';
+                if (reset) {
+                    el.innerHTML = window.P2
+                        ? P2.failureBlock('催化剂决策台', P2.lastOk(url), 'load(true)')
+                        : '<div class="empty">加载失败：' + esc(e.message) + '</div>';
+                }
             }
         }
 
-        loadOverview();
-        loadPerformance();
-        load(true);
+        // ── P2 刀 3 / C2：催化剂决策台出图与「复制此刻链接」 ──
+        function _catalystPayload () {
+            const d = _catalystRead || { url: '', data: [], total: totalRows, fetched_at: null };
+            const o = overview || {};
+            return {
+                scope: 'catalyst',
+                generated_at: d.fetched_at,
+                overview: {
+                    actionable_open: o.actionable_open, watch_open: o.watch_open,
+                    total_open: o.total_open, new_24h: o.new_24h, avg_score: o.avg_score,
+                    fetched_at: o.fetched_at
+                },
+                cards: (d.data || []).slice(0, 20).map(r => ({
+                    title: r.catalyst_title_cn || r.catalyst_title || r.title_cn || r.title || '',
+                    symbol: r.symbol || (Array.isArray(r.symbols) ? r.symbols.join(',') : ''),
+                    asset_name: r.asset_name || '', tier: r.tier, ai_sentiment: r.ai_sentiment,
+                    composite_score: r.composite_score, entry_price: r.entry_price,
+                    stop_loss: r.stop_loss, take_profit: r.take_profit,
+                    convergence_note: r.convergence_note || ''
+                })),
+                caliber_note: o.note || '一条记录 = 一个（事件 × 资产）信号对'
+            };
+        }
+
+        function _catalystPngBlocks (p) {
+            const kpiOn = !document.getElementById('p2-png-kpi') || document.getElementById('p2-png-kpi').checked;
+            const cardsOn = !document.getElementById('p2-png-cards') || document.getElementById('p2-png-cards').checked;
+            const blocks = [];
+            if (kpiOn) blocks.push({
+                heading: '决策台概况（来源 /api/catalyst/overview）',
+                lines: [
+                    '可动作 A/B：' + (p.overview.actionable_open == null ? '无数据' : p.overview.actionable_open)
+                    + ' · 观察池 C：' + (p.overview.watch_open == null ? '无数据' : p.overview.watch_open)
+                    + ' · 总 open：' + (p.overview.total_open == null ? '无数据' : p.overview.total_open),
+                    '24h 新增信号：' + (p.overview.new_24h == null ? '无数据' : p.overview.new_24h)
+                    + ' · 平均质量分：' + (p.overview.avg_score == null ? '无数据' : p.overview.avg_score)
+                ]
+            });
+            if (cardsOn) blocks.push({
+                heading: '当前筛选卡片（同一次读取，展示前 ' + Math.min(p.cards.length, 12) + ' 条）',
+                lines: p.cards.slice(0, 12).map((r, i) =>
+                    (i + 1) + '. [' + (r.tier || 'C') + '] ' + (r.symbol || '?') + ' · ' + (r.title || '无标题')
+                    + (r.convergence_note ? ' · ' + r.convergence_note : ''))
+            });
+            return blocks;
+        }
+
+        function exportCatalystPng () {
+            if (!window.P2) return;
+            if (!_catalystRead) { alert('请先等待当前筛选数据加载完成再出图'); return; }
+            const p = _catalystPayload();
+            const url = P2.renderPng({
+                title: 'cckline.online · 催化剂决策台',
+                subtitle: '筛选：' + (_catalystRead.url || '') + ' · 数据读取：' + P2.shortTime(p.generated_at),
+                blocks: _catalystPngBlocks(p),
+                footnote: '数据时间：' + P2.shortTime(p.generated_at) + ' · 口径：' + p.caliber_note
+                    + ' · 缺测不写 0；>48h 子源自动降级。'
+            });
+            P2.downloadPng(url, 'cckline-catalyst-' + new Date().toISOString().slice(0, 10) + '.png');
+        }
+
+        async function copyCatalystLink () {
+            if (!window.P2) return;
+            if (!_catalystRead) { alert('请先等待当前筛选数据加载完成再复制链接'); return; }
+            const p = _catalystPayload();
+            try {
+                const rec = await P2.saveSnapshot('catalyst', p, ['/api/catalyst/signals', '/api/catalyst/overview'],
+                    p.caliber_note, p.generated_at);
+                const link = location.origin + '/catalyst?snap=' + rec.snap_id;
+                await P2.copyText(link);
+                alert('已复制此刻链接（展示快照 #' + rec.snap_id + '，保留 ' + rec.retention_days + ' 天）：\n' + link);
+            } catch (e) { alert('复制此刻链接失败：' + e.message); }
+        }
+
+        function _renderCatalystSnapshot (rec) {
+            const p = rec.payload || {};
+            const cards = Array.isArray(p.cards) ? p.cards : [];
+            const ov = p.overview || {};
+            document.getElementById('kpi').innerHTML =
+                '<div class="kpi"><div class="kpi-label">快照 · 可动作 A/B</div><div class="kpi-value v-a">'
+                + esc(ov.actionable_open == null ? '无数据' : ov.actionable_open) + '</div></div>'
+                + '<div class="kpi"><div class="kpi-label">快照 · 观察池 C</div><div class="kpi-value v-c">'
+                + esc(ov.watch_open == null ? '无数据' : ov.watch_open) + '</div></div>';
+            document.getElementById('entries').innerHTML =
+                '<div class="p2-expired" style="border-color:#2563eb;background:rgba(37,99,235,.1);color:#bfdbfe">'
+                + '<div class="p2-expired-title">🔗 只读展示快照 #' + esc(rec.snap_id) + '</div>'
+                + '生成于 ' + esc(P2.shortTime(rec.created_at)) + ' · 保留 ' + esc(rec.retention_days)
+                + ' 天 · 本页只显示快照内容，不显示当前实时数值。'
+                + '<br><a href="/catalyst" style="color:#93c5fd">切回实时决策台 →</a></div>'
+                + cards.map(r => '<div class="signal-card tier-' + esc(r.tier || 'C') + '">'
+                    + '<div class="card-top"><span class="badge tier-' + esc(r.tier || 'C') + '">'
+                    + esc(r.tier || 'C') + '</span><span class="symbol">' + esc(r.symbol || '') + '</span></div>'
+                    + '<div class="headline">' + esc(r.title || '无标题') + '</div></div>').join('');
+            document.getElementById('more-wrap').innerHTML = '';
+        }
+
+        (async function initCatalyst () {
+            const snap = new URLSearchParams(location.search).get('snap');
+            if (snap && window.P2) {
+                const rec = await P2.loadSnapshot(snap, 'catalyst');
+                if (!rec.ok) {
+                    document.getElementById('kpi').innerHTML = '';
+                    document.getElementById('entries').innerHTML = P2.expiredNoticeHtml(rec.message);
+                    document.getElementById('more-wrap').innerHTML = '';
+                } else {
+                    _renderCatalystSnapshot(rec);
+                }
+                return; // 快照模式绝不请求实时数据，过期也不回退
+            }
+            loadOverview();
+            loadPerformance();
+            load(true);
+        })();
     </script>
 </body>
 

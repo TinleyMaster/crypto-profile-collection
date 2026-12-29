@@ -1152,6 +1152,10 @@
         <input type="checkbox" id="f-stable" checked /> 排除稳定币
       </label>
       <button class="btn-refresh" id="btn-refresh">刷新</button>
+      <label class="toggle" title="出图内容块"><input type="checkbox" id="p2-oc-summary" checked> 概况块</label>
+      <label class="toggle" title="出图内容块"><input type="checkbox" id="p2-oc-rows" checked> 榜单块</label>
+      <button type="button" class="p2-share-btn" onclick="exportOnchainPng()">📷 导出 PNG</button>
+      <button type="button" class="p2-share-btn" onclick="copyOnchainLink()">🔗 复制此刻链接</button>
     </div>
   </header>
 
@@ -1217,6 +1221,7 @@
     </div>
   </div>
 
+  <script src="/static/p2_common.js?v=p2d1"></script>
   <script>
     const $ = (s) => document.querySelector(s);
     let timer = null;
@@ -1452,6 +1457,8 @@
         const r = await fetch("/api/onchain-alert/ranking?" + qs);
         const j = await r.json();
         if (!j.ok) { box.innerHTML = '<div class="err">接口错误：' + esc(j.error) + '</div>'; return null; }
+        // P2 C2：缓存同一次读取响应，供 PNG 出图与「复制此刻链接」共用（不二次读库）
+        window._onchainRead = { url: "/api/onchain-alert/ranking?" + qs, j: j, fetched_at: new Date().toISOString() };
         lastUnlabeled = j.unlabeled || null;
         lastCoverage = j.coverage || null;
         renderStatus();
@@ -1943,10 +1950,98 @@
       load();
     });
 
-    // 初始化
-    loadMeta();
-    load();
-    timer = setInterval(load, 45000);
+    // ── P2 刀 3 / C2：链上异动出图与「复制此刻链接」 ──
+    function _onchainPayload () {
+      const read = window._onchainRead;
+      const j = read ? read.j : {};
+      return {
+        scope: 'onchain',
+        generated_at: read ? read.fetched_at : null,
+        view_label: j.view_label || '', hours: j.hours || null,
+        coverage: j.coverage || null,
+        caliber_note: '流入 = 转入交易所；流出 = 从交易所转出；同一交易所家族内部互转已剔除',
+        rows: (j.ranking || []).slice(0, 30).map(r => ({
+          symbol: r.symbol, name: r.name || '', amount_usd: r.amount_usd,
+          net_usd: r.net_usd, inflow_usd: r.inflow_usd, outflow_usd: r.outflow_usd,
+          mcap: r.mcap, change_pct: r.change_pct, chain: r.chain || ''
+        }))
+      };
+    }
+
+    function _onchainPngBlocks (p) {
+      const sumOn = !$("#p2-oc-summary") || $("#p2-oc-summary").checked;
+      const rowsOn = !$("#p2-oc-rows") || $("#p2-oc-rows").checked;
+      const blocks = [];
+      if (sumOn) blocks.push({
+        heading: '链上异动概况（来源 /api/onchain-alert/ranking）',
+        lines: ['视图：' + (p.view_label || '无数据') + ' · 榜单条数：' + (p.rows || []).length,
+          '覆盖率：' + (p.coverage ? JSON.stringify(p.coverage).slice(0, 220) : '无数据')]
+      });
+      if (rowsOn) blocks.push({
+        heading: '代币榜单（同一次读取，展示前 12 条）',
+        lines: (p.rows || []).slice(0, 12).map((r, i) =>
+          (i + 1) + '. ' + (r.symbol || '?') + ' ' + (r.name || '')
+          + ' · 净流 ' + (r.net_usd == null ? '无数据' : fmtUsd(r.net_usd))
+          + (r.change_pct != null ? ' · ' + r.change_pct + '%' : ''))
+      });
+      return blocks;
+    }
+
+    function exportOnchainPng () {
+      if (!window.P2) return;
+      if (!window._onchainRead) { alert('请先等待榜单加载完成再出图'); return; }
+      const p = _onchainPayload();
+      const url = P2.renderPng({
+        title: 'cckline.online · 链上异动告警',
+        subtitle: '筛选：' + window._onchainRead.url + ' · 数据读取：' + P2.shortTime(p.generated_at),
+        blocks: _onchainPngBlocks(p),
+        footnote: '数据时间：' + P2.shortTime(p.generated_at) + ' · 口径：' + p.caliber_note
+          + ' · 缺测不写 0；>48h 子源自动降级。'
+      });
+      P2.downloadPng(url, 'cckline-onchain-' + new Date().toISOString().slice(0, 10) + '.png');
+    }
+
+    async function copyOnchainLink () {
+      if (!window.P2) return;
+      if (!window._onchainRead) { alert('请先等待榜单加载完成再复制链接'); return; }
+      const p = _onchainPayload();
+      try {
+        const rec = await P2.saveSnapshot('onchain', p, ['/api/onchain-alert/ranking'], p.caliber_note, p.generated_at);
+        const link = location.origin + '/onchain-alert?snap=' + rec.snap_id;
+        await P2.copyText(link);
+        alert('已复制此刻链接（展示快照 #' + rec.snap_id + '，保留 ' + rec.retention_days + ' 天）：\n' + link);
+      } catch (e) { alert('复制此刻链接失败：' + e.message); }
+    }
+
+    async function initOnchainSnapshot () {
+      const snap = new URLSearchParams(location.search).get('snap');
+      if (!snap || !window.P2) return false;
+      const rec = await P2.loadSnapshot(snap, 'onchain');
+      $("#updated").textContent = '';
+      if (!rec.ok) {
+        $("#rank").innerHTML = P2.expiredNoticeHtml(rec.message);
+        return true;
+      }
+      const p = rec.payload || {};
+      const rows = Array.isArray(p.rows) ? p.rows : [];
+      $("#rank").innerHTML = '<div class="p2-expired" style="border-color:#2563eb;background:rgba(37,99,235,.1);color:#bfdbfe">'
+        + '<div class="p2-expired-title">🔗 只读展示快照 #' + esc(rec.snap_id) + '</div>'
+        + '生成于 ' + esc(P2.shortTime(rec.created_at)) + ' · 保留 ' + esc(rec.retention_days)
+        + ' 天 · 本页只显示快照内容，不显示当前实时数值。<br>'
+        + '<a href="/onchain-alert" style="color:#93c5fd">切回实时链上异动 →</a></div>'
+        + rows.slice(0, 20).map(r => '<div class="row">' + esc(r.symbol || '') + ' ' + esc(r.name || '')
+          + ' · ' + (r.net_usd == null ? '无数据' : fmtUsd(r.net_usd)) + '</div>').join('');
+      return true;
+    }
+
+    window.exportOnchainPng = exportOnchainPng;
+    window.copyOnchainLink = copyOnchainLink;
+    (async function initOnchain () {
+      if (await initOnchainSnapshot()) return; // 快照模式不请求实时数据、不启自动刷新
+      loadMeta();
+      load();
+      timer = setInterval(load, 45000);
+    })();
   </script>
 </body>
 

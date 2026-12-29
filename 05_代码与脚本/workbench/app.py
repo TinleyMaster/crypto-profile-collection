@@ -974,6 +974,18 @@ def index():
     return render_template("index.html")
 
 
+@app.route("/changelog")
+def changelog_page():
+    """P2 刀 4 / C3：公开更新日志（单一真相 workbench/CHANGELOG.md，随 bind-mount 生效）。"""
+    from changelog_view import render_markdown
+    md_file = Path(__file__).resolve().parent / "CHANGELOG.md"
+    try:
+        md = md_file.read_text(encoding="utf-8")
+    except OSError:
+        md = "# 更新日志\n\n暂无日志内容。"
+    return render_template("changelog.html", content=render_markdown(md))
+
+
 @app.route("/kol")
 def kol_monitor():
     """KOL 信号监控面板。"""
@@ -1235,6 +1247,85 @@ def api_version():
         "static_css_md5": _md5("workbench.css"),
         "source": "env" if os.environ.get("APP_COMMIT") else "fallback",
     })
+
+
+_BRIEF_CACHE_TTL = 20.0
+_BRIEF_CACHE: dict = {"ts": 0.0, "payload": None}
+
+
+@app.route("/api/overview-brief")
+def api_overview_brief():
+    """P2 刀 1 / C1：访客首屏一句话概况（轻量，复用早报快照 + canonical 视图）。"""
+    try:
+        if request.args.get("refresh") != "1" and _BRIEF_CACHE["payload"] is not None:
+            if time.time() - _BRIEF_CACHE["ts"] < _BRIEF_CACHE_TTL:
+                return jsonify(_BRIEF_CACHE["payload"])
+        from overview_brief import build_overview_brief_from_pool
+        try:
+            from catalyst.routes import get_cached_overview
+        except Exception:
+            get_cached_overview = lambda: None
+
+        data = build_overview_brief_from_pool(overview_cache=get_cached_overview())
+        _BRIEF_CACHE["ts"] = time.time()
+        _BRIEF_CACHE["payload"] = data
+        return jsonify(data)
+    except Exception as e:
+        return jsonify({
+            "ok": False,
+            "error": str(e),
+            "headline": None,
+            "metrics": [],
+            "generated_at": None,
+        }), 500
+
+
+@app.route("/api/snapshot", methods=["POST"])
+def api_snapshot_create():
+    """P2 刀 3 / C2：保存一次读取的展示快照，供「复制此刻链接」真回看（90 天保留）。"""
+    try:
+        from display_snapshot import create_snapshot
+        from catalyst import db as _catalyst_db
+        body = request.get_json(silent=True) or {}
+        scope = str(body.get("scope") or "").strip()
+        payload = body.get("payload")
+        if not isinstance(payload, (dict, list)):
+            return jsonify({"ok": False, "error": "payload 必须为展示对象或数组"}), 400
+        with _catalyst_db.get_conn() as conn:
+            rec = create_snapshot(
+                conn, scope, payload,
+                source_urls=body.get("source_urls"),
+                caliber_note=body.get("caliber_note"),
+                as_of=body.get("as_of"),
+            )
+        rec["ok"] = True
+        rec["share_path"] = f"/{ 'catalyst' if scope == 'catalyst' else 'onchain-alert' if scope == 'onchain' else '' }?snap={rec['snap_id']}"
+        return jsonify(rec), 201
+    except ValueError as e:
+        return jsonify({"ok": False, "error": str(e)}), 400
+    except Exception as e:
+        return jsonify({"ok": False, "error": str(e)}), 500
+
+
+@app.route("/api/snapshot/<int:snap_id>")
+def api_snapshot_get(snap_id):
+    """读取展示快照；过期/不存在一律 410/404 + 明确提示，绝不回退显示当前数值。"""
+    try:
+        from display_snapshot import get_snapshot
+        from catalyst import db as _catalyst_db
+        scope = request.args.get("scope")
+        with _catalyst_db.get_conn() as conn:
+            rec, status = get_snapshot(conn, snap_id, scope=scope)
+        if status == "expired":
+            return jsonify({"ok": False, "expired": True, **rec}), 410
+        if status != "ok":
+            return jsonify({
+                "ok": False, "expired": False, "snap_id": snap_id,
+                "message": "未找到该展示快照链接（可能从未生成或已被清理），不会显示当前数值。",
+            }), 404
+        return jsonify({"ok": True, **rec})
+    except Exception as e:
+        return jsonify({"ok": False, "error": str(e)}), 500
 
 
 @app.route("/api/dashboard")

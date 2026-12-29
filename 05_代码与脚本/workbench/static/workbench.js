@@ -8,6 +8,9 @@
             let _bannerTimer = null;
 
             function showApiFailure (url, reason) {
+                if (window.P2 && typeof P2.renderSectionFailure === 'function') {
+                    P2.renderSectionFailure(url, reason, 'window.__retrySection("' + String(url).split('?')[0] + '")');
+                }
                 if (!document.body) return;
                 if (!_banner || !document.body.contains(_banner)) {
                     _banner = document.createElement('div');
@@ -39,6 +42,7 @@
                     const opts = Object.assign({}, init || {}, { signal: ctrl.signal });
                     return _nativeFetch(input, opts).then(function (res) {
                         clearTimeout(timer);
+                        if (res.ok && window.P2 && typeof P2.markOk === 'function') P2.markOk(url);
                         if (!res.ok && allowRetry && n < 1 && res.status >= 500) return attempt(n + 1);
                         // CCKLINE-P1R-B1：403 = 运维区未授权，属预期门禁，静默交由各模块自身处理
                         if (res.status === 403) return res;
@@ -2774,23 +2778,36 @@
             return '$' + n.toFixed(0);
         }
 
+        let _unlockSnapshotMode = false;
+
         async function loadWatchlist () {
+            // 快照回看模式不请求实时数据，过期亦不回退（含 DOM 初始化竞态保护）
+            if (_unlockSnapshotMode || new URLSearchParams(location.search).get('snap')) return;
             try {
                 const res = await fetch('/api/watchlist?days=60&watchlist_only=' + (_watchlistOnly ? '1' : '0'));
                 const data = await res.json();
                 if (!data.ok) throw new Error(data.error);
                 renderWatchlist(data.data || [], data.caliber_note || '');
             } catch (e) {
-                document.getElementById('watchlist-content').innerHTML =
-                    '<div class="no-data">加载失败: ' + escapeHtml(e.message) + '</div>';
+                document.getElementById('watchlist-content').innerHTML = window.P2
+                    ? P2.failureBlock('解锁追踪', P2.lastOk('/api/watchlist'), 'loadWatchlist()')
+                    : '<div class="no-data">加载失败: ' + escapeHtml(e.message) + '</div>';
             }
         }
 
+        let _watchlistData = null;
+
         function renderWatchlist (items, caliberNote) {
+            _watchlistData = { items: items || [], caliberNote: caliberNote || '', fetched_at: new Date().toISOString() };
             const box = document.getElementById('watchlist-content');
+            const withVal = (items || []).filter(w => w.unlock_value_usd != null).length;
+            const srcSet = [...new Set((items || []).map(w => w.source_code).filter(Boolean))];
             const bar = '<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;' +
                 'font-size:11px;color:#8a92a0;margin-bottom:8px;padding:6px 8px;background:#141821;border-radius:6px">' +
-                '<span>' + escapeHtml(caliberNote || '与事件日历/高危同源 canonical 视图；手工追踪仅作备注与过滤') + '</span>' +
+                '<span>' + escapeHtml(caliberNote || '与事件日历/高危同源 canonical 视图；手工追踪仅作备注与过滤')
+                + ' · 金额覆盖 ' + withVal + '/' + (items || []).length + ' 条 · 来源 '
+                + escapeHtml(srcSet.slice(0, 4).join(', ') || 'canonical')
+                + ' · 同日多源（如 AIOZ）按 canonical 单值收敛，非缺数</span>' +
                 '<span><button type="button" onclick="toggleWatchlistFilter(false)" style="background:' +
                 (!_watchlistOnly ? '#2563eb' : 'transparent') + ';color:#fff;border:1px solid #374151;border-radius:4px;padding:2px 7px;cursor:pointer">全部近期解锁</button> ' +
                 '<button type="button" onclick="toggleWatchlistFilter(true)" style="background:' +
@@ -3430,8 +3447,13 @@
                 }
 
                 const catData = data.categories[currentDiffCategory];
-                const upList = catData.up || [];
-                const downList = catData.down || [];
+                const upAll = catData.up || [];
+                const downAll = catData.down || [];
+                // P2 刀 2 / B2：非原生加密标的按 asset_class 隔离（与决策闸门同源，不做符号名单）
+                const isNative = x => !window.P2 || P2.isCryptoNative(x);
+                const upList = upAll.filter(isNative);
+                const downList = downAll.filter(isNative);
+                const isolated = [...upAll, ...downAll].filter(x => !isNative(x));
                 const tip = escapeHtml(DIFF_CATEGORY_TIP[currentDiffCategory] || '');
 
                 html += '<div class="daily-diff-grid">';
@@ -3502,9 +3524,23 @@
                 }
 
                 html += '</div>';
+                if (isolated.length) {
+                    const seen = new Set();
+                    const rows = isolated.filter(x => {
+                        const k = x.asset_id || x.symbol;
+                        if (seen.has(k)) return false;
+                        seen.add(k);
+                        return true;
+                    }).slice(0, 12).map(x =>
+                        '<span class="p2-isolated-asset">' + escapeHtml(x.symbol) + (x.name ? ' ' + escapeHtml(x.name) : '')
+                        + (window.P2 ? P2.assetClassBadge(x) : '') + '</span>'
+                    ).join('');
+                    html += '<div class="p2-isolated-zone"><b>关联非加密 / 代币化标的隔离区（' + isolated.length
+                        + ' 条，与决策闸门同源按 asset_class 隔离，不参与加密异动结论）：</b>' + rows + '</div>';
+                }
                 content.innerHTML = html;
             } catch (e) {
-                content.innerHTML = '<div style="text-align:center;padding:20px;color:#ef5350;font-size:13px">网络错误：' + escapeHtml(e.message) + '<br><button type="button" onclick=\"loadDailyDiff(true)\" style=\"margin-top:8px;padding:6px 14px;background:#ef5350;color:#fff;border:none;border-radius:6px;cursor:pointer;font-size:12px\">重试</button></div>';
+                content.innerHTML = P2.failureBlock('每日变化榜', P2.lastOk('/api/daily-diff'), 'loadDailyDiff(true)');
             } finally {
                 if (refreshBtn) {
                     refreshBtn.disabled = false;
@@ -3571,7 +3607,7 @@
             if (riskSignalSymbols.has(item.symbol.toUpperCase())) {
                 html += '<span class="risk-badge" title="⚠️ 高危信号覆盖">⚠️</span> ';
             }
-            html += escapeHtml(item.symbol) + '</span>';
+            html += escapeHtml(item.symbol) + (window.P2 ? P2.assetClassBadge(item) : '') + '</span>';
             html += '<span class="name">';
             if (item.chain) html += '<span class="chain-badge">' + escapeHtml(item.chain) + '</span>';
             html += escapeHtml(item.name || '');
@@ -3607,6 +3643,7 @@
             Object.keys(categories).forEach(cat => {
                 ['up', 'down'].forEach(dir => {
                     (categories[cat][dir] || []).forEach(item => {
+                        if (window.P2 && !P2.isCryptoNative(item)) return;
                         const sd = item.streak_days || 1;
                         if (sd < DIFF_STRONG_MIN_STREAK) return;
                         if (item.streak_start_ambiguous) return;
@@ -3624,6 +3661,7 @@
             const up = (categories.sector_rotation && categories.sector_rotation.up) || [];
             const best = {};
             up.forEach(item => {
+                if (window.P2 && !P2.isCryptoNative(item)) return;
                 const sector = item.primary_sector
                     || (item.detail && item.detail.primary_sector) || 'other';
                 if (!best[sector] || (item.metric_value || 0) > (best[sector].metric_value || 0)) {
@@ -3637,7 +3675,8 @@
         // 量价齐升：up 方向按综合分降序
         function _collectSurgeTop (categories) {
             const up = (categories.price_volume_surge && categories.price_volume_surge.up) || [];
-            return up.slice().sort((a, b) => (b.metric_value || 0) - (a.metric_value || 0));
+            return up.filter(x => !window.P2 || P2.isCryptoNative(x))
+                .sort((a, b) => (b.metric_value || 0) - (a.metric_value || 0));
         }
 
         function _renderStrongRow (assetId, symbol, metaHtml, valHtml, title) {
@@ -7073,19 +7112,50 @@
                 }, mod.refreshInterval);
             }
 
-            function loadModule (mod) {
-                if (mod.loaded) return;
+            function loadModule (mod, force) {
+                if (mod.loaded && !force) return;
                 mod.loaded = true;
+                mod.visible = true;
+                // B4：进入加载时即显示骨架屏（不等滚动/接口返回）
+                const skelUrls = {
+                    overview: '/api/market/overview', market: '/api/daily-diff',
+                    backtest: '/api/market/backtest', catalyst: '/api/catalyst/overview',
+                    tasks: '/api/task_defs'
+                };
+                if (window.P2 && P2.renderSkeletonFor && skelUrls[mod.id]) {
+                    P2.renderSkeletonFor(skelUrls[mod.id]);
+                }
                 mod.loaders.forEach(function (fn) {
                     try { fn(); } catch (e) { console.error('lazy load error:', mod.id, e); }
                 });
                 startModuleRefresh(mod);
             }
 
-            // 供导航点击复用，受 mod.loaded 保护，避免与懒加载重复触发
-            window.__loadWorkbenchModule = function (id) {
+            // 供导航点击复用，受 mod.loaded 保护；force=true 供失败态重试入口使用
+            window.__loadWorkbenchModule = function (id, force) {
                 const mod = MODULES.find(function (m) { return m.id === id; });
-                if (mod) loadModule(mod);
+                if (mod) loadModule(mod, force === true);
+            };
+
+            // B4：板块失败态重试入口（按 URL 反查所属模块）
+            window.__retrySection = function (url) {
+                const hit = window.P2 && P2.sectionFor ? P2.sectionFor(url) : null;
+                const target = hit ? hit[1] : '';
+                const map = {
+                    'overview-grid': 'overview', 'overview-summary': 'overview',
+                    'catalyst-list': 'catalyst', 'daily-diff-content': 'market',
+                    'sector-heatmap-content': 'market', 'hot-tokens-content': 'market',
+                    'watchlist-content': 'unlock', 'backtest-container': 'backtest',
+                    'p2-visit-brief': 'brief'
+                };
+                const modId = map[target];
+                if (modId === 'brief' && typeof window.loadOverviewBrief === 'function') {
+                    window.loadOverviewBrief(true);
+                } else if (modId) {
+                    window.__loadWorkbenchModule(modId, true);
+                } else {
+                    location.reload();
+                }
             };
 
             // 从后台切回时补一次已加载且处于视口内模块的最新数据
@@ -8231,4 +8301,198 @@
                 stablecoin_inflow: '稳定币流入',
             };
             return map[type] || type;
+        }
+
+        // ── P2 刀 3 / C1：首屏一句话概况（优先加载，复用早报 M0_tldr 单源） ──
+        let _briefLoading = false;
+        let _briefData = null;
+
+        function _briefBlocks(d) {
+            const ms = d.metrics || [];
+            const lines = ['观测结论：' + (d.headline || '无数据')];
+            if (d.tldr_bias || d.tldr_action) lines.push('倾向：' + (d.tldr_bias || '无数据') + ' / ' + (d.tldr_action || '无数据'));
+            ms.forEach(m => {
+                lines.push((m.label || '指标') + '：' + (m.value == null ? '无数据' : P2.fmtNumber(m.value, m.unit))
+                    + '（来源 ' + (m.source || '未标注') + ' · 更新 ' + P2.shortTime(m.as_of) + ' · 覆盖 ' + (m.coverage || '未标注') + '）');
+            });
+            return [
+                { heading: '一句话观测结论', enabled: true, lines: lines.slice(0, 3) },
+                { heading: '关键数字（单源对账）', enabled: true, lines: lines.slice(3).slice(0, 6) },
+                { heading: '72h 解锁 / 催化剂摘要', enabled: true, lines: [
+                    '未来 72h 解锁：' + (d.unlock_72h && d.unlock_72h.value != null ? '$' + P2.fmtNumber(d.unlock_72h.value, 'USD') : '无数据')
+                        + ' · ' + (d.unlock_72h && d.unlock_72h.event_count != null ? d.unlock_72h.event_count + ' 条' : '无数据'),
+                    '24h 新增信号：' + (d.catalyst_digest && d.catalyst_digest.value != null ? d.catalyst_digest.value : '无数据') + ' 条'
+                ] }
+            ];
+        }
+
+        async function loadOverviewBrief (force) {
+            const box = document.getElementById('p2-visit-brief');
+            if (!box || !window.P2) return;
+            if (_briefLoading && !force) return;
+            _briefLoading = true;
+            if (!box.querySelector('.p2-metric')) box.innerHTML = P2.skeleton(2, '首屏概况加载中');
+            try {
+                const resp = await fetch('/api/overview-brief' + (force ? '?refresh=1' : ''));
+                if (!resp.ok) throw new Error('HTTP ' + resp.status);
+                const d = await resp.json();
+                if (!d.ok) throw new Error(d.error || '概况接口失败');
+                _briefData = d;
+                const metricsHtml = (d.metrics || []).map(m =>
+                    '<div>' + '<div style="font-size:11px;color:#8a92a0;margin-bottom:2px">' + escapeHtml(m.label || '') + '</div>'
+                    + P2.metricBadgeHtml(m) + '</div>'
+                ).join('');
+                const dec = d.decision_counters;
+                const decLine = dec && dec.actionable_open != null
+                    ? ' · 决策台守卫后精确计数 A/B=' + dec.actionable_open + ' / 总 open=' + dec.total_open + '（' + P2.shortTime(dec.as_of) + '）'
+                    : '';
+                box.innerHTML = '<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">'
+                    + '<div style="font-size:13px;font-weight:700;color:#e6e8eb">📌 今日一句话概况'
+                    + (d.tldr_bias ? ' <span style="font-weight:500;color:#93c5fd">· ' + escapeHtml(d.tldr_bias)
+                        + (d.tldr_action ? '（' + escapeHtml(d.tldr_action) + '）' : '') + '</span>' : '')
+                    + '</div>'
+                    + '<button type="button" class="p2-share-btn" onclick="exportBriefPng()">📷 导出概况 PNG</button></div>'
+                    + '<div class="p2-brief-headline">' + escapeHtml(d.headline || '暂无一句话结论') + '</div>'
+                    + (d.ai_guard && d.ai_guard.program_rendered
+                        ? '<div style="font-size:12px;color:#aab4c4;margin:-6px 0 10px">📐 程序填数解读：'
+                          + escapeHtml(d.ai_guard.program_rendered)
+                          + ' <span style="color:#fbbf24">（' + escapeHtml(d.ai_guard.disclaimer) + '）</span></div>'
+                        : '')
+                    + '<div class="p2-brief-metrics">' + metricsHtml + '</div>'
+                    + '<div class="p2-brief-meta">来源：' + escapeHtml(d.headline_source || '')
+                    + ' · 结论时点：' + escapeHtml(P2.shortTime(d.headline_as_of))
+                    + ' · 72h 解锁与日历/追踪同源 biz.v_unlock_event_canonical'
+                    + decLine
+                    + '<br>每个数字均带来源 / 更新时间 / 覆盖率 / 口径；缺测显示「无数据」，不写 0；超过 48h 自动降级标注。'
+                    + (d.caliber_notes && d.caliber_notes.length ? '<br>' + escapeHtml(d.caliber_notes[2] || '') : '')
+                    + '<br>AI 可能看错，不是买卖建议；价格、金额、时间均由程序填入。'
+                    + '</div>';
+            } catch (e) {
+                box.innerHTML = P2.failureBlock('首屏一句话概况', P2.lastOk('/api/overview-brief'), 'loadOverviewBrief(true)')
+                    + '<div class="p2-brief-meta">AI 可能看错，不是买卖建议；价格、金额、时间均由程序填入。</div>';
+            } finally {
+                _briefLoading = false;
+            }
+        }
+
+        function exportBriefPng () {
+            if (!_briefData) return;
+            const url = P2.renderPng({
+                title: 'cckline.online · 今日一句话概况',
+                subtitle: '来源：' + (_briefData.headline_source || '') + ' · 结论时点：' + P2.shortTime(_briefData.headline_as_of),
+                blocks: _briefBlocks(_briefData),
+                footnote: '数据时间：' + _briefData.generated_at + ' · 口径：每个数字带来源/时间/覆盖率，缺测不写 0，>48h 自动降级。'
+            });
+            P2.downloadPng(url, 'cckline-brief-' + new Date().toISOString().slice(0, 10) + '.png');
+        }
+
+        window.loadOverviewBrief = loadOverviewBrief;
+        window.exportBriefPng = exportBriefPng;
+        if (document.readyState === 'loading') {
+            document.addEventListener('DOMContentLoaded', function () { loadOverviewBrief(false); });
+        } else {
+            loadOverviewBrief(false);
+        }
+
+        // ── P2 刀 3 / C2：解锁日历出图与「复制此刻链接」 ──
+        function _unlockPayload () {
+            const d = _watchlistData || { items: [], caliberNote: '', fetched_at: null };
+            return {
+                scope: 'unlock',
+                generated_at: d.fetched_at,
+                caliber_note: d.caliberNote,
+                items: (d.items || []).slice(0, 30).map(w => ({
+                    symbol: w.symbol, name: w.name || w.canonical_name,
+                    unlock_date: w.unlock_date, unlock_value_usd: w.unlock_value_usd,
+                    unlock_ratio_mcap: w.unlock_ratio_mcap, source_code: w.source_code,
+                    approaching: w.approaching, days_left: w.days_left
+                }))
+            };
+        }
+
+        function _unlockPngBlocks (p) {
+            const sumOn = !document.getElementById('p2-unlock-summary') || document.getElementById('p2-unlock-summary').checked;
+            const itemsOn = !document.getElementById('p2-unlock-items') || document.getElementById('p2-unlock-items').checked;
+            const blocks = [];
+            if (sumOn) {
+                const valued = (p.items || []).filter(w => w.unlock_value_usd != null);
+                const total = valued.reduce((a, b) => a + Number(b.unlock_value_usd || 0), 0);
+                blocks.push({
+                    heading: '解锁汇总（来源 biz.v_unlock_event_canonical）',
+                    lines: [
+                        '展示条目：' + (p.items || []).length + ' 条 · 金额覆盖：' + valued.length + '/' + (p.items || []).length,
+                        '已标金额合计：' + (valued.length ? P2.fmtNumber(total, 'USD') : '无数据')
+                    ]
+                });
+            }
+            if (itemsOn) blocks.push({
+                heading: '近期解锁明细（同一次读取，展示前 12 条）',
+                lines: (p.items || []).slice(0, 12).map(w =>
+                    (w.unlock_date || '日期未知') + ' · ' + (w.symbol || '?') + ' ' + (w.name || '')
+                    + ' · ' + (w.unlock_value_usd == null ? '无数据' : '$' + P2.fmtNumber(w.unlock_value_usd, 'USD'))
+                    + (w.unlock_ratio_mcap != null ? ' · 占市值 ' + Number(w.unlock_ratio_mcap).toFixed(2) + '%' : '')
+                    + ' · 来源 ' + (w.source_code || 'canonical'))
+            });
+            return blocks;
+        }
+
+        function exportUnlockPng () {
+            if (!window.P2) return;
+            if (!_watchlistData) { alert('请先等待解锁数据加载完成再出图'); return; }
+            const p = _unlockPayload();
+            const url = P2.renderPng({
+                title: 'cckline.online · 解锁日历',
+                subtitle: '来源 biz.v_unlock_event_canonical · 数据读取：' + P2.shortTime(p.generated_at),
+                blocks: _unlockPngBlocks(p),
+                footnote: '数据时间：' + P2.shortTime(p.generated_at) + ' · 口径：' + (p.caliber_note || 'canonical 单值口径')
+                    + ' · 缺测不写 0；>48h 子源自动降级。'
+            });
+            P2.downloadPng(url, 'cckline-unlock-' + new Date().toISOString().slice(0, 10) + '.png');
+        }
+
+        async function copyUnlockLink () {
+            if (!window.P2) return;
+            if (!_watchlistData) { alert('请先等待解锁数据加载完成再复制链接'); return; }
+            const p = _unlockPayload();
+            try {
+                const rec = await P2.saveSnapshot('unlock', p, ['/api/watchlist'], p.caliber_note, p.generated_at);
+                const link = location.origin + '/?snap=' + rec.snap_id + '&scope=unlock#unlock';
+                await P2.copyText(link);
+                alert('已复制此刻链接（展示快照 #' + rec.snap_id + '，保留 ' + rec.retention_days + ' 天）：\n' + link);
+            } catch (e) { alert('复制此刻链接失败：' + e.message); }
+        }
+
+        async function initUnlockSnapshot () {
+            const q = new URLSearchParams(location.search);
+            const snap = q.get('snap'), scope = q.get('scope');
+            if (!snap || scope !== 'unlock' || !window.P2) return false;
+            _unlockSnapshotMode = true;
+            const box = document.getElementById('watchlist-content');
+            const rec = await P2.loadSnapshot(snap, 'unlock');
+            if (!rec.ok) {
+                box.innerHTML = P2.expiredNoticeHtml(rec.message);
+                return true; // 过期明确提示，绝不显示当前数值
+            }
+            const p = rec.payload || {};
+            const rows = Array.isArray(p.items) ? p.items : [];
+            box.innerHTML = '<div class="p2-expired" style="border-color:#2563eb;background:rgba(37,99,235,.1);color:#bfdbfe">'
+                + '<div class="p2-expired-title">🔗 只读展示快照 #' + escapeHtml(rec.snap_id) + '</div>'
+                + '生成于 ' + escapeHtml(P2.shortTime(rec.created_at)) + ' · 保留 ' + escapeHtml(rec.retention_days)
+                + ' 天 · 本页只显示快照内容，不显示当前实时数值。'
+                + '<br><a href="/#unlock" style="color:#93c5fd">切回实时解锁追踪 →</a></div>'
+                + '<div class="watchlist-grid">' + rows.map(w =>
+                    '<div class="watchlist-card"><b>' + escapeHtml(w.symbol || '') + '</b> '
+                    + escapeHtml(w.name || '') + ' · ' + escapeHtml(w.unlock_date || '')
+                    + ' · ' + (w.unlock_value_usd == null ? '无数据' : '$' + P2.fmtNumber(w.unlock_value_usd, 'USD'))
+                    + (w.unlock_ratio_mcap != null ? ' · ' + Number(w.unlock_ratio_mcap).toFixed(2) + '%' : '')
+                    + '</div>').join('') + '</div>';
+            return true;
+        }
+
+        window.exportUnlockPng = exportUnlockPng;
+        window.copyUnlockLink = copyUnlockLink;
+        if (document.readyState === 'loading') {
+            document.addEventListener('DOMContentLoaded', function () { initUnlockSnapshot(); });
+        } else {
+            initUnlockSnapshot();
         }

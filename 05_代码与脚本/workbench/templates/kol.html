@@ -734,6 +734,15 @@
                 document.getElementById('statPredictionSignals').textContent = `实时喊单 ${data.prediction_signals} 条`;
                 document.getElementById('statTodaySignals').textContent = data.today_signals;
                 document.getElementById('statAlertsSent').textContent = `已发告警 ${data.alerts_sent} 条`;
+                let cal = document.getElementById('stats-caliber-note');
+                if (!cal) {
+                    cal = document.createElement('div');
+                    cal.id = 'stats-caliber-note';
+                    cal.style.cssText = 'font-size:11px;color:#8a92a0;margin:-4px 0 12px;line-height:1.6';
+                    document.getElementById('statsGrid').insertAdjacentElement('afterend', cal);
+                }
+                cal.textContent = '📐 统计口径：' + (data.stats_caliber || '全库非幽灵口径')
+                    + '｜今日信号按 UTC 自然日全库计数，列表可见行数受筛选/分页影响，差额不代表漏数。';
             } catch (e) {
                 console.error('加载统计失败', e);
             }

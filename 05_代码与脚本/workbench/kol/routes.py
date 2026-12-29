@@ -110,12 +110,14 @@ def get_stats():
             "WHERE post_type = 'prediction' "
             "  AND NOT (asset_id IS NULL AND direction IS NOT NULL)"
         ).fetchone()["cnt"]
+        # P2 刀 2 / B3：与 total_signals 同口径排除幽灵信号（asset_id IS NULL 且带方向）
+        _non_ghost = "NOT (asset_id IS NULL AND direction IS NOT NULL)"
         alerts_sent = conn.execute(
-            "SELECT COUNT(*) as cnt FROM biz.kol_signal WHERE is_alerted = TRUE"
+            f"SELECT COUNT(*) as cnt FROM biz.kol_signal WHERE is_alerted = TRUE AND {_non_ghost}"
         ).fetchone()["cnt"]
         today_signals = conn.execute(
-            "SELECT COUNT(*) as cnt FROM biz.kol_signal "
-            "WHERE created_at >= CURRENT_DATE"
+            f"SELECT COUNT(*) as cnt FROM biz.kol_signal "
+            f"WHERE created_at >= CURRENT_DATE AND {_non_ghost}"
         ).fetchone()["cnt"]
 
     return jsonify({
@@ -126,6 +128,11 @@ def get_stats():
         "prediction_signals": prediction_signals,
         "alerts_sent": alerts_sent,
         "today_signals": today_signals,
+        "stats_caliber": (
+            "全库非幽灵口径；today_signals=UTC 自然日 created_at 计数，"
+            "与信号列表可见行数的差额来自筛选条件与分页，非统计错误"
+        ),
+        "timezone": "UTC",
     })
 
 

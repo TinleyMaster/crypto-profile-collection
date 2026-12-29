@@ -380,14 +380,107 @@ def _shared_entities(t1: str | None, t2: str | None) -> set[str]:
     return a & b
 
 
-def converge_direction_conflicts(cards: list[dict]) -> tuple[list[dict], int]:
-    """同事件方向冲突收敛为单卡，并披露分歧（返回 (收敛后卡片, 合并掉张数)）。
+# P2 刀 2 / B1：catalyst_id 之外的同事件收敛指纹（通用结构化规则，不做符号名单）
+# 1) 协议/治理提案编号：IIP-729 / EIP-1559 / BIP-340 / HIP-xxx ...
+_PROPOSAL_CODE_RE = re.compile(r"\b([A-Z]{2,6})[- ](\d{2,6})\b")
+_EVENT_PARAM_KEYS = ("entry_price", "stop_loss", "take_profit")
+_SAME_EVENT_WINDOW_HOURS = 72
 
-    聚类规则（通用，不点名）：
-    1. 标题归一化签名一致 → 同事件；
-    2. 共享 ≥2 个稀有英文专名实体 → 同事件（跨媒体改写）。
-    仅当簇内出现不同方向（bullish/bearish/neutral）时才收敛；
-    方向一致的多卡保持原样（由调用方按 catalyst_id 分组）。
+
+def _event_text(c: dict) -> str:
+    return " ".join(str(c.get(k) or "") for k in (
+        "catalyst_title", "catalyst_title_cn", "title", "title_cn", "ai_summary",
+    ))
+
+
+def _proposal_codes(c: dict) -> set[str]:
+    return {f"{m.group(1)}-{m.group(2)}" for m in _PROPOSAL_CODE_RE.finditer(_event_text(c))}
+
+
+def _asset_key(c: dict) -> str:
+    syms = c.get("symbols")
+    if isinstance(syms, list) and syms:
+        return "syms:" + "|".join(sorted(str(s).upper() for s in syms))
+    if c.get("asset_id") is not None:
+        return f"aid:{c['asset_id']}"
+    if c.get("symbol"):
+        return "sym:" + str(c["symbol"]).upper()
+    return ""
+
+
+def _event_dt(c: dict):
+    for k in ("published_at", "created_at", "signal_time"):
+        v = c.get(k)
+        if v is None or v == "":
+            continue
+        try:
+            if isinstance(v, datetime):
+                return v if v.tzinfo else v.replace(tzinfo=timezone.utc)
+            s = str(v).replace("Z", "+00:00")
+            return datetime.fromisoformat(s)
+        except ValueError:
+            continue
+    return None
+
+
+def _param_triple(c: dict) -> tuple[float, float, float] | None:
+    vals = []
+    for k in _EVENT_PARAM_KEYS:
+        v = c.get(k)
+        if v is None or v == "":
+            return None
+        try:
+            vals.append(float(v))
+        except (TypeError, ValueError):
+            return None
+    return tuple(vals)
+
+
+def _params_equal(a, b) -> bool:
+    return all(abs(x - y) <= max(1e-6, abs(x) * 1e-4) for x, y in zip(a, b))
+
+
+_NO_ASSET_BUCKET = "__no_asset__"
+
+
+def _match_kind(i: int, j: int, cards: list[dict]) -> str | None:
+    """返回同事件收敛键类型；None 表示不同事件。"""
+    a, b = cards[i], cards[j]
+    ka, kb = _asset_key(a) or _NO_ASSET_BUCKET, _asset_key(b) or _NO_ASSET_BUCKET
+    if ka != kb:
+        return None
+    ta, tb = _event_dt(a), _event_dt(b)
+    if ta and tb and abs((ta - tb).total_seconds()) > _SAME_EVENT_WINDOW_HOURS * 3600:
+        return None
+
+    if _proposal_codes(a) & _proposal_codes(b):
+        return "proposal_id"
+    # 无资产标识时，不允许仅凭交易参数相同聚类（证据不足，避免误合）
+    if ka != _NO_ASSET_BUCKET:
+        pa, pb = _param_triple(a), _param_triple(b)
+        if pa and pb and _params_equal(pa, pb):
+            return "identical_trade_params"
+    s1 = _event_signature(a.get("catalyst_title") or a.get("catalyst_title_cn") or a.get("title"))
+    s2 = _event_signature(b.get("catalyst_title") or b.get("catalyst_title_cn") or b.get("title"))
+    if s1 and s1 == s2:
+        return "title_signature"
+    t1 = " ".join(str(a.get(k) or "") for k in ("catalyst_title", "catalyst_title_cn", "title"))
+    t2 = " ".join(str(b.get(k) or "") for k in ("catalyst_title", "catalyst_title_cn", "title"))
+    if len(_shared_entities(t1, t2)) >= 2:
+        return "shared_entities"
+    return None
+
+
+def converge_direction_conflicts(cards: list[dict]) -> tuple[list[dict], int]:
+    """同事件收敛单卡（含方向分歧披露），返回 (收敛后卡片, 合并掉张数)。
+
+    P2 刀 2 / B1 升级：
+    - 旧版仅当「方向冲突」时收敛，且靠 catalyst_id 分组；IIP-729 / XTZ Vienna 等
+      同资产、同提案、交易参数完全一致的多 catalyst_id 卡片仍并存。
+    - 现收敛键为 `(asset_key, event_fingerprint, 72h_window)`，catalyst_id 之外
+      依次用：提案编号（IIP-729 类通用正则）→ 完全一致的交易参数三元组 →
+      归一化标题签名 → ≥2 个稀有专名实体。所有规则结构化、不点名符号。
+    - 同事件无论方向是否一致均收敛为单卡；方向分歧在卡内披露。
     """
     if len(cards) <= 1:
         return cards, 0
@@ -395,8 +488,8 @@ def converge_direction_conflicts(cards: list[dict]) -> tuple[list[dict], int]:
     def _dir(c):
         return (c.get("ai_sentiment") or c.get("direction") or "unknown").strip().lower()
 
-    # 先按标题签名分组，再按共享专名合并（并查集，避免链式误聚）
     parent = list(range(len(cards)))
+    reasons: dict[int, str] = {}
 
     def find(i):
         while parent[i] != i:
@@ -404,27 +497,24 @@ def converge_direction_conflicts(cards: list[dict]) -> tuple[list[dict], int]:
             i = parent[i]
         return i
 
-    def union(i, j):
+    def union(i, j, why):
         ri, rj = find(i), find(j)
         if ri != rj:
             parent[rj] = ri
+            reasons[ri] = why
 
-    sig_map: dict[str, int] = {}
+    # 按 asset_key 分桶后桶内比对，避免全量 O(n²) 正则开销
+    buckets: dict[str, list[int]] = {}
     for i, c in enumerate(cards):
-        s = _event_signature(c.get("catalyst_title") or c.get("catalyst_title_cn") or c.get("title"))
-        if s and s in sig_map:
-            union(sig_map[s], i)
-        elif s:
-            sig_map[s] = i
-
-    for i in range(len(cards)):
-        ti = cards[i].get("catalyst_title") or cards[i].get("catalyst_title_cn") or cards[i].get("title")
-        for j in range(i + 1, len(cards)):
-            if find(i) == find(j):
-                continue
-            tj = cards[j].get("catalyst_title") or cards[j].get("catalyst_title_cn") or cards[j].get("title")
-            if len(_shared_entities(ti, tj)) >= 2:
-                union(i, j)
+        buckets.setdefault(_asset_key(c) or _NO_ASSET_BUCKET, []).append(i)
+    for idxs in buckets.values():
+        for pos, i in enumerate(idxs):
+            for j in idxs[pos + 1:]:
+                if find(i) == find(j):
+                    continue
+                why = _match_kind(i, j, cards)
+                if why:
+                    union(i, j, why)
 
     groups: dict[int, list[dict]] = {}
     for i, c in enumerate(cards):
@@ -432,14 +522,24 @@ def converge_direction_conflicts(cards: list[dict]) -> tuple[list[dict], int]:
 
     out: list[dict] = []
     merged = 0
-    for members in groups.values():
+    for root, members in groups.items():
+        if len(members) == 1:
+            out.append(members[0])
+            continue
+        lead = dict(max(
+            members,
+            key=lambda c: (c.get("composite_score") or 0, c.get("signal_count") or 1),
+        ))
         dirs = {_dir(c) for c in members}
-        if len(members) > 1 and len(dirs) > 1:
-            # 保留最高分主卡，附分歧披露
-            lead = dict(max(
-                members,
-                key=lambda c: (c.get("composite_score") or 0, c.get("signal_count") or 1),
-            ))
+        lead["merged_card_count"] = len(members)
+        lead["merged_catalyst_ids"] = [c.get("catalyst_id") for c in members if c.get("catalyst_id") is not None]
+        lead["merged_sources"] = sorted({str(c.get("source_code") or "") for c in members if c.get("source_code")})
+        lead["convergence_key_kind"] = reasons.get(root, "same_event")
+        lead["convergence_note"] = (
+            f"同事件收敛为单卡：合并 {len(members)} 张卡"
+            f"（收敛键：{lead['convergence_key_kind']}，来源 {len(lead['merged_sources'])} 个）"
+        )
+        if len(dirs) > 1:
             lead["direction_conflict_disclosed"] = True
             lead["direction_variants"] = {
                 d: sum(1 for c in members if _dir(c) == d) for d in sorted(dirs)
@@ -448,9 +548,18 @@ def converge_direction_conflicts(cards: list[dict]) -> tuple[list[dict], int]:
                 "同一事件存在方向分歧（" + " / ".join(f"{d}×{lead['direction_variants'][d]}" for d in sorted(dirs))
                 + "），已收敛为单卡，方向以校正后主卡为准"
             )
-            lead["merged_card_count"] = len(members)
-            out.append(lead)
-            merged += len(members) - 1
-        else:
-            out.extend(members)
+        syms = set(lead.get("symbols") or ([lead["symbol"]] if lead.get("symbol") else []))
+        for c in members:
+            if c.get("symbol"):
+                syms.add(c["symbol"])
+            for s in (c.get("symbols") or []):
+                syms.add(s)
+        if len(syms) > 1:
+            lead["symbols"] = sorted(syms)
+        lead["signal_count"] = sum(int(c.get("signal_count") or 1) for c in members)
+        out.append(lead)
+        merged += len(members) - 1
     return out, merged
+
+
+converge_same_event = converge_direction_conflicts

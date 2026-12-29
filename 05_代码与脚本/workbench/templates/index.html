@@ -6,7 +6,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>投研资料采集工作台</title>
     <link rel="stylesheet" href="/static/workbench.css?v=a778c460">
-</head>
+    {% from "_ops_private.html" import ops_left, ops_right %}
 
 <body>
     <nav class="top-nav" aria-label="主导航">
@@ -28,70 +28,19 @@
         </div>
     </nav>
     <div class="main-layout" id="main-layout">
-        <!-- 左侧栏：待验证交易所地址（CCKLINE-P1R-B1：移入 token 解锁区，未授权不渲染） -->
-        <aside class="wallet-sidebar" id="wallet-sidebar">
-            <div class="ws-header">
-                <div class="ws-title">🔍 交易所地址验证</div>
-                <div class="ws-subtitle">验证通过后参与净流入计算</div>
-                <div class="ws-stats">
-                    <div class="ws-stat">
-                        <div class="num pending" id="ws-pending-count">-</div>
-                        <div class="lbl">待验证</div>
-                    </div>
-                    <div class="ws-stat">
-                        <div class="num high" id="ws-high-count">-</div>
-                        <div class="lbl">已通过</div>
-                    </div>
-                </div>
-            </div>
-            <div class="ws-filter" id="ws-chain-filter">
-                <!-- 链筛选按钮由 JS 动态生成 -->
-            </div>
-            <div class="ws-list" id="ws-wallet-list">
-                <div class="wallet-empty">
-                    <div class="emoji">⏳</div>
-                    加载中...
-                </div>
-            </div>
-        </aside>
-
-        <!-- 钱包验证编辑弹窗 -->
-        <div class="wallet-verify-modal" id="wallet-verify-modal" style="display:none">
-            <div class="wvm-overlay" onclick="closeWalletVerifyModal()"></div>
-            <div class="wvm-dialog">
-                <div class="wvm-title">验证并编辑地址信息</div>
-                <div class="wvm-body">
-                    <div class="wvm-field">
-                        <label>地址</label>
-                        <div class="wvm-address" id="wvm-address">-</div>
-                    </div>
-                    <div class="wvm-field">
-                        <label>链</label>
-                        <div class="wvm-chain" id="wvm-chain">-</div>
-                    </div>
-                    <div class="wvm-field">
-                        <label>交易所名称 <span class="required">*</span></label>
-                        <input type="text" id="wvm-exchange-name" placeholder="如：Binance、Gate.io、OKX" />
-                        <div class="wvm-hint">如原标签标注错误，可修改为正确的交易所名称</div>
-                    </div>
-                    <div class="wvm-field">
-                        <label>备注标签</label>
-                        <input type="text" id="wvm-label" placeholder="如：Hot Wallet、Cold Wallet、Deposit" />
-                        <div class="wvm-hint">可选，标注钱包类型或用途</div>
-                    </div>
-                </div>
-                <div class="wvm-actions">
-                    <button type="button" class="wvm-btn wvm-btn-cancel" onclick="closeWalletVerifyModal()">取消</button>
-                    <button type="button" class="wvm-btn wvm-btn-confirm" onclick="submitWalletVerify()">✅ 确认通过</button>
-                </div>
-            </div>
-        </div>
+        {{ ops_left() }}
 
         <div class="main-content">
             <header>
                 <h1>📊 加密货币投研资料采集工作台</h1>
                 <p>文档深度发现 · 下载 · 健康检查 · 投研资料生成 <span id="refresh-time"></span></p>
             </header>
+
+            <!-- P2 刀 3 / C1：访客向首屏一句话概况（复用早报 M0_tldr 单一真相，首屏优先加载） -->
+            <section id="p2-visit-brief" class="module-card p2-visit-brief" aria-label="今日一句话概况">
+                <div class="p2-brief-metrics">加载中…</div>
+                <div class="p2-brief-meta">AI 可能看错，不是买卖建议；价格、金额、时间均由程序填入。</div>
+            </section>
 
             <!-- #assets 资产资料库 -->
             <section id="assets" class="module-card" aria-label="资产资料库">
@@ -455,9 +404,13 @@
                 </div>
                 <div class="watchlist-section">
                     <div class="section-header">
-                        <div style="display:flex;align-items:center;gap:8px">
+                        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
                             <span style="font-size:12px;color:#8a92a0" id="watchlist-note">跟踪大额解锁，做空/观察提醒</span>
                             <button type="button" class="hot-refresh" onclick="loadWatchlist()">刷新</button>
+                            <label title="出图内容块" style="font-size:11px;color:#8a92a0"><input type="checkbox" id="p2-unlock-summary" checked> 汇总块</label>
+                            <label title="出图内容块" style="font-size:11px;color:#8a92a0"><input type="checkbox" id="p2-unlock-items" checked> 明细块</label>
+                            <button type="button" class="p2-share-btn" onclick="exportUnlockPng()">📷 导出 PNG</button>
+                            <button type="button" class="p2-share-btn" onclick="copyUnlockLink()">🔗 复制此刻链接</button>
                         </div>
                     </div>
                     <div id="watchlist-content">
@@ -596,24 +549,7 @@
                 </div><!-- /#ops-private-body -->
             </section>
         </div>
-
-        <!-- 右侧调度实时日志侧栏（CCKLINE-P1R-B1：移入 token 解锁区，未授权不渲染） -->
-        <aside class="scheduler-sidebar" id="scheduler-sidebar">
-            <div class="sb-header">
-                <div class="sb-title">
-                    <span class="sb-status-dot connected" id="sb-status-dot"></span>
-                    <span>调度实时日志</span>
-                </div>
-                <div class="sb-controls">
-                    <button type="button" id="sb-pause-btn" onclick="toggleSchedulerPause()">暂停</button>
-                    <button type="button" id="sb-clear-btn" onclick="clearSchedulerLog()">清空</button>
-                    <button type="button" id="sb-autoscroll-btn" class="active" onclick="toggleSchedulerAutoScroll()">自动滚动</button>
-                </div>
-            </div>
-            <div class="sb-log-container" id="sb-log-container">
-                <div class="sb-log-empty">等待日志...</div>
-            </div>
-        </aside>
+        {{ ops_right() }}
     </div>
 
     <!-- 底部日志面板 -->
@@ -634,6 +570,7 @@
         </div>
     </div>
 
+    <script src="/static/p2_common.js?v=p2d1"></script>
     <script src="/static/workbench.js?v=c1a18164"></script>
 
     <!-- ── 添加代币弹窗 ── -->

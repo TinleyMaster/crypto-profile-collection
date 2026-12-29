@@ -565,6 +565,18 @@ SCHEDULE: list[tuple[str, str, str, list[str], str, str]] = [
     #   beneficiary_source='tokenomics_unlock_hero' 的行（不回写历史事件）。
     ("unlock_recipients_backfill", "40 22 * * *", "backfill_unlock_recipients.py", ["--sleep", "0.4"],
      "解锁事件级受益人抓取（每日 22:40 → biz.asset_unlock_recipient_mix + 回填事件行）", "core"),
+
+    # ═══ CCKLINE-DEPTH-20261229 · BTC 单点免费公开盘口深度 + 清算双轨 ═══
+    # 全免费公开 REST 轮询快照（无 key / 无代理 / 无 WS），先跑只读探针按可达所降级；
+    # 5min 高频只采盘口墙 + OKX 已发生强平（HL 200 地址慢频独立任务，避免每 5min 200 次请求）。
+    ("depth_liquidation_snapshot", "*/5 * * * *", "collect_depth_snapshot.py",
+     ["--probe-gate", "--no-hl"],
+     "BTC 盘口深度墙 + OKX 已发生强平（每5min，免费公开 REST，探针闸门按所降级）", "core"),
+    ("hl_position_liquidation", "*/30 * * * *", "collect_depth_snapshot.py",
+     ["--hl-only", "--top-n", "200"],
+     "Hyperliquid 大户仓位清算价（每30min，Top200 流式地址池，账户级组合等效价）", "core"),
+    ("depth_outcome_collect", "10 */4 * * *", "collect_depth_outcome.py", [],
+     "盘口墙/清算簇触及后价格反应结算（每4h，now 到期闸门，复用 asset_klines）", "core"),
 ]
 
 # 注：一次性「国庆后待办·评估 volume_surge_24h 加回 Tier 2 白名单（R3-1）」提醒

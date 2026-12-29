@@ -261,7 +261,8 @@ window.P2 = (function () {
         ['/api/sector-heatmap', 'sector-heatmap-content', '板块热力图'],
         ['/api/market/hot', 'hot-tokens-content', '热门代币'],
         ['/api/watchlist', 'watchlist-content', '解锁追踪'],
-        ['/api/market/backtest', 'backtest-container', '证伪面板']
+        ['/api/market/backtest', 'backtest-container', '证伪面板'],
+        ['/api/depth/overview', 'depth-overview', '盘口深度与清算图']
     ];
     const _lastOk = {};
 
@@ -321,7 +322,8 @@ window.P2 = (function () {
         ['backtest-container', '/api/market/backtest', '交易假设证伪面板', 'window.__retrySection("/api/market/backtest")'],
         ['daily-diff-content', '/api/daily-diff', '每日变化榜', 'window.__retrySection("/api/daily-diff")'],
         ['watchlist-content', '/api/watchlist', '解锁追踪', 'window.__retrySection("/api/watchlist")'],
-        ['rank', '/api/onchain-alert/ranking', '链上异动榜单', 'location.reload()']
+        ['rank', '/api/onchain-alert/ranking', '链上异动榜单', 'location.reload()'],
+        ['depth-overview', '/api/depth/overview', '盘口深度与清算图', 'window.loadDepthOverview && window.loadDepthOverview(true)']
     ];
     const WATCH_TIMEOUT_MS = 20000;
     const _watchStart = {};

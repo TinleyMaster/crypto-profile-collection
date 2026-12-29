@@ -1,0 +1,135 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>BTC 盘口深度与清算价位簇 · 投研工作台</title>
+<style>
+  :root {
+    --bg: #0d1014; --panel: #151920; --panel2: #1a1f28; --border: #252b36;
+    --text: #e6e9ef; --muted: #8a94a6; --accent: #3b82f6; --accent2: #60a5fa;
+    --bid: #ef4444; --ask: #22c55e; --hl: #f59e0b; --okx: #a855f7;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text);
+         font-family: -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+         font-size: 13px; line-height: 1.55; }
+  a { color: var(--accent2); text-decoration: none; }
+  a:hover { text-decoration: underline; }
+  .topbar { display: flex; align-items: center; justify-content: space-between; gap: 12px;
+            padding: 12px 24px; background: #0a0d11; border-bottom: 1px solid var(--border);
+            position: sticky; top: 0; z-index: 20; flex-wrap: wrap; }
+  .brand { font-size: 16px; font-weight: 700; }
+  .brand .sub { font-size: 11px; color: var(--muted); font-weight: 400; margin-left: 8px; }
+  .nav { display: flex; gap: 14px; flex-wrap: wrap; font-size: 12px; }
+  .wrap { max-width: 1360px; margin: 0 auto; padding: 20px 24px 60px; }
+  .card { background: var(--panel); border: 1px solid var(--border); border-radius: 10px;
+          padding: 16px 18px; margin-bottom: 16px; }
+  .card h2 { margin: 0 0 10px; font-size: 15px; font-weight: 600; }
+  .muted { color: var(--muted); font-size: 12px; }
+  .row-between { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+  .btn { border: 1px solid var(--border); background: var(--panel2); color: var(--text);
+         padding: 6px 12px; border-radius: 7px; cursor: pointer; font-size: 12px; }
+  .btn:hover { border-color: #3a4354; background: #202632; }
+  .btn:disabled { opacity: .5; cursor: not-allowed; }
+  .metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 10px; margin-bottom: 14px; }
+  .metric-box { background: var(--panel2); border: 1px solid var(--border); border-radius: 8px; padding: 12px 14px; }
+  .metric-box .lbl { font-size: 12px; color: var(--muted); margin-bottom: 6px; }
+  .guard-note { border-left: 3px solid var(--hl); background: #1d1a14; padding: 10px 14px;
+                border-radius: 6px; font-size: 12px; color: #e5d5b5; margin-bottom: 14px; }
+  .canvas-wrap { width: 100%; overflow-x: auto; }
+  canvas { display: block; width: 100%; height: auto; border-radius: 6px; }
+  .legend { display: flex; gap: 14px; flex-wrap: wrap; font-size: 12px; color: var(--muted); margin-top: 10px; }
+  .legend i { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 5px; vertical-align: -1px; }
+  table { width: 100%; border-collapse: collapse; font-size: 12px; margin-top: 10px; }
+  th, td { padding: 7px 9px; border-bottom: 1px solid var(--border); text-align: right; }
+  th:first-child, td:first-child { text-align: left; }
+  th { color: var(--muted); font-weight: 500; }
+  .pill { display: inline-block; padding: 2px 7px; border-radius: 5px; font-size: 11px; }
+  .pill.ok { background: #14321f; color: #6ee7a0; }
+  .pill.fail { background: #3b1b1b; color: #fca5a5; }
+  .two-col { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+  @media (max-width: 900px) { .two-col { grid-template-columns: 1fr; } }
+  /* P2 公共组件样式（与 p2_common.js 的 class 对齐） */
+  .p2-metric { display: inline-flex; align-items: baseline; gap: 6px; flex-wrap: wrap; }
+  .p2-metric b { font-size: 17px; color: #f1f5f9; }
+  .p2-meta { font-size: 11px; color: var(--muted); }
+  .p2-nodata b { color: var(--muted); font-size: 13px; }
+  .p2-stale { color: #f59e0b; font-style: normal; }
+  .p2-failure { background: #3b1b1b; border: 1px solid #7f1d1d; border-radius: 8px; padding: 12px 14px; margin: 10px 0; }
+  .p2-fail-title { font-weight: 600; color: #fecaca; margin-bottom: 5px; }
+  .p2-fail-meta { font-size: 12px; color: #fca5a5; margin-bottom: 8px; }
+  .p2-retry { background: #7f1d1d; color: #fff; border: 1px solid #ef4444; border-radius: 6px;
+              padding: 5px 12px; cursor: pointer; font-size: 12px; }
+</style>
+</head>
+<body>
+<header class="topbar">
+  <div class="brand">📊 BTC 盘口深度 + 清算价位簇 <span class="sub">CCKLINE-DEPTH · 全免费公开 REST 轮询快照</span></div>
+  <nav class="nav">
+    <a href="/">← 返回工作台</a>
+    <a href="/catalyst">催化剂决策台</a>
+    <a href="/onchain-alert">链上异动</a>
+    <a href="/portfolio-risk">组合体检</a>
+  </nav>
+</header>
+<main class="wrap">
+  <div class="card">
+    <div class="row-between">
+      <h2>一、三轨口径与覆盖率（MetricBadge）</h2>
+      <div><button class="btn" id="btn-refresh" type="button">刷新数据</button>
+           <button class="btn" id="btn-export-card" type="button">导出口径卡 PNG</button></div>
+    </div>
+    <div class="metrics" id="depth-metrics">
+      <div class="metric-box"><div class="lbl">盘口深度墙 · 挂单观测</div><div id="metric-wall">加载中...</div></div>
+      <div class="metric-box"><div class="lbl">HL 仓位推算清算等效价</div><div id="metric-hl">加载中...</div></div>
+      <div class="metric-box"><div class="lbl">OKX 已发生强平（事后）</div><div id="metric-okx">加载中...</div></div>
+    </div>
+    <div id="depth-overview"><div class="muted">加载中...</div></div>
+    <div class="guard-note" id="depth-disclaimer">
+      ⚠️ 推断标注护栏：下方墙位为<b>挂单观测</b>（可撤单，非确定支撑/阻力）；Hyperliquid 价位簇为<b>仓位推算 · 账户级组合清算等效价</b>（仅公开大户地址池，非全网、非单币独立触发价）；OKX 价位簇为<b>已发生强平 · 事后观测</b>。三轨分开展示，不构成交易建议。
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="row-between"><h2>二、盘口深度墙图（$25 价格桶 · 分所挂单 USD）</h2>
+      <button class="btn" type="button" onclick="downloadDepthPng('wall')">导出墙面 PNG</button></div>
+    <div class="canvas-wrap"><canvas id="depth-wall-canvas" width="1160" height="440"></canvas></div>
+    <div class="legend" id="wall-sources-legend">加载中...</div>
+    <table id="depth-sources-table"><tbody><tr><td class="muted">加载中...</td></tr></tbody></table>
+  </div>
+
+  <div class="two-col">
+    <div class="card">
+      <div class="row-between"><h2>三、清算价位簇（双轨并列）</h2>
+        <button class="btn" type="button" onclick="downloadDepthPng('liq')">导出簇图 PNG</button></div>
+      <div class="canvas-wrap"><canvas id="liq-cluster-canvas" width="1160" height="440"></canvas></div>
+      <div class="legend">
+        <span><i style="background:#f59e0b"></i>仓位推算 · 多单清算等效价（HL）</span>
+        <span><i style="background:#fb923c"></i>仓位推算 · 空单清算等效价（HL）</span>
+        <span><i style="background:#a855f7"></i>已发生强平 · 多单（OKX 事后）</span>
+        <span><i style="background:#c084fc"></i>已发生强平 · 空单（OKX 事后）</span>
+      </div>
+    </div>
+    <div class="card">
+      <div class="row-between"><h2>四、K 线叠加墙位（近 48h · 1h）</h2>
+        <button class="btn" type="button" onclick="downloadDepthPng('kline')">导出叠加图 PNG</button></div>
+      <div class="canvas-wrap"><canvas id="kline-wall-canvas" width="1160" height="440"></canvas></div>
+      <div class="legend">
+        <span><i style="background:#3b82f6"></i>BTCUSDT 1h K 线</span>
+        <span><i style="background:#ef4444"></i>买盘墙位带（挂单观测）</span>
+        <span><i style="background:#22c55e"></i>卖盘墙位带（挂单观测）</span>
+        <span><i style="background:#f59e0b"></i>HL 仓位清算等效价</span>
+      </div>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>五、墙位 / 清算簇触及后价格反应（后验）</h2>
+    <div id="depth-outcome" class="muted">加载中...</div>
+  </div>
+</main>
+<script src="/static/p2_common.js?v=p2d2"></script>
+<script src="/static/depth_module.js?v=d1"></script>
+</body>
+</html>

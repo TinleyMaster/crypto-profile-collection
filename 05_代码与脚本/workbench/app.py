@@ -131,6 +131,14 @@ try:
 except Exception as _e:
     print(f"[WARN] portfolio_risk blueprint 挂载失败: {_e}")
 
+# CCKLINE-DEPTH-20261229 · BTC 单点盘口深度 + 清算双轨（全免费公开 REST）
+try:
+    from depth.routes import depth_bp  # noqa: E402
+    app.register_blueprint(depth_bp)
+    print("[OK] depth blueprint 已挂载：/api/depth/overview")
+except Exception as _e:
+    print(f"[WARN] depth blueprint 挂载失败: {_e}")
+
 # 解锁数据异步拉取状态（已迁移到 task_manager 的 TaskManager，走 sys.task 表）。
 # 以下为遗留死代码，仅作注释保留供参考。
 # 原 key 格式: f"{asset_id}:{force}"
@@ -974,6 +982,12 @@ def index():
     return render_template("index.html")
 
 
+@app.route("/depth")
+def depth_page():
+    """CCKLINE-DEPTH-20261229 · BTC 盘口深度 + 清算双轨独立页（不拖首页首屏）。"""
+    return render_template("depth.html")
+
+
 @app.route("/changelog")
 def changelog_page():
     """P2 刀 4 / C3：公开更新日志（单一真相 workbench/CHANGELOG.md，随 bind-mount 生效）。"""
@@ -1205,6 +1219,20 @@ def api_catalyst_trace():
 
 
 # ── API 路由 ──
+
+
+@app.route("/api/depth/probe")
+@ops_auth_required
+def api_depth_probe():
+    """刀 0 生产出口只读探针闸门：在容器内实测各免费公开 API 可达性/档位/限频。
+
+    受 OPS_API_TOKEN fail-closed 保护；只读，不写库、不执行任务、不接交易。
+    """
+    from depth.probe import run_probe
+    try:
+        return jsonify(run_probe(with_ip=True))
+    except Exception as e:  # noqa: BLE001
+        return jsonify({"ok": False, "error": f"探针异常：{type(e).__name__}: {str(e)[:160]}"}), 503
 
 
 @app.route("/api/version")

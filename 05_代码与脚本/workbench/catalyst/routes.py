@@ -19,7 +19,7 @@ import io
 from datetime import datetime, timezone
 from flask import Blueprint, Response, jsonify, request
 
-from .asset_class import ASSET_CLASS_SQL, CRYPTO_NATIVE_FILTER_SQL
+from .asset_class import ASSET_CLASS_SQL, CRYPTO_NATIVE, CRYPTO_NATIVE_FILTER_SQL
 from .direction_guard import converge_direction_conflicts, guard_signal, is_displayable_title
 
 # 路径兼容（Docker / 本地）
@@ -87,6 +87,17 @@ def _row_to_signal(row: dict) -> dict:
     ):
         if item.get(num_field) is not None:
             item[num_field] = float(item[num_field])
+    # P2R2-R2：为决策台卡片提供与主资产同口径的关联代币列表（含 asset_class），
+    # 使前端复用与首页资产库/事件日历同一个 P2.renderRelatedAssets 徽章组件
+    if item.get("symbol") or item.get("asset_id") is not None:
+        item["related_assets"] = [{
+            "asset_id": item.get("asset_id"),
+            "symbol": item.get("symbol"),
+            "asset_name": item.get("asset_name"),
+            "asset_class": item.get("asset_class") or CRYPTO_NATIVE,
+            "asset_type": item.get("asset_type"),
+            "asset_source": "signal_asset",
+        }]
     return item
 
 
@@ -576,9 +587,13 @@ def _guarded_signal_pool(conn, spec):
         agg: dict = {}
         for s in signals:
             cid = s["catalyst_id"]
-            a = agg.setdefault(cid, {"symbols": set(), "count": 0})
+            a = agg.setdefault(cid, {"symbols": set(), "assets": {}, "count": 0})
             if s.get("symbol"):
                 a["symbols"].add(s["symbol"])
+            for asset in (s.get("related_assets") or []):
+                ak = asset.get("asset_id") or asset.get("symbol")
+                if ak:
+                    a["assets"].setdefault(ak, asset)
             a["count"] += 1
             cur = by_cid.get(cid)
             if cur is None or (s.get("composite_score") or 0) > (cur.get("composite_score") or 0):
@@ -587,6 +602,9 @@ def _guarded_signal_pool(conn, spec):
         for c in cards:
             a = agg[c["catalyst_id"]]
             c["symbols"] = sorted(a["symbols"])
+            c["related_assets"] = sorted(
+                a["assets"].values(), key=lambda x: str(x.get("symbol") or "")
+            )
             c["signal_count"] = a["count"]
     else:
         cards = signals

@@ -186,6 +186,7 @@
         }
         .sym-chip.primary { background: #1e3a5f; border-color: #3b82f6; color: #dbeafe; }
         .sym-chip.more { background: #171a21; border-color: #2a2f3a; color: #8a92a0; font-weight: 400; }
+        .signal-card .p2-isolated-zone { flex: 1 1 100%; margin: 6px 0 2px; }
         .card-score {
             margin-left: auto; font-size: 12px; color: #9ca3af; white-space: nowrap;
         }
@@ -745,16 +746,37 @@
             </div>`;
         }
 
-        function symbolsHtml(r) {
-            const syms = Array.isArray(r.symbols) ? r.symbols.filter(Boolean) : [];
-            if (!syms.length) {
-                return `<span class="symbol">${esc(r.symbol || '未知标的')}</span>${r.asset_name ? `<span class="asset-name">${esc(r.asset_name)}</span>` : ''}`;
+        // P2R2-R2：与首页资产库/事件日历同一组件口径（P2.renderRelatedAssets）
+        function relatedAssetItems(r) {
+            if (Array.isArray(r.related_assets) && r.related_assets.length) return r.related_assets;
+            if (Array.isArray(r.symbols) && r.symbols.length) {
+                return r.symbols.map(s => ({ symbol: s, asset_class: r.asset_class || 'crypto_native' }));
             }
+            if (r.symbol || r.asset_id != null) {
+                return [{ symbol: r.symbol, asset_id: r.asset_id, asset_name: r.asset_name, asset_class: r.asset_class || 'crypto_native' }];
+            }
+            return [];
+        }
+
+        function symbolsHtml(r) {
+            const items = relatedAssetItems(r);
+            if (!items.length) {
+                return `<span class="symbol">未知标的</span>`;
+            }
+            if (window.P2 && typeof P2.renderRelatedAssets === 'function') {
+                return `<span class="sym-row">${P2.renderRelatedAssets(items, { max: 4, tagClass: 'sym-chip', showNativeBadge: true }).nativeHtml}</span>`;
+            }
+            const syms = items.map(x => x.symbol || x.canonical_symbol).filter(Boolean);
             const chips = syms.slice(0, 4).map(s =>
                 `<span class="sym-chip${s === r.symbol ? ' primary' : ''}">${esc(s)}</span>`
             ).join('');
             const more = syms.length > 4 ? `<span class="sym-chip more">等 ${syms.length} 个</span>` : '';
             return `<span class="sym-row">${chips}${more}</span>`;
+        }
+
+        function isolatedAssetsHtml(r) {
+            if (!window.P2 || typeof P2.renderRelatedAssets !== 'function') return '';
+            return P2.renderRelatedAssets(relatedAssetItems(r), { max: 8, showNativeBadge: true }).isolatedHtml;
         }
 
         function tierReason(r) {
@@ -803,12 +825,12 @@
                     ${sent ? `<span class="badge ${sentCls}">${esc(sent)}</span>` : ''}
                     ${r.is_second_order ? '<span class="badge second">二阶扩散</span>' : ''}
                     ${r.exante_vol_signal === true ? '<span class="badge second" title="事前异动前兆：vol20>=8 且 vratio>=3，独立于 G1/G2">⚡ pre2 前兆</span>' : ''}
-                    ${r.asset_class && r.asset_class !== 'crypto_native' ? `<span class="badge sent-neu" title="非原生加密标的已隔离，不生成交易参数">资产类别：${esc(r.asset_class)}</span>` : ''}
                     ${r.direction_conflict_disclosed ? `<span class="badge sent-neu" title="${esc(r.direction_conflict_note || '')}">同事件方向分歧已收敛</span>` : ''}
                     ${r.merged_card_count > 1 ? `<span class="badge sent-neu" title="${esc(r.convergence_note || '')}｜收敛键：${esc(r.convergence_key_kind || 'same_event')}">同事件收敛 ${esc(r.merged_card_count)} 卡</span>` : ''}
                     ${symbolsHtml(r)}
                     <span class="card-score">质量分 <b>${esc(r.composite_score != null ? r.composite_score : '—')}</b>${r.expires_at ? ' · ' + esc(remainText(r.expires_at)) : ''}</span>
                 </div>
+                ${isolatedAssetsHtml(r)}
                 <div class="headline${isJunkTitle(headlineOf(r)) ? ' muted' : ''}">${esc(headlineOf(r))}</div>
                 <div class="context">
                     <span class="ctx-chip${warn ? ' warn' : ''}">${warn ? '⚠️ ' : ''}${esc(resCn)}${r.resonance_score != null ? ' · ' + esc(r.resonance_score) + '分' : ''}</span>
@@ -841,16 +863,16 @@
 
         function renderEventCard(r) {
             const assets = Array.isArray(r.related_assets) ? r.related_assets : [];
-            const norm = x => typeof x === 'string'
-                ? { symbol: x, asset_class: 'crypto_native' }
-                : (x && typeof x === 'object' ? x : {});
-            const cryptoAssets = assets.map(norm).filter(x => !x.asset_class || x.asset_class === 'crypto_native');
-            const otherAssets = assets.map(norm).filter(x => x.asset_class && x.asset_class !== 'crypto_native');
-            // P2R-R2：所有关联代币（含原生加密）统一显示与 B2 闸门同源的类别徽章
-            const cryptoLine = cryptoAssets.map(x =>
-                `${esc(x.symbol || x.canonical_symbol || '')}${x.asset_name ? ' ' + esc(x.asset_name) : ''}${window.P2 ? P2.assetClassBadge(x, true) : ''}`).filter(Boolean).join(' · ');
-            const otherLine = otherAssets.map(x =>
-                `<span class="p2-isolated-asset">${esc(x.symbol || x.canonical_symbol || '')}${x.asset_name ? ' ' + esc(x.asset_name) : ''}${window.P2 ? P2.assetClassBadge(x) : ''}</span>`).join('');
+            // P2R2-R2：事件卡与信号卡统一复用 P2.renderRelatedAssets（与首页同一组件口径）
+            const rendered = window.P2 && typeof P2.renderRelatedAssets === 'function'
+                ? P2.renderRelatedAssets(assets, { max: 8, tagClass: 'sym-chip', showNativeBadge: true })
+                : null;
+            const cryptoLine = rendered
+                ? rendered.native.slice(0, 8).map(x =>
+                    `<span class="sym-chip">${esc(x.symbol || x.canonical_symbol || '')}${x.asset_name || x.canonical_name ? ' ' + esc(x.asset_name || x.canonical_name) : ''}${P2.assetClassBadge(x, true)}</span>`).join('')
+                : assets.filter(x => !x.asset_class || x.asset_class === 'crypto_native').map(x =>
+                    `<span class="sym-chip">${esc(x.symbol || x.canonical_symbol || '')}</span>`).join('');
+            const otherLine = rendered ? rendered.isolatedHtml : '';
             const title = !isJunkTitle(r.title_cn) ? r.title_cn : (!isJunkTitle(r.title) ? r.title : (r.summary || '（无标题）'));
             const url = safeUrl(r.source_url);
             const uc = r.unlock_canonical;
@@ -863,7 +885,7 @@
                     ${cryptoLine ? `<span class="symbol">${cryptoLine}</span>` : ''}
                     <span class="card-score">${esc(relTime(r.published_at))}</span>
                 </div>
-                ${otherLine ? `<div class="p2-isolated-zone"><b>关联非加密标的（隔离展示，不参与加密交易决策）：</b>${otherLine}</div>` : ''}
+                ${otherLine}
                 <div class="headline${isJunkTitle(title) ? ' muted' : ''}">${esc(title)}</div>
                 ${unlockHtml}
                 ${r.summary ? `<div class="context"><span class="ctx-chip">${esc(r.summary)}</span></div>` : ''}

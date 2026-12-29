@@ -6,6 +6,15 @@
 > 已部署条目在标题中标注实际部署 commit 与时间，未部署条目由页首「部署对账」动态披露。
 > 站内页：`/changelog`；本文件与站内页同源。
 
+## 2026-12-29 · CCKLINE-P2R2 小补刀（部署状态见页首实时对账）
+
+- **[修正] 催化剂决策台卡片关联代币类别徽章（S1/R2）**：信号卡与事件卡统一复用 `P2.renderRelatedAssets`，每张卡上的关联代币均显示与 B2 闸门同源的中文类别徽章（原生加密 / 稳定币 / 代币化股票 / TradFi 衍生品 / 非加密标的），非原生加密进独立隔离区；移除裸英文 `资产类别：xxx`。
+  - 以前：`symbolsHtml` 只渲染代码，且后端分组事件卡只给 `symbols` 字符串数组，无逐标的 `asset_class`，`/catalyst` 全文无中文类别徽章。
+  - 影响范围：`catalyst/routes.py`、`catalyst/direction_guard.py`、`templates/catalyst.html`。
+- **[修正] 同事件收敛资产键子集兼容（S2/R6）**：不同来源对同一新闻漏连主资产/少连关联标的时（一方资产 token 严格子集于另一方），允许跨桶进入强指纹比对（提案号 / 一致交易参数 / 归一化标题签名）；已合并组与同文新来源再次收敛时累积既有 `merged_sources` / `merged_card_count` / `merged_catalyst_ids`，不再来源数倒退。
+  - 以前：Metis 资产模型事件火星财经来源缺主资产 METIS，`symbols` 6 vs 8 导致 `_asset_key` 不等，被第一句分桶检查直接拦截，3 源已合并卡与第 4 源双卡并存。
+  - 影响范围：`catalyst/direction_guard.py`。
+
 ## 2026-12-29 · CCKLINE-P2R 独立验收残留补刀（部署状态见页首实时对账）
 
 - **[修正] 更新日志状态措辞机制（R1）**：正文不再写死会随部署过期的静态部署状态词；`/changelog` 页首实时读取 `/api/version` 的 `commit` 与 `deployed_at` 做部署对账，已部署条目标题标注实际 commit 与时间。

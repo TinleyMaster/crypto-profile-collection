@@ -481,11 +481,42 @@ def _params_equal(a, b) -> bool:
 _NO_ASSET_BUCKET = "__no_asset__"
 
 
+def _asset_tokens(c: dict) -> set[str]:
+    """卡片资产标识集合：多资产事件卡取 symbols 全集，单信号卡取 symbol / asset_id。"""
+    syms = c.get("symbols")
+    if isinstance(syms, list) and syms:
+        return {"sym:" + str(s).strip().upper() for s in syms if str(s).strip()}
+    out: set[str] = set()
+    if c.get("symbol"):
+        out.add("sym:" + str(c["symbol"]).strip().upper())
+    if c.get("asset_id") is not None:
+        out.add(f"aid:{c['asset_id']}")
+    return out
+
+
+def _asset_subset_compatible(a: dict, b: dict) -> bool:
+    """P2R2-R6：同事件不同来源漏连主资产/少连关联标的时，允许资产键严格子集关系。
+
+    结构判据（不做符号名单）：一方资产 token 集合非空且严格包含另一方。
+    注意只用于跨桶候选筛选；是否真正收敛仍须强指纹（提案号 / 一致交易参数 /
+    归一化标题签名）确认，避免不同事件因共享泛资产而误合。
+    """
+    ta, tb = _asset_tokens(a), _asset_tokens(b)
+    return bool(ta and tb and (ta < tb or tb < ta))
+
+
+_STRONG_MATCH_KINDS = frozenset({
+    "proposal_id", "identical_trade_params", "title_signature", "title_normalized",
+})
+
+
 def _match_kind(i: int, j: int, cards: list[dict]) -> str | None:
     """返回同事件收敛键类型；None 表示不同事件。"""
     a, b = cards[i], cards[j]
     ka, kb = _asset_key(a) or _NO_ASSET_BUCKET, _asset_key(b) or _NO_ASSET_BUCKET
-    if ka != kb:
+    exact_bucket = ka == kb
+    # P2R2-R6：资产键不等时，仅当一方严格子集于另一方才进入指纹比对
+    if not exact_bucket and not _asset_subset_compatible(a, b):
         return None
     ta, tb = _event_dt(a), _event_dt(b)
     if ta and tb and abs((ta - tb).total_seconds()) > _SAME_EVENT_WINDOW_HOURS * 3600:
@@ -506,6 +537,10 @@ def _match_kind(i: int, j: int, cards: list[dict]) -> str | None:
                 return "title_signature"
             if min(len(x), len(y)) >= 14 and difflib.SequenceMatcher(None, x, y).ratio() >= _SAME_EVENT_STEM_RATIO:
                 return "title_normalized"
+
+    # 资产键子集兼容（跨来源漏连主资产）时，弱指纹不足以判定同事件，防止误合
+    if not exact_bucket:
+        return None
 
     t1 = " ".join(str(a.get(k) or "") for k in _TITLE_FIELDS)
     t2 = " ".join(str(b.get(k) or "") for k in _TITLE_FIELDS)
@@ -550,18 +585,48 @@ def converge_direction_conflicts(cards: list[dict]) -> tuple[list[dict], int]:
             parent[rj] = ri
             reasons[ri] = why
 
-    # 按 asset_key 分桶后桶内比对，避免全量 O(n²) 正则开销
+    # 按 asset_key 分桶后桶内比对 + P2R2-R6 资产严格子集跨桶候选，避免全量 O(n²) 正则开销
     buckets: dict[str, list[int]] = {}
     for i, c in enumerate(cards):
         buckets.setdefault(_asset_key(c) or _NO_ASSET_BUCKET, []).append(i)
-    for idxs in buckets.values():
-        for pos, i in enumerate(idxs):
-            for j in idxs[pos + 1:]:
-                if find(i) == find(j):
-                    continue
-                why = _match_kind(i, j, cards)
-                if why:
-                    union(i, j, why)
+    bucket_keys = sorted(buckets)
+    bucket_tokens: dict[str, set[str]] = {}
+    token_index: dict[str, set[str]] = {}
+    for bk in bucket_keys:
+        toks: set[str] = set()
+        for i in buckets[bk]:
+            toks.update(_asset_tokens(cards[i]))
+        bucket_tokens[bk] = toks
+        for t in toks:
+            token_index.setdefault(t, set()).add(bk)
+
+    def _candidate_pairs():
+        for bk in bucket_keys:
+            idxs = buckets[bk]
+            for pos, i in enumerate(idxs):
+                for j in idxs[pos + 1:]:
+                    yield i, j
+            ta = bucket_tokens[bk]
+            if not ta or bk == _NO_ASSET_BUCKET:
+                continue
+            cands: set[str] = set()
+            for t in ta:
+                cands.update(token_index.get(t, ()))
+            for ck in cands:
+                if ck <= bk or ck == _NO_ASSET_BUCKET:
+                    continue  # 每对跨桶组合只按字典序较小侧产出一次
+                tb = bucket_tokens[ck]
+                if tb and (ta < tb or tb < ta):
+                    for i in idxs:
+                        for j in buckets[ck]:
+                            yield i, j
+
+    for i, j in _candidate_pairs():
+        if find(i) == find(j):
+            continue
+        why = _match_kind(i, j, cards)
+        if why:
+            union(i, j, why)
 
     groups: dict[int, list[dict]] = {}
     for i, c in enumerate(cards):
@@ -578,16 +643,30 @@ def converge_direction_conflicts(cards: list[dict]) -> tuple[list[dict], int]:
             key=lambda c: (c.get("composite_score") or 0, c.get("signal_count") or 1),
         ))
         dirs = {_dir(c) for c in members}
-        lead["merged_card_count"] = len(members)
-        lead["merged_catalyst_ids"] = [c.get("catalyst_id") for c in members if c.get("catalyst_id") is not None]
+        # P2R2-R6：成员可能是「已合并组」（带 merged_sources / merged_card_count），
+        # 与同文第四源再次收敛时必须累积既有元数据，不得只统计当前卡片导致来源数倒退
+        prior_cids = {
+            x for c in members for x in (c.get("merged_catalyst_ids") or [])
+            if x is not None
+        }
+        prior_sources = {
+            str(x) for c in members for x in (c.get("merged_sources") or []) if x
+        }
+        card_count = sum(int(c.get("merged_card_count") or 1) for c in members)
+        cid_set = prior_cids | {
+            c.get("catalyst_id") for c in members if c.get("catalyst_id") is not None
+        }
         # P2R 小项：signal 返回层字段名为 `source`，事件层为 `source_code`；两者都要取，避免「来源 0 个」误报
-        lead["merged_sources"] = sorted({
+        src_set = prior_sources | {
             str(c.get("source_code") or c.get("source") or "")
             for c in members if (c.get("source_code") or c.get("source"))
-        })
+        }
+        lead["merged_card_count"] = card_count
+        lead["merged_catalyst_ids"] = sorted(cid_set, key=lambda x: (x is None, x))
+        lead["merged_sources"] = sorted(src_set)
         lead["convergence_key_kind"] = reasons.get(root, "same_event")
         lead["convergence_note"] = (
-            f"同事件收敛为单卡：合并 {len(members)} 张卡"
+            f"同事件收敛为单卡：合并 {card_count} 张卡"
             f"（收敛键：{lead['convergence_key_kind']}，来源 {len(lead['merged_sources'])} 个）"
         )
         if len(dirs) > 1:
@@ -600,16 +679,26 @@ def converge_direction_conflicts(cards: list[dict]) -> tuple[list[dict], int]:
                 + "），已收敛为单卡，方向以校正后主卡为准"
             )
         syms = set(lead.get("symbols") or ([lead["symbol"]] if lead.get("symbol") else []))
+        assets_by_key: dict = {}
         for c in members:
             if c.get("symbol"):
                 syms.add(c["symbol"])
             for s in (c.get("symbols") or []):
                 syms.add(s)
+            for a_obj in (c.get("related_assets") or []):
+                if isinstance(a_obj, dict):
+                    ak = a_obj.get("asset_id") or str(a_obj.get("symbol") or "").upper()
+                    if ak:
+                        assets_by_key.setdefault(ak, a_obj)
         if len(syms) > 1:
             lead["symbols"] = sorted(syms)
+        if assets_by_key:
+            lead["related_assets"] = sorted(
+                assets_by_key.values(), key=lambda x: str(x.get("symbol") or "")
+            )
         lead["signal_count"] = sum(int(c.get("signal_count") or 1) for c in members)
         out.append(lead)
-        merged += len(members) - 1
+        merged += card_count - 1
     return out, merged
 
 
